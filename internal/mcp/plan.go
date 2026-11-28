@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -901,7 +902,7 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 	}
 
 	outPNGPath := filepath.Join(tempDir, "preview.png")
-	ffmpegArgs, err := render.BuildPathDPreviewArgs(render.PreviewOptions{
+	previewOpts := render.PreviewOptions{
 		AudioInput:    audioInput,
 		IsLavfi:       isLavfi,
 		ASSPath:       assPath,
@@ -910,16 +911,26 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 		OffsetSec:     offsetSec,
 		TotalDuration: totalDuration,
 		Config:        normCfg,
-	})
-	if err != nil {
-		return ErrorToolResult(err.Error()), nil
 	}
 
-	if _, err := deps.Runner(ctx, "ffmpeg", ffmpegArgs...); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return CallToolResult{}, err
+	if deps.Runner != nil && reflect.ValueOf(deps.Runner).Pointer() == reflect.ValueOf(mixer.ExecCommandRunner).Pointer() {
+		if err := render.RenderVisualizerPreviewPNG(ctx, previewOpts, deps.Runner, nil); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return CallToolResult{}, err
+			}
+			return ErrorToolResult(fmt.Sprintf("render preview frame: %v", err)), nil
 		}
-		return ErrorToolResult(fmt.Sprintf("render preview frame: %v", err)), nil
+	} else {
+		ffmpegArgs, err := render.BuildPathDPreviewArgs(previewOpts)
+		if err != nil {
+			return ErrorToolResult(err.Error()), nil
+		}
+		if _, err := deps.Runner(ctx, "ffmpeg", ffmpegArgs...); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return CallToolResult{}, err
+			}
+			return ErrorToolResult(fmt.Sprintf("render preview frame: %v", err)), nil
+		}
 	}
 
 	// #nosec G304 G703 -- outPNGPath is a fixed literal filename inside a process-owned os.MkdirTemp directory.

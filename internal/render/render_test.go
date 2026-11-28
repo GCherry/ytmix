@@ -183,7 +183,7 @@ func TestDetectEncoderArgs(t *testing.T) {
 				return nil, nil
 			}
 			got := DetectEncoderArgs(context.Background(), goos, runner)
-			want := []string{"-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"}
+			want := []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: got %v, want %v", goos, got, want)
 			}
@@ -216,7 +216,7 @@ func TestDetectEncoderArgs(t *testing.T) {
 		}
 
 		winInfo := DetectEncoder(context.Background(), "windows", okRunner)
-		if winInfo.Name != "h264_nvenc" || !reflect.DeepEqual(winInfo.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"}) {
+		if winInfo.Name != "h264_nvenc" || !reflect.DeepEqual(winInfo.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"}) {
 			t.Fatalf("windows EncoderInfo = %+v", winInfo)
 		}
 
@@ -240,19 +240,19 @@ func TestDetectEncoderArgs(t *testing.T) {
 }
 
 func TestDetectPathDEncoder(t *testing.T) {
-	t.Run("darwin probes VideoToolbox -q:v 65 first and uses it on Apple Silicon", func(t *testing.T) {
+	t.Run("darwin probes VideoToolbox -q:v 80 first and uses it on Apple Silicon", func(t *testing.T) {
 		var probes [][]string
 		runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			probes = append(probes, args)
 			return nil, nil
 		}
 		got := DetectPathDEncoder(context.Background(), "darwin", Resolution1440p, runner)
-		want := []string{"-c:v", "h264_videotoolbox", "-q:v", "65", "-profile:v", "high"}
+		want := []string{"-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high"}
 		if got.Name != "h264_videotoolbox" || !reflect.DeepEqual(got.Args, want) {
 			t.Fatalf("got %+v, want Args=%v", got, want)
 		}
-		if len(probes) != 1 || !strings.Contains(strings.Join(probes[0], " "), "-q:v 65") {
-			t.Fatalf("expected single -q:v 65 probe, got %v", probes)
+		if len(probes) != 1 || !strings.Contains(strings.Join(probes[0], " "), "-q:v 80") {
+			t.Fatalf("expected single -q:v 80 probe, got %v", probes)
 		}
 	})
 
@@ -261,9 +261,9 @@ func TestDetectPathDEncoder(t *testing.T) {
 			res  string
 			want string
 		}{
-			{Resolution1080p, "12000k"},
-			{Resolution1440p, "18000k"},
-			{Resolution4K, "28000k"},
+			{Resolution1080p, "16000k"},
+			{Resolution1440p, "24000k"},
+			{Resolution4K, "36000k"},
 		} {
 			runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
 				if strings.Contains(strings.Join(args, " "), "-q:v") {
@@ -279,10 +279,10 @@ func TestDetectPathDEncoder(t *testing.T) {
 		}
 	})
 
-	t.Run("windows and linux use cq 18 on nvenc and crf 18 fast high on libx264 fallback", func(t *testing.T) {
+	t.Run("windows and linux use vbr cq 18 b:v 0 on nvenc and crf 18 fast high on libx264 fallback", func(t *testing.T) {
 		okRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, nil }
 		nvenc := DetectPathDEncoder(context.Background(), "linux", Resolution1080p, okRunner)
-		if nvenc.Name != "h264_nvenc" || !reflect.DeepEqual(nvenc.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18"}) {
+		if nvenc.Name != "h264_nvenc" || !reflect.DeepEqual(nvenc.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "18", "-b:v", "0"}) {
 			t.Fatalf("nvenc = %+v", nvenc)
 		}
 

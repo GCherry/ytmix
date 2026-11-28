@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -240,7 +241,7 @@ func DetectEncoder(ctx context.Context, goos string, runner func(ctx context.Con
 		if probeEncoderArgs(ctx, runner, "-c:v", "h264_nvenc") {
 			return EncoderInfo{
 				Name: "h264_nvenc",
-				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"},
+				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"},
 			}
 		}
 	}
@@ -259,17 +260,17 @@ func DetectEncoderArgs(ctx context.Context, goos string, runner func(ctx context
 func videoToolboxFallbackBitrate(resolution string) string {
 	switch strings.ToLower(strings.TrimSpace(resolution)) {
 	case Resolution4K:
-		return "28000k"
+		return "36000k"
 	case Resolution1440p:
-		return "18000k"
+		return "24000k"
 	default:
-		return "12000k"
+		return "16000k"
 	}
 }
 
 // DetectPathDEncoder probes hardware H.264 encoder usability with high-quality Path D settings
-// (Apple Silicon VideoToolbox constant quality -q:v 65 with resolution-scaled bitrate fallback for Intel Macs,
-// NVENC -cq 18, and libx264 -preset fast -crf 18 -profile:v high fallback).
+// (Apple Silicon VideoToolbox constant quality -q:v 80 with resolution-scaled bitrate fallback for Intel Macs,
+// NVENC -rc vbr -cq 18 -b:v 0, and libx264 -preset fast -crf 18 -profile:v high fallback).
 func DetectPathDEncoder(ctx context.Context, goos, resolution string, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) EncoderInfo {
 	if ctx == nil {
 		ctx = context.Background()
@@ -277,10 +278,10 @@ func DetectPathDEncoder(ctx context.Context, goos, resolution string, runner fun
 
 	switch goos {
 	case "darwin":
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox", "-q:v", "65", "-profile:v", "high") {
+		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high") {
 			return EncoderInfo{
 				Name: "h264_videotoolbox",
-				Args: []string{"-c:v", "h264_videotoolbox", "-q:v", "65", "-profile:v", "high"},
+				Args: []string{"-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high"},
 			}
 		}
 		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox") {
@@ -293,7 +294,7 @@ func DetectPathDEncoder(ctx context.Context, goos, resolution string, runner fun
 		if probeEncoderArgs(ctx, runner, "-c:v", "h264_nvenc") {
 			return EncoderInfo{
 				Name: "h264_nvenc",
-				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18"},
+				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "18", "-b:v", "0"},
 			}
 		}
 	}
@@ -482,6 +483,8 @@ type RenderOptions struct {
 	NormWeight      float64
 	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
 	StreamRunner    StreamRunner
+	PipeRunner      FramePipeRunner
+	PCMExtractor    PCMExtractor
 	OnProgress      ProgressFunc
 }
 
@@ -573,6 +576,24 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 			args := BuildPathDBlackArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg)
 			if err := runFFmpegRender(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
 				return "", fmt.Errorf("render blackout screen (%s): %w", PathD, err)
+			}
+		} else if opts.PipeRunner != nil {
+			encoder := EncoderInfo{}
+			if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {
+				encoder = *opts.Encoder
+			} else {
+				encoder = DetectPathDEncoder(ctx, opts.GOOS, vizCfg.Resolution, opts.Runner)
+			}
+			args, err := BuildPathDRawVideoArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoder.Args)
+			if err != nil {
+				return "", err
+			}
+			res := resolveResolutionOrDefault(vizCfg.Resolution)
+			writeFrames := func(pctx context.Context, w io.Writer) error {
+				return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, 0, opts.TotalDuration, vizCfg, res.Width, res.Height, 30, opts.PCMExtractor)
+			}
+			if err := runFFmpegFramePipe(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.PipeRunner, opts.OnProgress, writeFrames); err != nil {
+				return "", fmt.Errorf("render auto visualizer %q (%s): %w", vizCfg.Preset, PathD, err)
 			}
 		} else {
 			encoder := EncoderInfo{}

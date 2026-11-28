@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -83,6 +84,8 @@ type SegmentedRenderOptions struct {
 	Encoder         *EncoderInfo
 	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
 	StreamRunner    StreamRunner
+	PipeRunner      FramePipeRunner
+	PCMExtractor    PCMExtractor
 	OnProgress      ProgressFunc
 }
 
@@ -658,14 +661,27 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 		encoderArgs = DetectEncoder(ctx, opts.GOOS, opts.Runner).Args
 	}
 
+	useVizPipe := opts.PipeRunner != nil && layer0.Mode == Layer0Visualizer && layer0.Visualizer.Preset != "black"
+
 	segPaths := make([]string, len(opts.Segments))
 	segArgsList := make([][]string, len(opts.Segments))
+	segUsePipe := make([]bool, len(opts.Segments))
 	segWeights := make([]float64, len(opts.Segments))
 	var sumSlotDur float64
 	for i, seg := range opts.Segments {
 		segPath := filepath.Join(opts.TempDir, fmt.Sprintf("seg_%04d.mp4", i))
 		segPaths[i] = segPath
-		args, err := BuildSegmentArgs(seg, layer0, opts.MergedAudioPath, segPath, transition, fps, width, height, totalDur, encoderArgs)
+		layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
+		if err != nil {
+			return fmt.Errorf("build segment %d args: %w", i, err)
+		}
+		var args []string
+		if useVizPipe && layerMode != LayerFullscreen {
+			args, err = BuildSegmentRawVideoArgs(seg, layer0, segPath, transition, fps, width, height, totalDur, encoderArgs)
+			segUsePipe[i] = true
+		} else {
+			args, err = BuildSegmentArgs(seg, layer0, opts.MergedAudioPath, segPath, transition, fps, width, height, totalDur, encoderArgs)
+		}
 		if err != nil {
 			return fmt.Errorf("build segment %d args: %w", i, err)
 		}
@@ -709,8 +725,10 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	g.SetLimit(segmentedWorkerLimit())
 	for i, seg := range opts.Segments {
 		segIdx := i
+		segStart := seg.StartSec
 		segDur := seg.SlotDuration
 		segArgs := segArgsList[i]
+		pipeThisSeg := segUsePipe[i]
 		substage := fmt.Sprintf("segment_%04d", segIdx)
 		g.Go(func() error {
 			var segProgress ProgressFunc
@@ -719,8 +737,17 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 					emitSegProgress(substage, segIdx, u.Fraction, u.OutTimeSec, u.Speed)
 				}
 			}
-			if err := runFFmpegRender(gctx, substage, segArgs, segDur, 0, 1.0, opts.Runner, opts.StreamRunner, segProgress); err != nil {
-				return fmt.Errorf("render track segment %d: %w", segIdx, err)
+			if pipeThisSeg {
+				writeFrames := func(pctx context.Context, w io.Writer) error {
+					return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, segStart, segDur, layer0.Visualizer, width, height, fps, opts.PCMExtractor)
+				}
+				if err := runFFmpegFramePipe(gctx, substage, segArgs, segDur, 0, 1.0, opts.PipeRunner, segProgress, writeFrames); err != nil {
+					return fmt.Errorf("render track segment %d: %w", segIdx, err)
+				}
+			} else {
+				if err := runFFmpegRender(gctx, substage, segArgs, segDur, 0, 1.0, opts.Runner, opts.StreamRunner, segProgress); err != nil {
+					return fmt.Errorf("render track segment %d: %w", segIdx, err)
+				}
 			}
 			emitSegProgress(substage, segIdx, 1.0, segDur, "")
 			return nil

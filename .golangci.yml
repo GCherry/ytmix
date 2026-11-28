@@ -26,6 +26,7 @@ linters:
             - github.com/GCherry/ytmix$
             - github.com/GCherry/ytmix/
             - golang.org/x/sync/errgroup
+            - golang.org/x/image/vector
     errcheck:
       check-type-assertions: true
       exclude-functions:

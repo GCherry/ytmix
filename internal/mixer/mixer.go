@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"time"
@@ -542,6 +543,16 @@ func ExecStreamRunner(ctx context.Context, onStdoutLine func(string), name strin
 		return fmt.Errorf("%s read stdout: %w", name, scanErr)
 	}
 	return nil
+}
+
+func isExecRunners(runner CommandRunner, streamRunner StreamRunner) bool {
+	if runner != nil && reflect.ValueOf(runner).Pointer() == reflect.ValueOf(ExecCommandRunner).Pointer() {
+		return true
+	}
+	if streamRunner != nil && reflect.ValueOf(streamRunner).Pointer() == reflect.ValueOf(ExecStreamRunner).Pointer() {
+		return true
+	}
+	return false
 }
 
 func isManifestPath(raw string) bool {
@@ -1466,7 +1477,7 @@ func prepareRun(ctx context.Context, cfg Config, lookPath func(string) (string, 
 	if err != nil {
 		return ctx, cfg, start, err
 	}
-	if pathKind == render.PathD && runner != nil {
+	if pathKind == render.PathD && runner != nil && (!isExecRunners(runner, nil) || strings.EqualFold(strings.TrimSpace(preparedCfg.Visualizer), "black")) {
 		if err := ValidateVisualizerFilters(ctx, preparedCfg, runner, nil); err != nil {
 			return ctx, cfg, start, err
 		}
@@ -2116,6 +2127,11 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		}
 	}
 
+	var pipeRunner render.FramePipeRunner
+	if isExecRunners(runner, streamRunner) {
+		pipeRunner = render.ExecFramePipeRunner
+	}
+
 	var renderLabel string
 	if cfg.Segmented {
 		if err := render.RenderSegmented(ctx, render.SegmentedRenderOptions{
@@ -2130,6 +2146,7 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 			Encoder:         encPtr,
 			Runner:          runner,
 			StreamRunner:    renderStream,
+			PipeRunner:      pipeRunner,
 			OnProgress:      onRenderProgress,
 		}); err != nil {
 			return err
@@ -2150,6 +2167,7 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 			NormWeight:      est.Weights.PathANormSub,
 			Runner:          runner,
 			StreamRunner:    renderStream,
+			PipeRunner:      pipeRunner,
 			OnProgress:      onRenderProgress,
 		})
 		if err != nil {
