@@ -559,7 +559,7 @@ func (r *visualizerRenderer) renderVU(af audioFrame) {
 
 func screenByte(a, b uint8) uint8 {
 	ia, ib := uint32(a), uint32(b)
-	return uint8(255 - ((255-ia)*(255-ib))/255)
+	return uint8((255 - ((255-ia)*(255-ib))/255) & 0xFF)
 }
 
 func clampInt(v, lo, hi int) int {

@@ -80,9 +80,9 @@ func (c *vizCanvas) ApplyBrightness(brightness int) {
 	scale := uint32(math.Round((float64(brightness) / 100.0) * 256.0))
 	pix := c.img.Pix
 	for i := 0; i < len(pix); i += 4 {
-		pix[i] = uint8((uint32(pix[i]) * scale) >> 8)
-		pix[i+1] = uint8((uint32(pix[i+1]) * scale) >> 8)
-		pix[i+2] = uint8((uint32(pix[i+2]) * scale) >> 8)
+		pix[i] = uint8(((uint32(pix[i]) * scale) >> 8) & 0xFF)
+		pix[i+1] = uint8(((uint32(pix[i+1]) * scale) >> 8) & 0xFF)
+		pix[i+2] = uint8(((uint32(pix[i+2]) * scale) >> 8) & 0xFF)
 	}
 }
 
@@ -148,9 +148,9 @@ func (c *vizCanvas) FillRect(x, y, w, h float64, col color.RGBA, alpha float64) 
 					pix[off+2] = col.B
 					pix[off+3] = 255
 				} else {
-					pix[off] = uint8((rU*aFull + uint32(pix[off])*invFull) >> 8)
-					pix[off+1] = uint8((gU*aFull + uint32(pix[off+1])*invFull) >> 8)
-					pix[off+2] = uint8((bU*aFull + uint32(pix[off+2])*invFull) >> 8)
+					pix[off] = uint8(((rU*aFull + uint32(pix[off])*invFull) >> 8) & 0xFF)
+					pix[off+1] = uint8(((gU*aFull + uint32(pix[off+1])*invFull) >> 8) & 0xFF)
+					pix[off+2] = uint8(((bU*aFull + uint32(pix[off+2])*invFull) >> 8) & 0xFF)
 					pix[off+3] = 255
 				}
 				continue
@@ -162,9 +162,9 @@ func (c *vizCanvas) FillRect(x, y, w, h float64, col color.RGBA, alpha float64) 
 			a := uint32(math.Round(clamp01(alpha*cx*cy) * 256.0))
 			inv := 256 - a
 			off := rowOff + px*4
-			pix[off] = uint8((rU*a + uint32(pix[off])*inv) >> 8)
-			pix[off+1] = uint8((gU*a + uint32(pix[off+1])*inv) >> 8)
-			pix[off+2] = uint8((bU*a + uint32(pix[off+2])*inv) >> 8)
+			pix[off] = uint8(((rU*a + uint32(pix[off])*inv) >> 8) & 0xFF)
+			pix[off+1] = uint8(((gU*a + uint32(pix[off+1])*inv) >> 8) & 0xFF)
+			pix[off+2] = uint8(((bU*a + uint32(pix[off+2])*inv) >> 8) & 0xFF)
 			pix[off+3] = 255
 		}
 	}
@@ -221,9 +221,9 @@ func (c *vizCanvas) FillGradientRect(x, y, w, h float64, topCol, botCol color.RG
 		for px := x0; px < x1; px++ {
 			if fullRow && float64(px) >= x && float64(px+1) <= xEnd {
 				off := rowOff + px*4
-				pix[off] = uint8((rU*aFull + uint32(pix[off])*invFull) >> 8)
-				pix[off+1] = uint8((gU*aFull + uint32(pix[off+1])*invFull) >> 8)
-				pix[off+2] = uint8((bU*aFull + uint32(pix[off+2])*invFull) >> 8)
+				pix[off] = uint8(((rU*aFull + uint32(pix[off])*invFull) >> 8) & 0xFF)
+				pix[off+1] = uint8(((gU*aFull + uint32(pix[off+1])*invFull) >> 8) & 0xFF)
+				pix[off+2] = uint8(((bU*aFull + uint32(pix[off+2])*invFull) >> 8) & 0xFF)
 				pix[off+3] = 255
 				continue
 			}
@@ -234,9 +234,9 @@ func (c *vizCanvas) FillGradientRect(x, y, w, h float64, topCol, botCol color.RG
 			a := uint32(math.Round(clamp01(alpha*cx*cy) * 256.0))
 			inv := 256 - a
 			off := rowOff + px*4
-			pix[off] = uint8((rU*a + uint32(pix[off])*inv) >> 8)
-			pix[off+1] = uint8((gU*a + uint32(pix[off+1])*inv) >> 8)
-			pix[off+2] = uint8((bU*a + uint32(pix[off+2])*inv) >> 8)
+			pix[off] = uint8(((rU*a + uint32(pix[off])*inv) >> 8) & 0xFF)
+			pix[off+1] = uint8(((gU*a + uint32(pix[off+1])*inv) >> 8) & 0xFF)
+			pix[off+2] = uint8(((bU*a + uint32(pix[off+2])*inv) >> 8) & 0xFF)
 			pix[off+3] = 255
 		}
 	}
@@ -315,9 +315,9 @@ func (c *vizCanvas) rasterizeStroke(pts [][2]float64, width float64, col color.R
 		return
 	}
 	// Premultiplied NRGBA -> RGBA source uniform for vector.Rasterizer.Draw.
-	r := uint8((uint32(col.R) * uint32(a8)) / 255)
-	g := uint8((uint32(col.G) * uint32(a8)) / 255)
-	b := uint8((uint32(col.B) * uint32(a8)) / 255)
+	r := uint8(((uint32(col.R) * uint32(a8)) / 255) & 0xFF)
+	g := uint8(((uint32(col.G) * uint32(a8)) / 255) & 0xFF)
+	b := uint8(((uint32(col.B) * uint32(a8)) / 255) & 0xFF)
 	src := image.NewUniform(color.RGBA{R: r, G: g, B: b, A: a8})
 	c.rast.Draw(c.img, c.img.Bounds(), src, image.Point{})
 }
