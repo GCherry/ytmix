@@ -267,7 +267,8 @@ func TestE2EPipeline(t *testing.T) {
 			min float64
 			max float64
 		}{
-			{"lavfi.signalstats.YAVG", 14.0, 17.0},
+			// studio-mint stage background (#0B0C0D + subtle vignette) encodes to studio-range Y≈26-28 with neutral chroma.
+			{"lavfi.signalstats.YAVG", 14.0, 32.0},
 			{"lavfi.signalstats.UAVG", 126.0, 130.0},
 			{"lavfi.signalstats.VAVG", 126.0, 130.0},
 		} {

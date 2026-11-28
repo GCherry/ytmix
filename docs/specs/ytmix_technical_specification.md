@@ -6,11 +6,11 @@
 ---
 
 ## 2. System & Architectural Constraints
-- **Language:** Go (`1.27+`), utilizing the Go standard library plus minimal, vetted pure-Go dependencies (`golang.org/x/sync/errgroup`, explicitly allowlisted in `.golangci.yml` `depguard`, zero CGo).
-- **External Dependencies:** `ffmpeg` and `ffprobe` must be available on the system `PATH`. Do not use heavy CGo bindings or in-memory audio/video processing libraries; shell out directly via `os/exec`.
+- **Language:** Go (`1.27+`), utilizing the Go standard library plus minimal, vetted pure-Go dependencies (`golang.org/x/sync/errgroup`, `golang.org/x/image/vector`, explicitly allowlisted in `.golangci.yml` `depguard`, zero CGo).
+- **External Dependencies:** `ffmpeg` and `ffprobe` must be available on the system `PATH`. Do not use heavy CGo bindings; shell out directly via `os/exec` (piping raw RGBA frames via `-f rawvideo -i pipe:0` for Path D audio-reactive Auto Visualizer rendering).
 - **Hardware Acceleration Detection (`render.DetectEncoder` / `render.DetectPathDEncoder`):** Inspect `runtime.GOOS` and probe via a 1-frame null encode to select the optimal H.264 encoder when video re-encoding is required:
-  - `darwin`: `h264_videotoolbox` (`-b:v 6000k` for Path B; Path D probes `-q:v 65 -profile:v high` for Apple Silicon and falls back to resolution-scaled `-b:v` `12000k`/`18000k`/`28000k` `-profile:v high` for Intel Macs)
-  - `windows` / `linux`: Probe `h264_nvenc` (`-preset p4 -cq 20` / Path D `-cq 18`); fall back cleanly to `libx264 -preset veryfast -crf 20` (Path D `-preset fast -crf 18 -profile:v high`).
+  - `darwin`: `h264_videotoolbox` (`-b:v 6000k` for Path B; Path D probes `-q:v 80 -profile:v high` for Apple Silicon and falls back to resolution-scaled `-b:v` `16000k`/`24000k`/`36000k` `-profile:v high` for Intel Macs)
+  - `windows` / `linux`: Probe `h264_nvenc` (`-preset p4 -rc vbr -cq 20 -b:v 0` / Path D `-preset p4 -rc vbr -cq 18 -b:v 0`); fall back cleanly to `libx264 -preset veryfast -crf 20` (Path D `-preset fast -crf 18 -profile:v high`).
 - **Filter Availability Detection (`render.DetectFilters`):** Execute `ffmpeg -hide_banner -filters` once during Path D preflight (and cache per `ui.Server` via `sync.Once`) so unsupported filters fail fast before audio processing begins.
 - **Temporary Workspace:** Create a deterministic temporary working directory (`os.MkdirTemp("", "ytmix-*")`) for intermediate normalized audio Tracks, concat lists, pre-normalized video loops, and `.ass` subtitle scripts. Clean up this directory via `defer os.RemoveAll(tempDir)` on exit.
 
