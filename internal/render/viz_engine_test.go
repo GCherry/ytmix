@@ -396,7 +396,7 @@ func TestRenderVisualizerPreviewPNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open PNG: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	cfg, err := png.DecodeConfig(f)
 	if err != nil {
 		t.Fatalf("decode PNG config: %v", err)

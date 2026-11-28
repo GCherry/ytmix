@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 )
 
 // FramePipeRunner executes an external FFmpeg command that consumes raw RGBA frames on stdin
@@ -323,10 +322,10 @@ func StreamVisualizerFrames(
 	workers := min(max(runtime.GOMAXPROCS(0), 1), 4)
 	type job struct {
 		af   audioFrame
-		done chan []byte
+		done chan *[]byte
 	}
 	jobCh := make(chan job, workers*2)
-	orderCh := make(chan chan []byte, workers*2)
+	orderCh := make(chan chan *[]byte, workers*2)
 
 	poolCtx, cancelPool := context.WithCancel(ctx)
 	defer cancelPool()
@@ -351,9 +350,13 @@ func StreamVisualizerFrames(
 					continue
 				}
 				img := renderer.RenderFrame(j.af)
-				bp := bufPool.Get().(*[]byte)
+				bp, ok := bufPool.Get().(*[]byte)
+				if !ok || bp == nil || len(*bp) != frameBytes {
+					b := make([]byte, frameBytes)
+					bp = &b
+				}
 				copy(*bp, img.Pix)
-				j.done <- *bp
+				j.done <- bp
 				close(j.done)
 			}
 		}()
@@ -365,21 +368,22 @@ func StreamVisualizerFrames(
 	go func() {
 		defer writerWG.Done()
 		for doneCh := range orderCh {
-			pix, ok := <-doneCh
-			if !ok {
+			bp, ok := <-doneCh
+			if !ok || bp == nil {
 				continue
 			}
 			if writeErr == nil {
-				if _, err := w.Write(pix); err != nil {
+				if _, err := w.Write(*bp); err != nil {
 					writeErr = err
 					cancelPool()
 				}
 			}
-			bufPool.Put(&pix)
+			bufPool.Put(bp)
 		}
 	}()
 
 	var readErr error
+frameLoop:
 	for frameIdx := 0; maxFrames <= 0 || frameIdx < maxFrames; frameIdx++ {
 		if poolCtx.Err() != nil {
 			break
@@ -394,17 +398,17 @@ func StreamVisualizerFrames(
 			break
 		}
 		af := analyzer.Analyze(samplesL[:n], samplesR[:n], frameIdx, fps)
-		doneCh := make(chan []byte, 1)
+		doneCh := make(chan *[]byte, 1)
 		select {
 		case orderCh <- doneCh:
 		case <-poolCtx.Done():
-			break
+			break frameLoop
 		}
 		select {
 		case jobCh <- job{af: af, done: doneCh}:
 		case <-poolCtx.Done():
 			close(doneCh)
-			break
+			break frameLoop
 		}
 		if rerr == io.EOF {
 			break
@@ -480,7 +484,10 @@ func streamAudioToVisualizerPipe(
 	if extractor == nil {
 		extractor = ExecPCMExtractor
 	}
-	pcmReader, waitPCM, err := extractor(ctx, audioPath, startSec, durationSec)
+	pcmCtx, cancelPCM := context.WithCancel(ctx)
+	defer cancelPCM()
+
+	pcmReader, waitPCM, err := extractor(pcmCtx, audioPath, startSec, durationSec)
 	if err != nil {
 		return err
 	}
@@ -491,10 +498,18 @@ func streamAudioToVisualizerPipe(
 		maxFrames = max(1, int(math.Ceil(durationSec*float64(fps))))
 	}
 	streamErr := StreamVisualizerFrames(ctx, w, cfg, width, height, fps, maxFrames, pcmReader)
+	if streamErr == nil {
+		// Cancel the PCM decoder before closing the pipe so any trailing AAC padding frames
+		// don't cause a spurious SIGPIPE exit error from ffmpeg.
+		cancelPCM()
+	}
 	_ = pcmReader.Close()
 	waitErr := waitPCM()
 	if streamErr != nil {
 		return streamErr
+	}
+	if waitErr != nil && errors.Is(waitErr, context.Canceled) && ctx.Err() == nil {
+		return nil
 	}
 	return waitErr
 }
@@ -588,31 +603,30 @@ func RenderVisualizerPreviewPNG(
 		}
 	}
 
-	// Apply --fade-to-black luminance attenuation for single-frame preview when FadeToBlack applies.
-	if normCfg.FadeToBlack > 0 && (opts.TotalDuration == 0 || normCfg.FadeToBlack.Seconds() < opts.TotalDuration) {
-		fadeStart := normCfg.FadeToBlack.Seconds()
-		fadeDur := 15.0
-		if opts.TotalDuration > 0 && fadeStart+fadeDur > opts.TotalDuration {
-			fadeDur = math.Max(1.0, opts.TotalDuration-fadeStart)
-		}
-		if opts.OffsetSec >= fadeStart {
-			progress := clamp01((opts.OffsetSec - fadeStart) / fadeDur)
-			keep := 1.0 - progress
-			pix := img.Pix
-			for i := 0; i < len(pix); i += 4 {
-				pix[i] = clampByte(float64(pix[i]) * keep)
-				pix[i+1] = clampByte(float64(pix[i+1]) * keep)
-				pix[i+2] = clampByte(float64(pix[i+2]) * keep)
+	if !opts.OverlayTitles {
+		// Apply --fade-to-black attenuation directly when no Title Overlays are burned.
+		if normCfg.FadeToBlack > 0 && (opts.TotalDuration == 0 || normCfg.FadeToBlack.Seconds() < opts.TotalDuration) {
+			fadeStart := normCfg.FadeToBlack.Seconds()
+			fadeDur := 15.0
+			if opts.TotalDuration > 0 && fadeStart+fadeDur > opts.TotalDuration {
+				fadeDur = math.Max(1.0, opts.TotalDuration-fadeStart)
+			}
+			if opts.OffsetSec >= fadeStart {
+				progress := clamp01((opts.OffsetSec - fadeStart) / fadeDur)
+				keep := 1.0 - progress
+				pix := img.Pix
+				for i := 0; i < len(pix); i += 4 {
+					pix[i] = clampByte(float64(pix[i]) * keep)
+					pix[i+1] = clampByte(float64(pix[i+1]) * keep)
+					pix[i+2] = clampByte(float64(pix[i+2]) * keep)
+				}
 			}
 		}
-	}
-
-	if !opts.OverlayTitles {
 		return writePNGFile(opts.OutPNGPath, img)
 	}
 
 	// When Title Overlays are requested on the preview frame, write the base PNG to a sibling temp file
-	// and burn titles.ass via FFmpeg so libass font/fade rendering matches final Mix output.
+	// and burn titles.ass (followed by --fade-to-black so both visuals and titles fade identically to export).
 	if runner == nil {
 		return errors.New("ffmpeg command runner is required to burn Title Overlays onto preview PNG")
 	}
@@ -620,14 +634,17 @@ func RenderVisualizerPreviewPNG(
 	if err := writePNGFile(basePath, img); err != nil {
 		return err
 	}
-	defer os.Remove(basePath)
+	defer func() { _ = os.Remove(basePath) }()
 
-	vf := fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(opts.ASSPath))
+	vfParts := []string{fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(opts.ASSPath))}
+	if fade := BuildPathDFadeFilter(normCfg.FadeToBlack, opts.TotalDuration); fade != "" {
+		vfParts = append(vfParts, fade)
+	}
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-loop", "1", "-framerate", "30",
 		"-i", basePath,
-		"-vf", vf,
+		"-vf", strings.Join(vfParts, ","),
 		"-ss", formatFFmpegSeconds(opts.OffsetSec),
 		"-frames:v", "1",
 		opts.OutPNGPath,
@@ -639,7 +656,7 @@ func RenderVisualizerPreviewPNG(
 }
 
 func writePNGFile(path string, img image.Image) error {
-	f, err := os.Create(path) // #nosec G304 -- caller controls validated temp/output preview path.
+	f, err := os.Create(path) // #nosec G304 G703 -- caller controls validated temp/output preview path.
 	if err != nil {
 		return fmt.Errorf("create preview PNG %q: %w", path, err)
 	}
@@ -650,6 +667,3 @@ func writePNGFile(path string, img image.Image) error {
 	}
 	return closeErr
 }
-
-// Keep time import referenced for fadeToBlackDuration calculations.
-var _ = time.Second
