@@ -264,8 +264,10 @@ func syntheticAudioFrame(t float64) audioFrame {
 	for i := 0; i < vizFreqBands; i++ {
 		norm := float64(i) / float64(vizFreqBands)
 		bass := math.Exp(-norm*4.2) * (0.55 + 0.45*beat)
-		mid := math.Exp(-math.Pow((norm-0.38)*4.5, 2)) * (0.42 + 0.35*math.Sin(t*4.3+float64(i)*0.22))
-		high := math.Exp(-math.Pow((norm-0.78)*6.0, 2)) * (0.28 + 0.25*math.Cos(t*7.1+float64(i)*0.45))
+		midD := (norm - 0.38) * 4.5
+		mid := math.Exp(-(midD * midD)) * (0.42 + 0.35*math.Sin(t*4.3+float64(i)*0.22))
+		highD := (norm - 0.78) * 6.0
+		high := math.Exp(-(highD * highD)) * (0.28 + 0.25*math.Cos(t*7.1+float64(i)*0.45))
 		f.Freq[i] = clamp01(bass*0.78 + mid*0.58 + high*0.42 + 0.05)
 	}
 	var sumL, sumR, sumLR float64

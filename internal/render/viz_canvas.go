@@ -62,9 +62,9 @@ func (c *vizCanvas) FadeTrail(keepFactor float64) {
 	scale := uint32(math.Round(keepFactor * 256.0))
 	pix := c.img.Pix
 	for i := 0; i < len(pix); i += 4 {
-		pix[i] = uint8((uint32(pix[i]) * scale) >> 8)
-		pix[i+1] = uint8((uint32(pix[i+1]) * scale) >> 8)
-		pix[i+2] = uint8((uint32(pix[i+2]) * scale) >> 8)
+		pix[i] = uint8(((uint32(pix[i]) * scale) >> 8) & 0xFF)
+		pix[i+1] = uint8(((uint32(pix[i+1]) * scale) >> 8) & 0xFF)
+		pix[i+2] = uint8(((uint32(pix[i+2]) * scale) >> 8) & 0xFF)
 		pix[i+3] = 255
 	}
 }
