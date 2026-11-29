@@ -231,7 +231,7 @@ func TestEstimateMix(t *testing.T) {
 		preD := EstimateMix(inD, nil)
 		observedWallD := 300.0
 		calD := map[string]CalibrationEntry{
-			CalibrationKey(PathD, "libx264", Resolution4K): {Speed: preD.VideoWorkSec / observedWallD, Samples: 2},
+			PathDCalibrationKey("libx264", "bars", true, Resolution4K): {Speed: preD.VideoWorkSec / observedWallD, Samples: 2},
 		}
 		postD := EstimateMix(inD, calD)
 		if !postD.Calibrated || math.Abs(postD.VideoSec-observedWallD) > 1.0 {
@@ -254,6 +254,144 @@ func TestEstimateMix(t *testing.T) {
 		postA := EstimateMix(inA, calA)
 		if !postA.Calibrated {
 			t.Fatalf("expected PathA to be Calibrated=true when norm_loop and mux both have >=2 samples")
+		}
+	})
+
+	t.Run("PathDCalibrationKey isolates presets and glow while coupling hardware priors to CPU cores", func(t *testing.T) {
+		kBarsGlow := PathDCalibrationKey("h264_nvenc", "bars", true, Resolution1080p)
+		kBarsNoGlow := PathDCalibrationKey("h264_nvenc", "bars", false, Resolution1080p)
+		kFogGlow := PathDCalibrationKey("h264_nvenc", "night-fog", true, Resolution1080p)
+		if kBarsGlow == kBarsNoGlow || kBarsGlow == kFogGlow {
+			t.Fatalf("expected distinct PathD keys, got %q, %q, %q", kBarsGlow, kBarsNoGlow, kFogGlow)
+		}
+
+		cal := map[string]CalibrationEntry{
+			kFogGlow: {Speed: 4.0, Samples: 3},
+		}
+		estBars := EstimateMix(EstimateInput{
+			Path:           PathD,
+			EncoderName:    "h264_nvenc",
+			MixDurationSec: 600,
+			TotalAudioSec:  600,
+			TrackCount:     2,
+			CPUCores:       8,
+			Visualizer:     VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true},
+		}, cal)
+		if estBars.Calibrated {
+			t.Fatalf("expected night-fog calibration not to poison bars preset")
+		}
+
+		est2Core := EstimateMix(EstimateInput{
+			Path:           PathD,
+			EncoderName:    "h264_nvenc",
+			MixDurationSec: 600,
+			TotalAudioSec:  600,
+			TrackCount:     2,
+			CPUCores:       2,
+			Visualizer:     VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true},
+		}, nil)
+		est16Core := EstimateMix(EstimateInput{
+			Path:           PathD,
+			EncoderName:    "h264_nvenc",
+			MixDurationSec: 600,
+			TotalAudioSec:  600,
+			TrackCount:     2,
+			CPUCores:       16,
+			Visualizer:     VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true},
+		}, nil)
+		if est2Core.VideoSec <= est16Core.VideoSec*1.5 {
+			t.Fatalf("expected hardware-encoded PathD to scale with CPU cores (2-core=%v, 16-core=%v)", est2Core.VideoSec, est16Core.VideoSec)
+		}
+	})
+
+	t.Run("Segmented estimation uses LPT parallel makespan rather than naive serial sum", func(t *testing.T) {
+		est1 := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     1,
+			CPUCores:       8, // 4 workers
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Visualizer, Visualizer: VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true}},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 300, LayerMode: LayerBackdrop},
+			},
+		}, nil)
+
+		est4Equal := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 1200,
+			TotalAudioSec:  1200,
+			TrackCount:     4,
+			CPUCores:       8, // 4 workers
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Visualizer, Visualizer: VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true}},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 300, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 300, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 300, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 300, LayerMode: LayerBackdrop},
+			},
+		}, nil)
+
+		// 4 equal 300s segments on 4 workers should take ~1.36x of 1 segment (NOT 4x serial!).
+		if est4Equal.VideoSec >= est1.VideoSec*1.8 {
+			t.Fatalf("expected 4 parallel segments (%v) << 4x single segment (%v)", est4Equal.VideoSec, est1.VideoSec)
+		}
+
+		// Skewed tracks (one 900s + three 100s) should be dominated by the 900s segment rather than total/4.
+		estSkewed := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 1200,
+			TotalAudioSec:  1200,
+			TrackCount:     4,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Visualizer, Visualizer: VisualizerConfig{Preset: "bars", Resolution: Resolution1080p, Glow: true}},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 900, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 100, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 100, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 100, LayerMode: LayerBackdrop},
+			},
+		}, nil)
+		if estSkewed.VideoSec <= est4Equal.VideoSec*1.8 {
+			t.Fatalf("expected skewed 900s+3x100s (%v) >> balanced 4x300s (%v)", estSkewed.VideoSec, est4Equal.VideoSec)
+		}
+
+		// Layer0Media video backdrop inherits in.BG 4K/60fps weight on backdrop segments and keeps bucket at 1080p.
+		l0Video := Layer0Spec{
+			Mode:       Layer0Media,
+			BGKind:     BackgroundKindVideo,
+			Visualizer: VisualizerConfig{Resolution: Resolution4K}, // should be ignored for Layer0Media
+		}
+		if gotBucket := SegmentedCalibrationBucket(l0Video, 30); gotBucket != "video-1080p" {
+			t.Fatalf("SegmentedCalibrationBucket(Layer0Media) = %q, want video-1080p", gotBucket)
+		}
+		estL0HD := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 30, Width: 1920, Height: 1080},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 300, LayerMode: LayerBackdrop}},
+		}, nil)
+		estL04K60 := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 60, Width: 3840, Height: 2160},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 300, LayerMode: LayerBackdrop}},
+		}, nil)
+		if estL04K60.VideoSec <= estL0HD.VideoSec*2.0 {
+			t.Fatalf("expected 4K 60fps Layer0 video backdrop (%v) > 2x 1080p 30fps (%v)", estL04K60.VideoSec, estL0HD.VideoSec)
 		}
 	})
 

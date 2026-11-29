@@ -16,7 +16,7 @@ const (
 	minCalibratedMixSec   = 10.0
 	minObservedSpeed      = 0.1
 	maxObservedSpeed      = 5000.0
-	calibrationFileSchema = 1
+	calibrationFileSchema = 2
 )
 
 type calibrationDisk struct {
@@ -33,7 +33,21 @@ func DefaultCalibrationPath() (string, error) {
 	return filepath.Join(base, "ytmix", "calibration.json"), nil
 }
 
+func isStaleV1PathDKey(key string) bool {
+	if !strings.HasPrefix(key, string(render.PathD)+"|") {
+		return false
+	}
+	// Preserve PathD|black-2fps|<res> and PathD|black-10fps|<res>; drop legacy v1 filtergraph buckets
+	// (3-part PathD|<enc>|<res>) that did not isolate Pure-Go preset/glow speeds.
+	if strings.HasPrefix(key, string(render.PathD)+"|black-") {
+		return false
+	}
+	return strings.Count(key, "|") < 4
+}
+
 // LoadCalibration reads cached calibration entries from path, returning an empty map if missing or invalid.
+// When upgrading from schema v1, obsolete Path D filtergraph buckets are dropped while valid audio,
+// Path A, Path B, Path C, and Path D black entries are preserved.
 func LoadCalibration(path string) map[string]render.CalibrationEntry {
 	entries := make(map[string]render.CalibrationEntry)
 	if strings.TrimSpace(path) == "" {
@@ -49,6 +63,9 @@ func LoadCalibration(path string) map[string]render.CalibrationEntry {
 		return entries
 	}
 	for k, v := range disk.Entries {
+		if disk.Version < calibrationFileSchema && isStaleV1PathDKey(k) {
+			continue
+		}
 		if v.Speed >= minObservedSpeed && v.Speed <= maxObservedSpeed && !math.IsNaN(v.Speed) && !math.IsInf(v.Speed, 0) && v.Samples > 0 {
 			entries[k] = v
 		}

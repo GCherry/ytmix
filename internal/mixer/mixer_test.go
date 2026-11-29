@@ -419,14 +419,21 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var step5Start int
+		var step2Progress []TelemetryEvent
 		var progressEvents []TelemetryEvent
 		for _, ev := range events {
 			if ev.Kind == EventStep && ev.Step == 5 {
 				step5Start = ev.Progress
 			}
-			if ev.Kind == EventProgress {
+			if ev.Kind == EventProgress && ev.Step == 2 {
+				step2Progress = append(step2Progress, ev)
+			}
+			if ev.Kind == EventProgress && ev.Step == 5 {
 				progressEvents = append(progressEvents, ev)
 			}
+		}
+		if len(step2Progress) != 2 || step2Progress[0].Substage != "merge_audio" {
+			t.Fatalf("expected 2 Step 2 merge_audio EventProgress events, got %+v", step2Progress)
 		}
 		if len(progressEvents) != 2 {
 			t.Fatalf("expected 2 Step 5 EventProgress events, got %d (%+v)", len(progressEvents), events)
@@ -932,7 +939,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 		recordCalibrationResults(calPath, cal, Config{Normalize: true}, estA, 600, 10.0, 20.0, &etaTracker{
 			normLoopWallSec: 1.5,
 			muxWallSec:      1.0,
-		})
+		}, render.Layer0Spec{}, 0)
 		if _, ok := cal[render.CalibrationKey(render.PathA, "norm_loop", render.Resolution1080p)]; !ok {
 			t.Fatalf("expected PathA norm_loop calibration entry, got %+v", cal)
 		}
@@ -948,8 +955,8 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path C 2fps vs 10fps distinct keys
 		estC := render.MixEstimate{Path: render.PathC, VideoWorkSec: 600}
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: false}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 6.0})
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 15.0})
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: false}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 6.0}, render.Layer0Spec{}, 0)
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 15.0}, render.Layer0Spec{}, 0)
 		k2 := render.CalibrationKey(render.PathC, "libx264", "2fps")
 		k10 := render.CalibrationKey(render.PathC, "libx264", "10fps")
 		if cal[k2].Speed != 100.0 || cal[k10].Speed != 40.0 {
@@ -958,7 +965,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path B 60fps uses VideoWorkSec (1200) rather than raw MixDurationSec (600)
 		estB := render.MixEstimate{Path: render.PathB, EncoderName: "libx264", VideoWorkSec: 1200}
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estB, 600, 0, 1.0, &etaTracker{renderWallSec: 120.0})
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estB, 600, 0, 1.0, &etaTracker{renderWallSec: 120.0}, render.Layer0Spec{}, 0)
 		kB := render.CalibrationKey(render.PathB, "libx264", render.Resolution1080p)
 		if math.Abs(cal[kB].Speed-10.0) > 1e-6 {
 			t.Fatalf("PathB work speed = %v, want 10.0 (VideoWorkSec/renderWallSec)", cal[kB].Speed)
@@ -966,8 +973,8 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path D black 2fps vs 10fps distinct keys
 		estD := render.MixEstimate{Path: render.PathD, EncoderName: "libx264", VideoWorkSec: 600}
-		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: false}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 3.0})
-		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: true}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 10.0})
+		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: false}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 3.0}, render.Layer0Spec{}, 0)
+		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: true}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 10.0}, render.Layer0Spec{}, 0)
 		kd2 := render.CalibrationKey(render.PathD, "black-2fps", render.Resolution1080p)
 		kd10 := render.CalibrationKey(render.PathD, "black-10fps", render.Resolution1080p)
 		if cal[kd2].Speed != 200.0 || cal[kd10].Speed != 60.0 {

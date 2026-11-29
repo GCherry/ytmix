@@ -28,6 +28,9 @@ type sessionTrackMedia struct {
 	filePath         string
 	mediaKind        render.BackgroundKind
 	mediaName        string
+	mediaFPS         float64
+	mediaWidth       int
+	mediaHeight      int
 	layerMode        render.TrackLayerMode
 	layerPinned      bool
 	explicitEmpty    bool
@@ -36,6 +39,9 @@ type sessionTrackMedia struct {
 	sidecarPath        string
 	sidecarName        string
 	sidecarKind        render.BackgroundKind
+	sidecarFPS         float64
+	sidecarWidth       int
+	sidecarHeight      int
 	defaultMediaSource string
 	defaultLayerMode   render.TrackLayerMode
 }
