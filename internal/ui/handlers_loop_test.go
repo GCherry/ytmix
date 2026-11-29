@@ -2,14 +2,18 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/GCherry/ytmix/internal/loopgen"
+	"github.com/GCherry/ytmix/internal/mixer"
 )
 
 func TestProvidersEndpointLoopbackIsolationAndMasking(t *testing.T) {
@@ -112,5 +116,125 @@ func TestLoopEstimateEndpoint(t *testing.T) {
 				t.Fatalf("EstimatedUSD = %.2f, want %.2f", est.EstimatedUSD, tc.wantCost)
 			}
 		})
+	}
+}
+
+func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-secret")
+	tmp := t.TempDir()
+
+	// Helper to seed a session with one track.
+	seedSession := func(srv *Server) string {
+		sessID := "sess_sec"
+		trackPath := filepath.Join(tmp, "01_test.mp3")
+		_ = os.WriteFile(trackPath, []byte("mp3"), 0o600)
+		srv.store.addSession(&sessionState{
+			id:     sessID,
+			source: "upload",
+			tracks: map[string]mixer.Track{
+				"t1": {Path: trackPath, FileName: "01_test.mp3", DisplayTitle: "Test", Duration: 5.0},
+			},
+			trackMedia: map[string]sessionTrackMedia{
+				"t1": {},
+			},
+			order: []string{"t1"},
+		})
+		return sessID
+	}
+
+	makeMultipart := func(t *testing.T, optsJSON string) (*bytes.Buffer, string) {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("options", optsJSON)
+		fw, err := mw.CreateFormFile("file", "cover.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fw.Write([]byte("fake-png"))
+		_ = mw.Close()
+		return &buf, mw.FormDataContentType()
+	}
+
+	// 1. LAN client attempting to invoke paid provider must get 403 Forbidden (ADR-0002).
+	lanSrv, err := NewServer(Config{
+		Host:         "0.0.0.0",
+		WorkspaceDir: tmp,
+		LoopCacheDir: filepath.Join(tmp, "cache1"),
+		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewServer(lan): %v", err)
+	}
+	defer lanSrv.Close()
+	lanSess := seedSession(lanSrv)
+
+	body, ct := makeMultipart(t, `{"providerId":"gemini","durationSec":5,"confirmCostUsd":1.0}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/"+lanSess+"/tracks/t1/loop/generate", body)
+	req.RemoteAddr = "192.168.1.55:44321"
+	req.Header.Set("Content-Type", ct)
+	rr := httptest.NewRecorder()
+	lanSrv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for LAN paid provider generate, got %d (%s)", rr.Code, rr.Body.String())
+	}
+
+	// 2. Loopback client without confirmCostUsd on paid provider must get 400 Bad Request.
+	localSrv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: tmp,
+		LoopCacheDir: filepath.Join(tmp, "cache2"),
+		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffmpeg" && len(args) > 0 {
+				outPath := args[len(args)-1]
+				if outPath != "-" && outPath != "NUL" {
+					_ = os.WriteFile(outPath, []byte("fake-mp4-data"), 0o600)
+				}
+			}
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer(local): %v", err)
+	}
+	defer localSrv.Close()
+	localSess := seedSession(localSrv)
+
+	body2, ct2 := makeMultipart(t, `{"providerId":"gemini","durationSec":5,"confirmCostUsd":0}`)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/sessions/"+localSess+"/tracks/t1/loop/generate", body2)
+	req2.RemoteAddr = "127.0.0.1:44321"
+	req2.Header.Set("Content-Type", ct2)
+	rr2 := httptest.NewRecorder()
+	localSrv.Handler().ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusBadRequest || !strings.Contains(rr2.Body.String(), "exceeds confirmed spend limit") {
+		t.Fatalf("expected 400 spend confirmation error, got %d (%s)", rr2.Code, rr2.Body.String())
+	}
+
+	// 3. Local $0.00 async SSE backdrop loop generation + session registration.
+	body3, ct3 := makeMultipart(t, `{"providerId":"local","durationSec":4}`)
+	req3 := httptest.NewRequest(http.MethodPost, "/api/sessions/"+localSess+"/backdrop/loop/generate?async=1", body3)
+	req3.RemoteAddr = "127.0.0.1:44321"
+	req3.Header.Set("Content-Type", ct3)
+	rr3 := httptest.NewRecorder()
+	localSrv.Handler().ServeHTTP(rr3, req3)
+	if rr3.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for async backdrop loop generate, got %d (%s)", rr3.Code, rr3.Body.String())
+	}
+	var started loopJobStartResponse
+	if err := json.Unmarshal(rr3.Body.Bytes(), &started); err != nil || started.EventsURL == "" {
+		t.Fatalf("unexpected async start response: %s", rr3.Body.String())
+	}
+
+	evReq := httptest.NewRequest(http.MethodGet, started.EventsURL, nil)
+	evReq.RemoteAddr = "127.0.0.1:44321"
+	evRR := httptest.NewRecorder()
+	localSrv.Handler().ServeHTTP(evRR, evReq)
+	if evRR.Code != http.StatusOK || !strings.Contains(evRR.Body.String(), "event: complete") {
+		t.Fatalf("expected SSE complete event, got %d (%s)", evRR.Code, evRR.Body.String())
+	}
+
+	if lp, _, err := localSrv.store.getSessionBackdropLoop(localSess); err != nil || lp == "" {
+		t.Fatalf("expected session backdrop loop registered after generation, got path=%q err=%v", lp, err)
 	}
 }

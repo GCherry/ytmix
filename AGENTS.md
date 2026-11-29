@@ -33,11 +33,12 @@ go test ./...
 
 1. **Directory Boundaries & Acyclic Dependencies**:
    - `cmd/ytmix/main.go`: CLI flag parsing, signal handling (`context.Context`), and top-level execution ONLY. No business logic or FFmpeg filter strings in `main`.
-   - `internal/mixer`: Orchestrates the workflow, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, and `internal/render`.
+   - `internal/mixer`: Orchestrates the Mix workflow and seamless loop estimation/generation/caching, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, `internal/render`, and `internal/loopgen`.
    - `internal/probe`: Owns `Track` / `NamedTrackFile`, `.mp3` validation, bounded-parallel `ffprobe` Track/Background Visual probing, and `Display Title` resolution. Leaf package (no internal imports).
    - `internal/audio`: Pure functions for building FFmpeg audio filtergraphs (`acrossfade`, `loudnorm`) and concat lists, plus bounded-parallel normalization and merge execution over `[]probe.Track`. Imports `internal/probe` only.
    - `internal/subtitle`: Generates YouTube chapter timestamps and `.ass` subtitle files from cohesive `ChapterTrack` / `TitleCue` inputs. Leaf package (no internal imports).
-   - `internal/render`: Constructs and executes the final `ffmpeg` command. Leaf package (no internal imports).
+   - `internal/render`: Constructs and executes FFmpeg commands, pure-Go BPM estimation, local seamless loop animation/normalization, and Path D / segmented rendering. Leaf package (no internal imports).
+   - `internal/loopgen`: Pure-Go stdlib BYOK loop provider clients (Google Gemini Interactions API `gemini-omni-1.2-flash`, `fal.ai` Queue API), `os.OpenRoot`-confined LRU content-addressed cache, and `0600` credential resolution/redaction. Leaf package (no internal imports).
 
 2. **Anti-Bloat Rules (Strict)**:
    - Do NOT create a `pkg/`, `utils/`, `common/`, or `helpers/` package. Put functions in the domain package that uses them.

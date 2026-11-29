@@ -9,9 +9,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
+
+// DefaultMaxCacheBytes bounds total on-disk loop cache storage (2 GiB) before oldest entries are evicted.
+const DefaultMaxCacheBytes int64 = 2 << 30
 
 // CacheMetadata is persisted alongside loop.mp4 in the content-addressed cache directory.
 // It never stores API keys or credentials.
@@ -28,7 +32,8 @@ type CacheMetadata struct {
 
 // Cache manages content-addressed local loop assets under os.UserCacheDir()/ytmix/loops/<sha256>/.
 type Cache struct {
-	BaseDir string
+	BaseDir  string
+	MaxBytes int64
 }
 
 // DefaultCacheDir resolves the OS-appropriate local cache directory for ytmix loop assets.
@@ -52,7 +57,7 @@ func NewCache(baseDir string) (*Cache, error) {
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create loop cache dir: %w", err)
 	}
-	return &Cache{BaseDir: baseDir}, nil
+	return &Cache{BaseDir: baseDir, MaxBytes: DefaultMaxCacheBytes}, nil
 }
 
 // ComputeCacheKey computes a deterministic SHA-256 hex digest over all request parameters and
@@ -65,7 +70,7 @@ func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) str
 		_, _ = io.WriteString(h, v)
 		_, _ = io.WriteString(h, "\n")
 	}
-	writeField("provider", strings.ToLower(strings.TrimSpace(req.ProviderID)))
+	writeField("provider", NormalizeProviderID(req.ProviderID))
 	writeField("model", strings.TrimSpace(req.ModelID))
 	writeField("prompt", strings.TrimSpace(req.Prompt))
 	writeField("preset", string(NormalizeMotionPreset(req.MotionPreset, req.MotionSubtlety)))
@@ -81,6 +86,10 @@ func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) str
 	if len(refVideoBytes) > 0 {
 		refSum := sha256.Sum256(refVideoBytes)
 		writeField("ref_sha256", hex.EncodeToString(refSum[:]))
+	}
+	if len(req.RefAudioBytes) > 0 {
+		audSum := sha256.Sum256(req.RefAudioBytes)
+		writeField("aud_sha256", hex.EncodeToString(audSum[:]))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -124,7 +133,8 @@ func (c *Cache) Lookup(key string) (string, CacheMetadata, bool) {
 	return filepath.Join(c.BaseDir, key, "loop.mp4"), meta, true
 }
 
-// Store writes loop.mp4 and meta.json into BaseDir/<key>/ using os.OpenRoot confinement.
+// Store writes loop.mp4 and meta.json into BaseDir/<key>/ using os.OpenRoot confinement,
+// then evicts oldest entries if total cache size exceeds MaxBytes.
 func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, error) {
 	if c == nil {
 		return "", errors.New("loop cache is nil")
@@ -163,5 +173,73 @@ func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, 
 	if err := root.WriteFile(filepath.Join(key, "meta.json"), metaJSON, 0o600); err != nil {
 		return "", fmt.Errorf("write cached meta.json: %w", err)
 	}
+
+	maxBytes := c.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxCacheBytes
+	}
+	evictOldestEntries(root, key, maxBytes)
+
 	return filepath.Join(c.BaseDir, key, "loop.mp4"), nil
+}
+
+type cacheEntryStat struct {
+	key     string
+	size    int64
+	modTime time.Time
+}
+
+func evictOldestEntries(root *os.Root, keepKey string, maxBytes int64) {
+	if root == nil || maxBytes <= 0 {
+		return
+	}
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	names, err := dirFile.Readdirnames(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return
+	}
+
+	var entries []cacheEntryStat
+	var total int64
+	for _, name := range names {
+		if !isValidCacheKey(name) {
+			continue
+		}
+		var entrySize int64
+		var modTime time.Time
+		if info, err := root.Stat(filepath.Join(name, "loop.mp4")); err == nil && !info.IsDir() {
+			entrySize += info.Size()
+			modTime = info.ModTime()
+		}
+		if info, err := root.Stat(filepath.Join(name, "meta.json")); err == nil && !info.IsDir() {
+			entrySize += info.Size()
+			if modTime.IsZero() || info.ModTime().After(modTime) {
+				modTime = info.ModTime()
+			}
+		}
+		total += entrySize
+		entries = append(entries, cacheEntryStat{key: name, size: entrySize, modTime: modTime})
+	}
+	if total <= maxBytes {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].modTime.Before(entries[j].modTime)
+	})
+	for _, e := range entries {
+		if total <= maxBytes {
+			break
+		}
+		if e.key == keepKey {
+			continue
+		}
+		_ = root.Remove(filepath.Join(e.key, "loop.mp4"))
+		_ = root.Remove(filepath.Join(e.key, "meta.json"))
+		_ = root.Remove(e.key)
+		total -= e.size
+	}
 }

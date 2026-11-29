@@ -54,6 +54,11 @@ func TestBuildLoopNormalizeArgs(t *testing.T) {
 				t.Fatalf("expected %q in args: %s", want, joined)
 			}
 		}
+		setptsIdx := strings.LastIndex(joined, "setpts=")
+		fpsIdx := strings.Index(joined, "fps=30")
+		if setptsIdx < 0 || fpsIdx < 0 || setptsIdx > fpsIdx {
+			t.Fatalf("expected retime setpts before fps=30 for CFR output, got: %s", joined)
+		}
 	})
 
 	t.Run("overlap clamped against short clips", func(t *testing.T) {
@@ -71,6 +76,40 @@ func TestBuildLoopNormalizeArgs(t *testing.T) {
 			t.Fatalf("expected clamped overlap 0.33s for 1s clip, got: %s", joined)
 		}
 	})
+}
+
+func TestBuildAudioExcerptArgs(t *testing.T) {
+	args, err := BuildAudioExcerptArgs("track.mp3", "excerpt.mp3", 12.5, 8.0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-ss 12.5", "-t 8", "-i track.mp3", "-vn", "-c:a libmp3lame", "excerpt.mp3"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args: %s", want, joined)
+		}
+	}
+	if _, err := BuildAudioExcerptArgs("", "out.mp3", 0, 5); err == nil {
+		t.Fatal("expected error for empty audio path")
+	}
+}
+
+func TestBuildSegmentArgsLayer0BeatReactive(t *testing.T) {
+	args, err := BuildSegmentArgs(
+		TrackSegmentSpec{Index: 0, StartSec: 0, SlotDuration: 4, LayerMode: LayerBackdrop},
+		Layer0Spec{Mode: Layer0Media, BGPath: "bg.png", BGKind: BackgroundKindImage, BeatReactive: true, TrackBPM: 96, MotionSubtlety: 50},
+		"",
+		"seg0.mp4",
+		TransitionCut,
+		30, 1920, 1080, 4, nil,
+	)
+	if err != nil {
+		t.Fatalf("BuildSegmentArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "eq=brightness=") {
+		t.Fatalf("expected Layer0 BeatReactive pulse filter in LayerBackdrop segment, got: %s", joined)
+	}
 }
 
 func TestBuildLocalAnimateLoopArgs(t *testing.T) {

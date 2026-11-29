@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -22,8 +23,9 @@ const (
 	defaultGeminiBase  = "https://generativelanguage.googleapis.com/v1beta"
 )
 
-// GeminiOmniProvider implements Provider against the Google Gemini Omni 1.2 Flash Interactions API
-// using pure Go stdlib net/http.
+// GeminiOmniProvider calls the Google Gemini Interactions API (/v1beta/interactions) for
+// gemini-omni-1.2-flash video generation using pure Go stdlib net/http.
+// Note: live paid-account end-to-end execution requires a billed GEMINI_API_KEY and is not run in CI.
 type GeminiOmniProvider struct {
 	BaseURL      string
 	HTTPClient   *http.Client
@@ -34,7 +36,7 @@ type GeminiOmniProvider struct {
 func NewGeminiOmniProvider() *GeminiOmniProvider {
 	return &GeminiOmniProvider{
 		BaseURL:      defaultGeminiBase,
-		HTTPClient:   &http.Client{Timeout: 90 * time.Second},
+		HTTPClient:   &http.Client{Timeout: 120 * time.Second},
 		PollInterval: 3 * time.Second,
 	}
 }
@@ -77,17 +79,55 @@ func (p *GeminiOmniProvider) EstimateCost(req GenerateRequest) CostEstimate {
 	}
 }
 
-type geminiSubmitResponse struct {
-	Name  string `json:"name"`
-	Done  bool   `json:"done"`
-	Error *struct {
+type geminiInteractionPart struct {
+	Type     string `json:"type"`
+	Data     string `json:"data,omitempty"`
+	URI      string `json:"uri,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Text     string `json:"text,omitempty"`
+}
+
+type geminiInteractionResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Error  *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
-	Response *struct {
-		VideoURL   string `json:"videoUrl,omitempty"`
-		VideoBytes string `json:"videoBytes,omitempty"`
-	} `json:"response,omitempty"`
+	OutputVideo *struct {
+		Data     string `json:"data,omitempty"`
+		URI      string `json:"uri,omitempty"`
+		MimeType string `json:"mime_type,omitempty"`
+	} `json:"output_video,omitempty"`
+	Steps []struct {
+		Type    string                  `json:"type"`
+		Content []geminiInteractionPart `json:"content,omitempty"`
+	} `json:"steps,omitempty"`
+}
+
+func (r geminiInteractionResponse) extractVideo() (b64Data, uri string) {
+	if r.OutputVideo != nil {
+		if r.OutputVideo.Data != "" || r.OutputVideo.URI != "" {
+			return r.OutputVideo.Data, r.OutputVideo.URI
+		}
+	}
+	for _, step := range r.Steps {
+		for _, part := range step.Content {
+			if strings.EqualFold(part.Type, "video") && (part.Data != "" || part.URI != "") {
+				return part.Data, part.URI
+			}
+		}
+	}
+	return "", ""
+}
+
+func sameOriginHost(baseURL, targetURL string) bool {
+	b, err1 := url.Parse(baseURL)
+	t, err2 := url.Parse(targetURL)
+	if err1 != nil || err2 != nil || b.Host == "" || t.Host == "" {
+		return false
+	}
+	return strings.EqualFold(b.Host, t.Host)
 }
 
 func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, onProgress ProgressFunc) (GenerateResult, error) {
@@ -105,7 +145,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 	}
 	client := p.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+		client = &http.Client{Timeout: 120 * time.Second}
 	}
 	pollInterval := p.PollInterval
 	if pollInterval <= 0 {
@@ -118,43 +158,71 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 	}
 	dur := ClampDurationSec(req.DurationSec)
 	res := NormalizeResolution(req.Resolution)
-	mime := strings.TrimSpace(req.SourceImageMIME)
-	if mime == "" {
-		mime = "image/png"
+	mimeType := strings.TrimSpace(req.SourceImageMIME)
+	if mimeType == "" {
+		mimeType = "image/png"
 	}
 
-	prompt := BuildSubtleMotionPrompt(req.Prompt, req.MotionPreset, req.LockStartEndFrame)
-	payload := map[string]any{
-		"prompt":          prompt,
-		"durationSeconds": dur,
-		"resolution":      res,
-		"aspectRatio":     "16:9",
-	}
+	// Build Google Interactions API multimodal input list.
+	// Per official Gemini Omni 1.2 Flash docs: passing two images enables first/last-frame
+	// interpolation (3–10s), and duration must include the "s" suffix (e.g. "6s").
+	var inputParts []map[string]string
+	task := "image_to_video"
 	if len(req.SourceImageBytes) > 0 {
 		encoded := base64.StdEncoding.EncodeToString(req.SourceImageBytes)
-		frameObj := map[string]string{"mimeType": mime, "data": encoded}
-		payload["firstFrame"] = frameObj
+		imgPart := map[string]string{
+			"type":      "image",
+			"data":      encoded,
+			"mime_type": mimeType,
+		}
+		inputParts = append(inputParts, imgPart)
 		if req.LockStartEndFrame {
-			payload["lastFrame"] = frameObj
+			inputParts = append(inputParts, imgPart)
 		}
 	}
 	if len(req.RefVideoBytes) > 0 {
-		payload["referenceVideo"] = map[string]string{
-			"mimeType": "video/mp4",
-			"data":     base64.StdEncoding.EncodeToString(req.RefVideoBytes),
-		}
+		task = "reference_to_video"
+		inputParts = append(inputParts, map[string]string{
+			"type":      "video",
+			"data":      base64.StdEncoding.EncodeToString(req.RefVideoBytes),
+			"mime_type": "video/mp4",
+		})
+	}
+	inputParts = append(inputParts, map[string]string{
+		"type": "text",
+		"text": BuildSubtleMotionPrompt(req.Prompt, req.MotionPreset, req.LockStartEndFrame),
+	})
+
+	durSecInt := max(3, min(10, int(math.Round(dur))))
+	payload := map[string]any{
+		"model":      model,
+		"background": true,
+		"store":      true,
+		"response_format": map[string]any{
+			"type":         "video",
+			"duration":     fmt.Sprintf("%ds", durSecInt),
+			"aspect_ratio": "16:9",
+			"resolution":   res,
+			"delivery":     "uri",
+		},
+		"generation_config": map[string]any{
+			"video_config": map[string]any{
+				"task": task,
+			},
+		},
+		"input": inputParts,
 	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return GenerateResult{}, fmt.Errorf("marshal gemini request: %w", err)
+		return GenerateResult{}, fmt.Errorf("marshal gemini interactions request: %w", err)
 	}
 
 	if onProgress != nil {
 		onProgress(ProgressEvent{Stage: "submit", Fraction: 0.10, Message: "Submitting loop request to Gemini Omni 1.2 Flash..."})
 	}
 
-	submitURL := fmt.Sprintf("%s/models/%s:predictLongRunning", baseURL, model)
+	submitURL := fmt.Sprintf("%s/interactions", baseURL)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return GenerateResult{}, errors.New(RedactSecrets(err.Error(), apiKey))
@@ -166,7 +234,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 	if err != nil {
 		return GenerateResult{}, fmt.Errorf("gemini submit failed: %s", RedactSecrets(err.Error(), apiKey))
 	}
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return GenerateResult{}, fmt.Errorf("read gemini submit response: %w", readErr)
@@ -175,15 +243,22 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 		return GenerateResult{}, fmt.Errorf("gemini API HTTP %d: %s", resp.StatusCode, RedactSecrets(strings.TrimSpace(string(respBody)), apiKey))
 	}
 
-	var op geminiSubmitResponse
+	var op geminiInteractionResponse
 	if err := json.Unmarshal(respBody, &op); err != nil {
-		return GenerateResult{}, fmt.Errorf("parse gemini operation response: %w", err)
+		return GenerateResult{}, fmt.Errorf("parse gemini interaction response: %w", err)
 	}
 
-	// Poll until operation completes.
-	for attempt := 0; !op.Done; attempt++ {
-		if op.Name == "" {
-			return GenerateResult{}, errors.New("gemini operation missing operation name")
+	// Poll GET /v1beta/interactions/{id} until status reaches terminal state.
+	for attempt := 0; !strings.EqualFold(op.Status, "completed"); attempt++ {
+		st := strings.ToLower(strings.TrimSpace(op.Status))
+		if st == "failed" || st == "cancelled" || st == "canceled" {
+			if op.Error != nil {
+				return GenerateResult{}, fmt.Errorf("gemini generation error (%d): %s", op.Error.Code, RedactSecrets(op.Error.Message, apiKey))
+			}
+			return GenerateResult{}, fmt.Errorf("gemini interaction ended with status %q", op.Status)
+		}
+		if strings.TrimSpace(op.ID) == "" {
+			return GenerateResult{}, errors.New("gemini interaction missing interaction id")
 		}
 		if onProgress != nil {
 			frac := math.Min(0.85, 0.20+0.08*float64(attempt))
@@ -195,7 +270,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 		case <-time.After(pollInterval):
 		}
 
-		pollURL := fmt.Sprintf("%s/%s", baseURL, strings.TrimLeft(op.Name, "/"))
+		pollURL := fmt.Sprintf("%s/interactions/%s", baseURL, url.PathEscape(strings.TrimLeft(op.ID, "/")))
 		pollReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 		if err != nil {
 			return GenerateResult{}, errors.New(RedactSecrets(err.Error(), apiKey))
@@ -206,7 +281,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("gemini poll failed: %s", RedactSecrets(err.Error(), apiKey))
 		}
-		pollBody, err := io.ReadAll(io.LimitReader(pollResp.Body, 4<<20))
+		pollBody, err := io.ReadAll(io.LimitReader(pollResp.Body, 64<<20))
 		_ = pollResp.Body.Close()
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("read gemini poll response: %w", err)
@@ -214,7 +289,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 		if pollResp.StatusCode < 200 || pollResp.StatusCode >= 300 {
 			return GenerateResult{}, fmt.Errorf("gemini poll HTTP %d: %s", pollResp.StatusCode, RedactSecrets(strings.TrimSpace(string(pollBody)), apiKey))
 		}
-		op = geminiSubmitResponse{}
+		op = geminiInteractionResponse{}
 		if err := json.Unmarshal(pollBody, &op); err != nil {
 			return GenerateResult{}, fmt.Errorf("parse gemini poll JSON: %w", err)
 		}
@@ -223,26 +298,27 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 	if op.Error != nil {
 		return GenerateResult{}, fmt.Errorf("gemini generation error (%d): %s", op.Error.Code, RedactSecrets(op.Error.Message, apiKey))
 	}
-	if op.Response == nil {
-		return GenerateResult{}, errors.New("gemini completed without video payload")
-	}
 
+	b64Data, videoURI := op.extractVideo()
 	var videoBytes []byte
 	switch {
-	case op.Response.VideoBytes != "":
-		videoBytes, err = base64.StdEncoding.DecodeString(op.Response.VideoBytes)
+	case b64Data != "":
+		videoBytes, err = base64.StdEncoding.DecodeString(b64Data)
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("decode gemini inline video bytes: %w", err)
 		}
-	case op.Response.VideoURL != "":
+	case videoURI != "":
 		if onProgress != nil {
 			onProgress(ProgressEvent{Stage: "download", Fraction: 0.92, Message: "Downloading generated loop..."})
 		}
-		dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, op.Response.VideoURL, nil)
+		dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, videoURI, nil)
 		if err != nil {
 			return GenerateResult{}, errors.New(RedactSecrets(err.Error(), apiKey))
 		}
-		dlReq.Header.Set("x-goog-api-key", apiKey)
+		// Only attach x-goog-api-key when downloading from the Gemini API host itself, never cross-origin URLs.
+		if sameOriginHost(baseURL, videoURI) {
+			dlReq.Header.Set("x-goog-api-key", apiKey)
+		}
 		dlResp, err := client.Do(dlReq)
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("download gemini video failed: %s", RedactSecrets(err.Error(), apiKey))
@@ -256,7 +332,7 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 			return GenerateResult{}, fmt.Errorf("gemini video download HTTP %d", dlResp.StatusCode)
 		}
 	default:
-		return GenerateResult{}, errors.New("gemini response contained neither videoBytes nor videoUrl")
+		return GenerateResult{}, errors.New("gemini interaction completed without video data or uri")
 	}
 
 	est := p.EstimateCost(req)

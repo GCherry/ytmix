@@ -35,6 +35,10 @@ type sessionTrackMedia struct {
 	layerPinned      bool
 	explicitEmpty    bool
 	extractedArtPath string
+	beatReactive     bool
+	trackBPM         float64
+	motionSubtlety   int
+	isLoop           bool
 
 	sidecarPath        string
 	sidecarName        string
@@ -47,12 +51,13 @@ type sessionTrackMedia struct {
 }
 
 type sessionState struct {
-	id         string
-	source     string
-	tempDir    string
-	tracks     map[string]mixer.Track
-	trackMedia map[string]sessionTrackMedia
-	order      []string
+	id               string
+	source           string
+	tempDir          string
+	backdropLoopPath string
+	tracks           map[string]mixer.Track
+	trackMedia       map[string]sessionTrackMedia
+	order            []string
 }
 
 type sseEvent struct {
@@ -237,6 +242,8 @@ type jobStore struct {
 	sessionRing     []string
 	jobs            map[string]*renderJob
 	jobRing         []string
+	loopJobs        map[string]*renderJob
+	loopJobRing     []string
 	activeJobID     string
 	activeSessionID string
 	mediaSeq        atomic.Int64
@@ -251,6 +258,7 @@ func newJobStore(maxJobs int) *jobStore {
 		maxSessions: defaultMaxSessions,
 		sessions:    make(map[string]*sessionState),
 		jobs:        make(map[string]*renderJob),
+		loopJobs:    make(map[string]*renderJob),
 	}
 }
 
@@ -570,10 +578,63 @@ func (st *jobStore) getJob(id string) (*renderJob, bool) {
 	return j, ok
 }
 
+func (st *jobStore) setSessionBackdropLoop(sessionID, loopPath string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[sessionID]
+	if !ok {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+	sess.backdropLoopPath = loopPath
+	return nil
+}
+
+func (st *jobStore) getSessionBackdropLoop(sessionID string) (string, string, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[sessionID]
+	if !ok {
+		return "", "", fmt.Errorf("session %q not found", sessionID)
+	}
+	if sess.backdropLoopPath == "" {
+		return "", sess.tempDir, errors.New("backdrop loop not generated for session")
+	}
+	return sess.backdropLoopPath, sess.tempDir, nil
+}
+
+func (st *jobStore) addLoopJob(job *renderJob) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.loopJobs == nil {
+		st.loopJobs = make(map[string]*renderJob)
+	}
+	st.loopJobs[job.id] = job
+	st.loopJobRing = append(st.loopJobRing, job.id)
+	const maxLoopJobs = 16
+	for len(st.loopJobRing) > maxLoopJobs {
+		oldID := st.loopJobRing[0]
+		st.loopJobRing = st.loopJobRing[1:]
+		if old, ok := st.loopJobs[oldID]; ok {
+			old.closeAll()
+			delete(st.loopJobs, oldID)
+		}
+	}
+}
+
+func (st *jobStore) getLoopJob(id string) (*renderJob, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	j, ok := st.loopJobs[id]
+	return j, ok
+}
+
 func (st *jobStore) closeAll() {
 	st.mu.Lock()
-	jobs := make([]*renderJob, 0, len(st.jobs))
+	jobs := make([]*renderJob, 0, len(st.jobs)+len(st.loopJobs))
 	for _, j := range st.jobs {
+		jobs = append(jobs, j)
+	}
+	for _, j := range st.loopJobs {
 		jobs = append(jobs, j)
 	}
 	sessions := make([]*sessionState, 0, len(st.sessions))
@@ -581,8 +642,10 @@ func (st *jobStore) closeAll() {
 		sessions = append(sessions, s)
 	}
 	st.jobs = make(map[string]*renderJob)
+	st.loopJobs = make(map[string]*renderJob)
 	st.sessions = make(map[string]*sessionState)
 	st.jobRing = nil
+	st.loopJobRing = nil
 	st.sessionRing = nil
 	st.activeJobID = ""
 	st.mu.Unlock()

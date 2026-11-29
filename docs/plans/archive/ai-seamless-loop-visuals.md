@@ -33,18 +33,18 @@ _(All Wave 0–4 questions resolved or bounded cleanly by unit-tested provider a
 | R3 | Default `Follow Track Beat` toggle behavior | Resolved Nov 29, 2026 06:36:18 AM PST — User locked: Default **On** when BPM detection confidence is high (with one-click toggle off). |
 | R4 | UI/UX layout & primary workflow | Resolved Nov 29, 2026 05:09:45 AM PST — User locked: Option 3 (Bottom Dock inside `01 Tracks & Sequence`, no 4th tab), static image-to-animated loop + reference video upload + collapsible `Fine-tune` drawer. |
 | R5 | BPM high-confidence calibration (`0.35` threshold) & power-of-2 bar snapping | Resolved Nov 29, 2026 07:40:08 AM PST — Calibrated in `internal/render/bpm.go` and verified across 84 BPM, 120 BPM, and beatless ambient drone PCM fixtures in `internal/render/bpm_test.go`. |
-| R6 | Gemini Omni 1.2 Flash & `fal.ai` Queue API contracts | Resolved Nov 29, 2026 07:41:51 AM PST — Implemented in `internal/loopgen/gemini.go` and `internal/loopgen/fal.go` with `httptest.NewServer` coverage and error secret redaction. |
+| R6 | Gemini Omni 1.2 Flash & `fal.ai` Queue API contracts | Resolved Nov 29, 2026 (post-review) — Aligned `internal/loopgen/gemini.go` to official Google Interactions API (`POST /v1beta/interactions` + `GET /v1beta/interactions/{id}`, `duration: "<N>s"`, two-image keyframe interpolation, same-host `x-goog-api-key` guard) and `internal/loopgen/fal.go` (`video_url`, `audio_url`, model-appropriate `duration`, same-host auth guard), verified via `httptest.NewServer`. Live billed API smoke tests require a user-funded key outside CI. |
 
 ## Decisions (confirmed)
 
 | Topic | Decision |
 |---|---|
-| Package boundary (`internal/loopgen`) | New zero-internal-import leaf package (`net/http`, `crypto/sha256`, Go stdlib only — zero new `go.mod` / `depguard` entries). Define `Provider` interface only at the `internal/loopgen` consumer/dispatcher boundary. |
-| Normalization contract | All generated or seam-repaired loops normalize to video-only (`-an`), `1920x1080`, `30 fps`, `yuv420p`, BT.709, `-video_track_timescale 90000` H.264 `.mp4` so they drop directly into `Path A`, `Path B`, and `ADR-0004` segmented `concat -c:v copy`. |
-| Uniform segmented FPS (`ADR-0004`) | `ResolveSegmentedFPS` returns `30 fps` whenever any `Track` segment uses a generated/animated loop or Beat-Reactive motion, preventing VFR/timebase drift across `concat`. |
-| Credential hygiene & loopback isolation (`ADR-0002`) | Env vars (`YTMIX_GEMINI_API_KEY` / `GEMINI_API_KEY`, `YTMIX_FAL_KEY` / `FAL_KEY`) take precedence over optional `0600` user config outside the repo (`$XDG_CONFIG_HOME/ytmix/providers.json`). Reading/writing provider keys via `ytmix ui` is strictly loopback-only (`403` on non-loopback `--host 0.0.0.0`), same-origin checked, and keys are never written to `track_media_manifest.json`, `#cli-preview`, or SSE logs. |
-| Content-addressed loop cache | Store generated loops under `os.UserCacheDir()/ytmix/loops/<sha256>/` (`loop.mp4` + `meta.json`), accessed via `os.OpenRoot` (`ADR-0002`), keyed on `sha256(sourceBytes + refVideoBytes + prompt + provider + model + duration + motionLevel + seamConfig)` so re-renders never re-bill unchanged loops. |
-| UI layout (`ytmix ui`) | Option 3 — Bottom `Track Visual` & Loop Dock inside `01 Tracks & Sequence` (no 4th tab, fixed-height Track table rows, `Fullscreen` / `Art Card` / `L0 Only` framing, collapsible `Fine-tune` drawer) + `Animate Loop` controls inside `02 Background Visual` (Layer 0 `Mix Backdrop`). Offline system fonts only (`ADR-0002`). |
+| Package boundary (`internal/loopgen`) | Zero-internal-import leaf package (`net/http`, `crypto/sha256`, Go stdlib only — zero new `go.mod` / `depguard` entries). No preemptive producer-side interface (`AGENTS.md`); orchestration lives in `internal/mixer/loop.go`. |
+| Normalization contract | All generated or seam-repaired loops probe actual clip duration & frame count via `ffprobe`, apply `setpts` retiming **before** `fps=30`, and normalize to video-only (`-an`), `1920x1080`, `30 fps`, `yuv420p`, BT.709, `-video_track_timescale 90000` H.264 `.mp4` so they drop directly into `Path A`, `Path B`, and `ADR-0004` segmented `concat -c:v copy`. |
+| Uniform segmented FPS (`ADR-0004`) | `ResolveSegmentedFPS` returns `30 fps` whenever any `Track` segment or Layer 0 uses a generated/animated loop or Beat-Reactive motion, preventing VFR/timebase drift across `concat`. |
+| Credential hygiene, billing & loopback isolation (`ADR-0002`) | Env vars (`YTMIX_GEMINI_API_KEY` / `GEMINI_API_KEY`, `YTMIX_FAL_KEY` / `FAL_KEY`) take precedence over optional `0600` user config outside the repo (`$XDG_CONFIG_HOME/ytmix/providers.json`). `/api/providers`, local fallback reads, and paid cloud loop generation (`gemini`/`fal`) are strictly loopback-only (`403` on non-loopback `--host 0.0.0.0`), same-origin checked, spend-confirmation gated (`confirmCostUsd` / `--loop-max-cost`), and never echo secrets. |
+| Content-addressed LRU loop cache | Store generated loops under `os.UserCacheDir()/ytmix/loops/<sha256>/` (`loop.mp4` + `meta.json`), confined via `os.OpenRoot` (`ADR-0002`) with a `2 GiB` LRU eviction cap (`DefaultMaxCacheBytes`), keyed on source/ref/audio hashes + parameters so re-renders never re-bill unchanged loops. |
+| UI layout (`ytmix ui`) | Option 3 — Bottom `Track Visual` & Loop Dock inside `01 Tracks & Sequence` (event-driven sync via `renderAll()`, framing pills, `Loop`/BPM Track row badges, async SSE progress) + `Animate Loop` inside `02 Background Visual` wired live into Stage Preview and `/api/render` (`useBackdropLoop`). Offline system fonts only (`ADR-0002`). |
 
 ## Grill
 
@@ -54,11 +54,11 @@ _(All Wave 0–4 questions resolved or bounded cleanly by unit-tested provider a
 
 | # | Class | Rec | Where applied |
 |---|---|---|---|
-| G1 | Critical | Enforce loopback-only (`403` on non-loopback), same-origin checks, `os.OpenRoot` cache I/O, and strict secret redaction across manifests, CLI previews, SSE logs, and error messages per `ADR-0002`. | `internal/loopgen/credentials.go`, `internal/loopgen/cache.go`, `internal/ui/handlers_loop.go` |
+| G1 | Critical | Enforce loopback-only (`403` on non-loopback), same-origin checks, `http.MaxBytesReader`, `os.OpenRoot` cache I/O, server-side spend confirmation, and strict secret redaction per `ADR-0002`. | `internal/loopgen/credentials.go`, `internal/loopgen/cache.go`, `internal/mixer/loop.go`, `internal/ui/handlers_loop.go` |
 | G2 | Critical | Enforce `ResolveSegmentedFPS` = `30 fps` for animated/beat-reactive segments (`ADR-0004`). | `internal/render/segments.go` |
-| G3 | Critical | Keep `internal/loopgen` a strict zero-internal-import leaf package with zero new `go.mod` dependencies (`AGENTS.md`, `.golangci.yml` `depguard`). | `internal/loopgen/*` |
+| G3 | Critical | Keep `internal/loopgen` a strict zero-internal-import leaf package with zero new `go.mod` dependencies and no preemptive interfaces (`AGENTS.md`, `.golangci.yml` `depguard`). | `internal/loopgen/*` |
 | G4 | Low-risk | Reuse existing `internal/render/viz_fft.go` radix-2 FFT / spectral-flux math for pure-Go BPM detection and keep pure FFmpeg filtergraph builders separate from `os/exec`. | `internal/render/bpm.go`, `internal/render/loop.go` |
-| G5 | Low-risk | Enforce canonical `GLOSSARY.md` terms across all UI labels, MCP schemas, and tests. | All Waves |
+| G5 | Low-risk | Enforce canonical `GLOSSARY.md` terms across all UI labels, CLI flags, MCP schemas, specs, and tests. | All Waves |
 
 ## Wave 0: Plan Approval & Branch Setup <!-- serial -->
 
@@ -70,7 +70,7 @@ Status: Complete <!-- Not Started | In Progress | Complete | Abandoned -->
 **Triggered by:** User — Nov 29, 2026 07:35:20 AM PST
 
 - [x] Merge PR #67 (`research/issue-66-ai-loop-visuals` → `main`) closing research Issue #66.
-- [x] User approves this plan (`docs/plans/ai-seamless-loop-visuals.md`) and confirms Wave 1 start.
+- [x] User approves this plan and confirms Wave 1 start.
 - [x] Create implementation branch `feature/ai-seamless-loop-visuals` off updated `main` (`fc19f5c`).
 
 #### Verification Plan
@@ -86,7 +86,7 @@ Merged PR #67 (`fc19f5c`), deleted merged branch, verified Issue #66 closed, cre
 
 **Triggered by:** Agent — Nov 29, 2026 07:36:30 AM PST
 
-### Phase 1A: Pure-Go BPM & Downbeat Detector
+### Phase 1A: Pure-Go BPM & Beat-Phase Detector
 
 Status: Complete
 **Triggered by:** Agent — Nov 29, 2026 07:36:30 AM PST
@@ -97,102 +97,106 @@ Status: Complete
 
 #### Verification Plan
 
-- `go test -v -run "TestDetectBPMFromPCM|TestSnapLoopDuration" ./internal/render/...` — exit `0` (`PASS`, `0.21s`).
+- `go test -v -run "TestDetectBPMFromPCM|TestSnapLoopDuration" ./internal/render/...` — exit `0` (`PASS`).
 
 #### Phase Summary
 
-Implemented zero-CGo BPM/downbeat estimator and power-of-2 bar duration snapping in `internal/render/bpm.go` with full unit coverage.
+Implemented zero-CGo BPM/beat-phase estimator and power-of-2 bar duration snapping in `internal/render/bpm.go` with full unit coverage.
 
 ### Phase 1B & 1C: FFmpeg Loop Normalization, `xfade` Seam Repair, Local `$0.00` Animated Loops & Segmented Beat-Reactive Support
 
 Status: Complete
 **Triggered by:** Agent — Nov 29, 2026 07:37:00 AM PST
 
-- [x] Added pure filtergraph builders (`BuildLoopNormalizeArgs`, `BuildLocalAnimateLoopArgs`, `BuildBeatPulseFilter`) and runners (`NormalizeLoop`, `GenerateLocalAnimatedLoop`) in `internal/render/loop.go`.
-- [x] Extended `Layer0Spec` and `TrackSegmentSpec` with `BeatReactive`, `TrackBPM`, and `MotionSubtlety`; updated `ResolveSegmentedFPS` (`30 fps` when beat-reactive) and `buildSegmentPostFilters` in `internal/render/segments.go`.
-- [x] Verified real FFmpeg 6.1.1 generation + `xfade` seam repair + `ffprobe` assertion (`video-only`, `yuv420p`, `30 fps`, `-an`) in `TestLocalAnimateAndNormalizeLoopFFmpegIntegration`.
+- [x] Added pure filtergraph builders (`BuildLoopNormalizeArgs` with `setpts` before `fps=30`, `BuildLocalAnimateLoopArgs`, `BuildBeatPulseFilter`, `BuildAudioExcerptArgs`) and runners in `internal/render/loop.go`.
+- [x] Extended `Layer0Spec` and `TrackSegmentSpec` with `BeatReactive`, `TrackBPM`, and `MotionSubtlety` (wired end-to-end through `internal/mixer`, `internal/ui`, and CLI `--beat-reactive`), updated `ResolveSegmentedFPS` (`30 fps`), and verified Layer 0 fallback pulse in `internal/render/segments.go`.
+- [x] Verified real FFmpeg 6.1.1 generation + `xfade` seam repair + segmented animated-loop/beat-reactive Mix E2E (`TestLocalAnimateAndNormalizeLoopFFmpegIntegration`, `TestE2ESegmentedAnimatedLoopAndBeatReactive`).
 
 #### Verification Plan
 
-- `go test -v -run "TestBuildLoopNormalizeArgs|TestBuildLocalAnimateLoopArgs|TestBuildBeatPulseFilter|TestLocalAnimateAndNormalizeLoopFFmpegIntegration" ./internal/render/...` — exit `0` (`PASS`, `0.93s`).
-- `go test ./internal/render/...` — exit `0` (`PASS`, `17.937s`).
+- `go test -v -run "TestBuildLoopNormalizeArgs|TestBuildAudioExcerptArgs|TestBuildSegmentArgsLayer0BeatReactive|TestBuildLocalAnimateLoopArgs|TestBuildBeatPulseFilter|TestLocalAnimateAndNormalizeLoopFFmpegIntegration" ./internal/render/...` — exit `0` (`PASS`).
+- `go test -v -run TestE2ESegmentedAnimatedLoopAndBeatReactive ./internal/mixer/...` — exit `0` (`PASS`, `11.02s`, `1920x1080`, `30 fps`, `bt709`).
 
 #### Phase Summary
 
-Shipped deterministic FFmpeg loop normalization, head-tail `xfade` seam repair, zero-cost local periodic sinusoidal animation, and `ADR-0004` uniform-30fps Beat-Reactive segment support.
+Shipped deterministic FFmpeg loop normalization (probing real clip duration & frame count with `setpts` before `fps`), head-tail `xfade` seam repair, zero-cost local periodic sinusoidal animation, and end-to-end wired `ADR-0004` uniform-30fps Beat-Reactive segment rendering.
 
-## Wave 2: Pure-Go `internal/loopgen` BYOK Engine (Gemini Omni 1.2 Flash + Cache) <!-- parallel: up to 2 tracks -->
+## Wave 2: Pure-Go `internal/loopgen` BYOK Engine (Gemini Omni 1.2 Flash + LRU Cache) <!-- parallel: up to 2 tracks -->
 
 **Triggered by:** Agent — Nov 29, 2026 07:40:20 AM PST
 
-### Phase 2A & 2B: Leaf Package `internal/loopgen`, Cache, Credentials & Gemini Omni 1.2 Flash
+### Phase 2A & 2B: Leaf Package `internal/loopgen`, LRU Cache, Credentials & Gemini Interactions API
 
 Status: Complete
 **Triggered by:** Agent — Nov 29, 2026 07:40:20 AM PST
 
-- [x] Created zero-internal-import leaf package `internal/loopgen` (Go stdlib only — zero new `go.mod` deps).
-- [x] Implemented `os.OpenRoot`-confined content-addressed `Cache` (`internal/loopgen/cache.go`), `0600` credential resolver + `RedactSecrets` (`internal/loopgen/credentials.go`), and subtle-motion prompt scaffolding (`internal/loopgen/loopgen.go`).
-- [x] Implemented `GeminiOmniProvider` (`internal/loopgen/gemini.go`) targeting `gemini-omni-1.2-flash` with pre-flight `EstimateCost`, `firstFrame`/`lastFrame` lock, async polling, and sanitized error handling.
+- [x] Created zero-internal-import leaf package `internal/loopgen` (Go stdlib only — zero new `go.mod` deps, no preemptive interfaces).
+- [x] Implemented `os.OpenRoot`-confined LRU content-addressed `Cache` (`DefaultMaxCacheBytes = 2 GiB`), `0600` credential resolver + `RedactSecrets`, unified `EstimateCost`, and subtle-motion prompt scaffolding.
+- [x] Implemented `GeminiOmniProvider` targeting official Google Interactions API (`POST /v1beta/interactions` + `GET /v1beta/interactions/{id}`, `gemini-omni-1.2-flash`, `duration: "<N>s"`, two-image first/last-frame lock, same-host `x-goog-api-key` download guard) with `httptest.NewServer` coverage.
 
 #### Verification Plan
 
-- `go test -v ./internal/loopgen/... && go vet ./internal/loopgen/...` — exit `0` (`PASS`, `0.034s`).
+- `go test -v ./internal/loopgen/... && go vet ./internal/loopgen/...` — exit `0` (`PASS`).
 
 #### Phase Summary
 
-Built pure-Go leaf package `internal/loopgen` with content-addressed caching, loopback-safe `0600` credential management, secret redaction, and `httptest`-verified `GeminiOmniProvider`.
+Built pure-Go leaf package `internal/loopgen` with LRU content-addressed caching, loopback-safe `0600` credential management, secret redaction, and Interactions API `GeminiOmniProvider`.
 
-## Wave 3: `ytmix ui` (Option 3 Bottom Dock + Layer 0) & `ytmix mcp` Integration <!-- parallel: up to 2 tracks -->
+## Wave 3: `ytmix ui` (Option 3 Bottom Dock + Layer 0), CLI Flags, `ytmix mcp` & Spec Sync <!-- parallel: up to 2 tracks -->
 
 **Triggered by:** Agent — Nov 29, 2026 07:42:00 AM PST
 
-### Phase 3A & 3B: Studio UI Option 3 Bottom Dock, Layer 0 Animate Loop, Backend APIs & MCP Tools
+### Phase 3A & 3B: Shared Mixer Orchestration, Studio UI, CLI Flags, MCP Tools & Docs Sync
 
 Status: Complete
 **Triggered by:** Agent — Nov 29, 2026 07:42:00 AM PST
 
-- [x] Added `/api/providers` (loopback-only `403` on LAN, masked status only), `/api/sessions/{sessionId}/tracks/{trackId}/bpm`, `/api/sessions/{sessionId}/tracks/{trackId}/loop/{estimate,generate}`, and `/api/sessions/{sessionId}/backdrop/loop/{estimate,generate}` in `internal/ui/handlers_loop.go` & `internal/ui/server.go`.
-- [x] Implemented Option 3 Bottom `Track Visual` & Loop Dock inside `01 Tracks & Sequence` (no 4th tab) and Layer 0 `Animate Loop` inside `02 Background Visual` in `internal/ui/assets/{index.html,styles.css,app.js}`.
-- [x] Added `estimate_track_loop` and `generate_track_loop` MCP tools in `internal/mcp/loop.go`, unit-tested in `internal/mcp/loop_test.go`, and registered in `cmd/ytmix/main.go`.
+- [x] Centralized loop estimation, caching, `ffprobe` real clip duration/frame-count probing, spend confirmation (`ConfirmCostUSD`), and Tier 3 audio-excerpt slicing in `internal/mixer/loop.go`.
+- [x] Wired Phase 3B CLI flags (`--animate-loops`, `--beat-reactive`, `--motion-subtlety`, `--loop-provider`, `--loop-model`, `--loop-duration`, `--loop-prompt`, `--loop-max-cost`) in `cmd/ytmix/main.go` and `internal/mixer/mixer.go`.
+- [x] Hardened `internal/ui/handlers_loop.go` (`ADR-0002` loopback `403` on `/api/providers`, paid providers, and local fallback reads; `http.MaxBytesReader`; `?async=1` SSE job streaming via `/api/loop-jobs/{id}/events`) and wired `useBackdropLoop` + per-Track `BeatReactive`/`TrackBPM` into `internal/ui/handlers_render.go`.
+- [x] Fixed `internal/ui/assets/{index.html,app.js}` (`selectedTrackIdx`, `previewSrc`, auto `perTrackEnabled`, event-driven `renderAll()` sync without polling, Bottom Dock framing pills, Track row `Loop`/BPM badges, Layer 0 backdrop preview/render, pre-flight spend confirmation, SSE progress).
+- [x] Refactored `internal/mcp/loop.go` (`estimate_track_loop`, `generate_track_loop`) onto `mixer.EstimateLoop` / `mixer.GenerateLoop`.
+- [x] Updated `docs/specs/ytmix_technical_specification.md`, `AGENTS.md`, and `GLOSSARY.md`.
 
 #### Verification Plan
 
-- `go test -v ./internal/ui/... ./internal/mcp/...` — exit `0` (`PASS`).
-- Full suite: `gofmt -s -w . && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go build ./cmd/ytmix` — exit `0` across all 9 packages (including `internal/mixer` 121.5s FFmpeg E2E tests).
+- `node --check internal/ui/assets/app.js` — exit `0`.
+- `go test ./internal/ui/... ./internal/mcp/... ./cmd/ytmix/... ./internal/mixer/...` — exit `0`.
 
 #### Phase Summary
 
-Delivered full Studio UI Option 3 Bottom Dock, Layer 0 `Mix Backdrop` loop animation, loopback-isolated `/api/providers`, and MCP loop generation tools.
+Delivered shared `internal/mixer` loop orchestration, end-to-end wired Studio UI Option 3 Bottom Dock & Layer 0 Mix Backdrop loop, CLI flags, MCP tools, security/billing guardrails, and synced technical specification, `AGENTS.md`, and `GLOSSARY.md`.
 
-## Wave 4: Wave 2 Provider Expansion — `fal.ai` Queue API <!-- serial -->
+## Wave 4: Wave 2 Provider Expansion — `fal.ai` Queue API & Tier 3 Audio Excerpts <!-- serial -->
 
 **Triggered by:** Agent — Nov 29, 2026 07:41:00 AM PST
 
-### Phase 4A: `FalQueueProvider` (`FAL_KEY`) & Multi-Model Selector
+### Phase 4A: `FalQueueProvider` (`FAL_KEY`), `video_url` Reference & Tier 3 Audio-Excerpt Slicing
 
 Status: Complete
 **Triggered by:** Agent — Nov 29, 2026 07:41:00 AM PST
 
-- [x] Implemented `FalQueueProvider` in `internal/loopgen/fal.go` supporting `MiniMax H3 Max`, `Kling V3`, `Seedance 2.5`, `Wan 3.0`, and `Luma Ray 2` (`loop: true`) over stdlib `net/http`.
-- [x] Exposed `fal.ai` models in `ytmix ui` (`Fine-tune` AI engine selector & Layer 0 selector) and `ytmix mcp` (`estimate_track_loop`, `generate_track_loop`).
-- [x] Verified `FalQueueProvider` submit → status poll → download flow via `httptest.NewServer` in `TestFalQueueProviderHappyPath`.
+- [x] Implemented `FalQueueProvider` in `internal/loopgen/fal.go` supporting `MiniMax H3 Max`, `Kling V3/4.0`, `Seedance 2.5`, `Wan 3.0`, and `Luma Ray 2` (`loop: true`), serializing `image_url`, `end_image_url`, `video_url` (`RefVideoBytes`), and `audio_url` (`RefAudioBytes`) with same-origin auth guards.
+- [x] Added opt-in Tier 3 audio-excerpt slicing (`render.ExtractAudioExcerpt` orchestrated in `mixer.GenerateLoop` when `IncludeAudioRef` is set).
+- [x] Exposed `fal.ai` models in `ytmix ui`, CLI `--loop-provider fal`, and `ytmix mcp`.
+- [x] Verified `FalQueueProvider` submit → status poll → download flow and `video_url`/`audio_url` serialization via `httptest.NewServer` in `TestFalQueueProviderHappyPath`.
 
 #### Verification Plan
 
-- `go test -v -run TestFalQueueProviderHappyPath ./internal/loopgen/...` — exit `0` (`PASS`, `0.01s`).
+- `go test -v -run TestFalQueueProviderHappyPath ./internal/loopgen/...` — exit `0` (`PASS`).
 
 #### Phase Summary
 
-Completed `FalQueueProvider` and wired multi-model selection across `ytmix ui` and `ytmix mcp`.
+Completed `FalQueueProvider` (including `video_url` & Tier 3 audio-excerpt slicing) and wired multi-model selection across CLI, `ytmix ui`, and `ytmix mcp`.
 
 ## Final Recap
 
-Implemented the complete AI Seamless Looping `Track Visual` & `Mix Backdrop` + Beat-Synced Motion architecture across all 4 waves with zero new external Go dependencies:
-- **Pure-Go BPM & Loop Engine (`internal/render`):** `bpm.go`, `loop.go`, and `segments.go` beat-reactive support (`30 fps` uniform concat, `xfade` seam repair, zero-cost periodic local animation).
-- **Pure-Go BYOK Leaf Package (`internal/loopgen`):** `GeminiOmniProvider` (`gemini-omni-1.2-flash`), `FalQueueProvider` (`MiniMax H3 Max`, `Kling V3`, `Seedance 2.5`, `Wan 3.0`, `Luma Ray 2`), `os.OpenRoot` content-addressed cache, and `0600` credential resolver with strict secret redaction.
-- **Editorial Mix Studio UI (`internal/ui`):** Option 3 Bottom Dock inside `01 Tracks & Sequence` (zero new top-level tabs), Layer 0 `Animate Loop` inside `02 Background Visual`, and loopback-only `/api/providers`.
-- **MCP Integration (`internal/mcp`, `cmd/ytmix`):** `estimate_track_loop` and `generate_track_loop` tools ready for Antigravity and external agents.
+Implemented and review-hardened the AI Seamless Looping `Track Visual` & `Mix Backdrop` + Beat-Synced Motion architecture across all 4 waves with zero new external Go dependencies:
+- **Pure-Go BPM & Loop Engine (`internal/render`):** `bpm.go`, `loop.go` (`setpts` before `fps=30`, `xfade` seam repair, periodic `$0.00` local animation, Tier 3 audio excerpt slicing), and `segments.go` (uniform `30 fps` + Layer 0 & Layer 1 beat pulse).
+- **Shared Orchestration & CLI (`internal/mixer`, `cmd/ytmix`):** `mixer/loop.go` (`ffprobe` real clip duration/frame count, spend confirmation gate, LRU cache lookup/store), `mixer.go` (`--animate-loops`, `--beat-reactive`, `--motion-subtlety`, `--loop-*` flags), and real FFmpeg E2E (`TestE2ESegmentedAnimatedLoopAndBeatReactive`).
+- **Pure-Go BYOK Leaf Package (`internal/loopgen`):** Interactions API `GeminiOmniProvider`, `FalQueueProvider`, `os.OpenRoot` LRU cache (`2 GiB`), and `0600` credential resolver with secret redaction.
+- **Editorial Mix Studio UI & MCP (`internal/ui`, `internal/mcp`):** Event-driven Option 3 Bottom Dock with framing pills & SSE progress, wired Layer 0 `Mix Backdrop` loop preview/render, `ADR-0002` loopback isolation on credentials & paid providers, and thin MCP tools.
 
 ## Deployment Plan
 
-Standard PR merge into `main` after GitHub Actions CI (`Format, Vet & Lint` including `golangci-lint`, `Build & Unit Tests` on Ubuntu + Windows, `FFmpeg E2E Pipeline`, and `CodeQL` / `govulncheck`) passes cleanly. Zero database migrations or breaking CLI changes; `--track-media` and loop generation remain opt-in with zero regression to existing Paths A–D.
+Standard PR merge into `main` after GitHub Actions CI (`Format, Vet & Lint` including `golangci-lint`, `Build & Unit Tests` on Ubuntu + Windows, `FFmpeg E2E Pipeline`, and `CodeQL` / `govulncheck`) passes cleanly and human merge approval is given. Note: live billed Gemini Omni / `fal.ai` smoke tests require user-supplied funded keys outside CI.

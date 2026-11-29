@@ -227,7 +227,8 @@ func estimateBPMFromOnsets(rawFlux []float64, fps float64) BPMResult {
 	confidence := clamp01(peakAC*1.6*prominence*0.75 + crest*peakAC*0.45)
 	confidence = math.Round(confidence*1000) / 1000
 
-	// Estimate downbeat phase offset in [0, beatPeriodSec) by folding onset energy modulo period.
+	// Estimate beat-phase offset in [0, beatPeriodSec) by folding onset energy modulo single-beat period.
+	// Note: this captures sub-beat phase rather than bar-level (1-of-4) downbeat position.
 	period := int(math.Round(refinedLag))
 	downbeatSec := 0.0
 	if period > 0 {
@@ -254,7 +255,7 @@ func estimateBPMFromOnsets(rawFlux []float64, fps float64) BPMResult {
 	}
 }
 
-// SnapLoopDuration chooses a musical beat count (4, 8, 12, 16, 24, or 32 beats) whose duration
+// SnapLoopDuration chooses a power-of-2 musical beat count (4, 8, 16, or 32 beats) whose duration
 // falls cleanly inside [minSec, maxSec] (defaulting to [3.0, 10.0]s), returning the beat count
 // and rounded duration in seconds.
 func SnapLoopDuration(bpm, minSec, maxSec float64) (int, float64) {

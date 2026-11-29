@@ -82,6 +82,8 @@
     bgFile: null,
     bgObjectUrl: "",
     bgMeta: null,
+    backdropLoopUrl: "",
+    backdropLoopActive: false,
     estimate: null,
     estimateTimer: 0,
     estimateSeq: 0,
@@ -641,6 +643,8 @@
     }
     state.bgFile = file;
     state.bgObjectUrl = URL.createObjectURL(file);
+    state.backdropLoopActive = false;
+    state.backdropLoopUrl = "";
     state.bgMeta = null;
     state.estimate = null;
     state.lastEstimateKey = "";
@@ -1095,6 +1099,14 @@
         ? tr.mediaName
         : "Layer 0 Mix Backdrop";
       subDiv.append(srcPill, mediaNameSpan);
+      if (tr.isLoop && !tr.explicitEmpty && tr.layerMode !== "backdrop") {
+        const loopBadge = document.createElement("span");
+        loopBadge.className = "source-pill mono is-upload";
+        loopBadge.textContent = tr.beatReactive && tr.trackBpm > 0
+          ? `Loop · ${Math.round(tr.trackBpm)} BPM`
+          : "Loop";
+        subDiv.append(loopBadge);
+      }
 
       metaDiv.append(titleSpan, subDiv);
       titleCell.append(grip, thumbEl, metaDiv);
@@ -1524,17 +1536,21 @@
 
       const bgName = activeBgName();
       let src = "";
-      if (state.bgMode === "upload" && state.bgObjectUrl) {
+      let kind = info.kind;
+      if (state.backdropLoopActive && state.backdropLoopUrl) {
+        src = state.backdropLoopUrl;
+        kind = "video";
+      } else if (state.bgMode === "upload" && state.bgObjectUrl) {
         src = state.bgObjectUrl;
       } else if (state.bgMode === "local" && bgName && state.health && state.health.localPathsAllowed) {
         src = `/api/preview-bg?path=${encodeURIComponent(bgName)}`;
       }
-      if (!src || !info.kind) {
+      if (!src || !kind) {
         setStageMediaSlot(img, vid, "", "");
         empty.hidden = false;
       } else {
         empty.hidden = true;
-        setStageMediaSlot(img, vid, src, info.kind);
+        setStageMediaSlot(img, vid, src, kind);
       }
     } else {
       canvas.hidden = true;
@@ -1745,6 +1761,9 @@
 
     renderVisualizerControls();
     renderTracksTable(sched);
+    if (typeof state.syncLoopDock === "function") {
+      state.syncLoopDock();
+    }
     $("chapters-preview").textContent = sched.text;
     renderStage();
     renderCLI();
@@ -2011,11 +2030,12 @@
       trackMediaLayout: state.trackMediaLayout,
       trackTransition: state.trackTransition,
       trackOverrides: buildTrackOverridesPayload(),
+      useBackdropLoop: Boolean(state.backdropLoopActive && state.backdropLoopUrl && (state.bgMode === "upload" || state.bgMode === "local")),
     };
 
     try {
       let res;
-      if (state.bgMode === "upload" && state.bgFile) {
+      if (state.bgMode === "upload" && state.bgFile && !cfgPayload.useBackdropLoop) {
         const fd = new FormData();
         fd.append("config", JSON.stringify(cfgPayload));
         fd.append("bg", state.bgFile, state.bgFile.name);
@@ -3437,6 +3457,10 @@
       refFile: null,
       bpmCache: Object.create(null),
       selectedTrackId: null,
+      lastTrackEstimateKey: "",
+      lastTrackEstimateUsd: 0,
+      lastBackdropEstimateKey: "",
+      lastBackdropEstimateUsd: 0,
     };
 
     const parseEngine = (val) => {
@@ -3447,22 +3471,57 @@
 
     const getActiveTrack = () => {
       if (!state.tracks || state.tracks.length === 0) return null;
-      if (state.selectedTrackId) {
-        const found = state.tracks.find((t) => t.id === state.selectedTrackId);
-        if (found) return found;
-      }
-      return state.tracks[0];
+      const idx = Math.max(0, Math.min(state.selectedTrackIdx || 0, state.tracks.length - 1));
+      return state.tracks[idx] || null;
     };
 
-    const refreshTrackEstimate = async () => {
+    const waitForLoopJobSSE = (eventsUrl, statusEl) => new Promise((resolve, reject) => {
+      const es = new EventSource(eventsUrl);
+      const cleanup = () => {
+        try { es.close(); } catch (_) {}
+      };
+      es.addEventListener("progress", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          const pct = Math.round(Math.max(0, Math.min(1, Number(ev.fraction) || 0)) * 100);
+          statusEl.textContent = ev.message ? `${ev.message} (${pct}%)` : `Generating… ${pct}%`;
+        } catch (_) {}
+      });
+      es.addEventListener("complete", (e) => {
+        cleanup();
+        try {
+          resolve(JSON.parse(e.data));
+        } catch (err) {
+          reject(err);
+        }
+      });
+      es.addEventListener("error", (e) => {
+        cleanup();
+        if (e && e.data) {
+          try {
+            const payload = JSON.parse(e.data);
+            reject(new Error(payload.error || "Loop generation failed"));
+            return;
+          } catch (_) {}
+        }
+        reject(new Error("Loop progress stream disconnected"));
+      });
+    });
+
+    const refreshTrackEstimate = async (force) => {
       const tr = getActiveTrack();
       const eng = parseEngine($("track-loop-engine").value);
       const dur = parseFloat($("track-loop-duration").value) || 6.0;
       const badge = $("track-loop-cost-badge");
       if (!tr || !state.sessionId) {
+        loopState.lastTrackEstimateUsd = 0;
+        loopState.lastTrackEstimateKey = "";
         badge.textContent = eng.providerId === "local" ? "$0.00" : "Est. pending";
         return;
       }
+      const key = `${state.sessionId}|${tr.id}|${eng.providerId}|${eng.modelId}|${dur.toFixed(2)}`;
+      if (!force && key === loopState.lastTrackEstimateKey) return;
+      loopState.lastTrackEstimateKey = key;
       try {
         const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/estimate`, {
           method: "POST",
@@ -3471,7 +3530,38 @@
         });
         if (resp.ok) {
           const data = await resp.json();
-          badge.textContent = data.summary || `$${Number(data.estimatedUsd || 0).toFixed(2)}`;
+          loopState.lastTrackEstimateUsd = Number(data.estimatedUsd || 0);
+          badge.textContent = data.summary || `$${loopState.lastTrackEstimateUsd.toFixed(2)}`;
+        }
+      } catch (_) {}
+    };
+
+    const refreshBackdropEstimate = async (force) => {
+      const engSel = $("backdrop-loop-engine");
+      const badge = $("backdrop-loop-cost-badge");
+      if (!engSel || !badge) return;
+      const eng = parseEngine(engSel.value);
+      if (!state.sessionId) {
+        loopState.lastBackdropEstimateUsd = 0;
+        loopState.lastBackdropEstimateKey = "";
+        badge.textContent = eng.providerId === "local"
+          ? "$0.00 (uses uploaded Background Visual)"
+          : "Est. pending (probe Tracks first)";
+        return;
+      }
+      const key = `${state.sessionId}|${eng.providerId}|${eng.modelId}|6.0`;
+      if (!force && key === loopState.lastBackdropEstimateKey) return;
+      loopState.lastBackdropEstimateKey = key;
+      try {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/backdrop/loop/estimate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ providerId: eng.providerId, modelId: eng.modelId, durationSec: 6.0, resolution: "1080p" }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          loopState.lastBackdropEstimateUsd = Number(data.estimatedUsd || 0);
+          badge.textContent = data.summary || `$${loopState.lastBackdropEstimateUsd.toFixed(2)}`;
         }
       } catch (_) {}
     };
@@ -3508,31 +3598,60 @@
         if (b.highConfidence && b.snappedDurationSec >= 3) {
           $("track-loop-duration").value = String(b.snappedDurationSec);
         }
-        refreshTrackEstimate();
+        refreshTrackEstimate(true);
       } catch (_) {
         badge.textContent = "Free-run";
       }
+    };
+
+    const syncDockFraming = (tr) => {
+      const framing = $("loop-dock-framing");
+      if (!framing) return;
+      const activeMode = tr ? effectiveTrackLayerMode(tr) : "";
+      framing.querySelectorAll(".mode-pill").forEach((btn) => {
+        const m = btn.dataset.layerMode;
+        btn.classList.toggle("is-active", Boolean(tr) && activeMode === m);
+        btn.disabled = !tr || state.rendering;
+      });
     };
 
     const syncDockToTrack = () => {
       const tr = getActiveTrack();
       const label = $("loop-dock-track-label");
       const btn = $("track-loop-generate-btn");
+      syncDockFraming(tr);
       if (!tr) {
         label.textContent = "Select a Track above";
         btn.disabled = true;
+        loopState.selectedTrackId = null;
         return;
       }
-      label.textContent = tr.displayTitle || tr.fileName || tr.id;
-      btn.disabled = false;
-      if (loopState.selectedTrackId !== tr.id) {
+      label.textContent = `Track ${state.selectedTrackIdx + 1}: ${tr.displayTitle || tr.fileName || tr.id}`;
+      btn.disabled = state.rendering;
+      const trackChanged = loopState.selectedTrackId !== tr.id;
+      if (trackChanged) {
         loopState.selectedTrackId = tr.id;
         if (loopState.mode === "animate") {
           ensureTrackBPM(tr);
         }
       }
-      refreshTrackEstimate();
+      if (loopState.mode === "animate") {
+        refreshTrackEstimate(false);
+      }
     };
+
+    state.syncLoopDock = syncDockToTrack;
+
+    const framingWrap = $("loop-dock-framing");
+    if (framingWrap) {
+      framingWrap.querySelectorAll(".mode-pill").forEach((pillBtn) => {
+        pillBtn.addEventListener("click", () => {
+          const tr = getActiveTrack();
+          if (!tr) return;
+          setTrackLayerMode(tr.id, pillBtn.dataset.layerMode);
+        });
+      });
+    }
 
     const setMode = (mode) => {
       loopState.mode = mode;
@@ -3544,7 +3663,7 @@
       if (mode === "animate") {
         const tr = getActiveTrack();
         if (tr) ensureTrackBPM(tr);
-        refreshTrackEstimate();
+        refreshTrackEstimate(true);
       }
     };
 
@@ -3567,8 +3686,8 @@
     $("track-loop-subtlety").addEventListener("input", () => {
       $("track-loop-subtlety-val").textContent = `${$("track-loop-subtlety").value}%`;
     });
-    $("track-loop-engine").addEventListener("change", refreshTrackEstimate);
-    $("track-loop-duration").addEventListener("change", refreshTrackEstimate);
+    $("track-loop-engine").addEventListener("change", () => refreshTrackEstimate(true));
+    $("track-loop-duration").addEventListener("change", () => refreshTrackEstimate(true));
 
     $("track-loop-generate-btn").addEventListener("click", async () => {
       const tr = getActiveTrack();
@@ -3577,6 +3696,14 @@
       const btn = $("track-loop-generate-btn");
       const eng = parseEngine($("track-loop-engine").value);
       const bpmInfo = loopState.bpmCache[tr.id] || {};
+      await refreshTrackEstimate(false);
+      let confirmCostUsd = 0;
+      if (eng.providerId !== "local" && loopState.lastTrackEstimateUsd > 0) {
+        confirmCostUsd = loopState.lastTrackEstimateUsd;
+        if (typeof window.confirm === "function" && !window.confirm(`Generate seamless loop via ${eng.providerId} for estimated ~$${confirmCostUsd.toFixed(2)}?`)) {
+          return;
+        }
+      }
       const opts = {
         providerId: eng.providerId,
         modelId: eng.modelId,
@@ -3589,24 +3716,37 @@
         autoSeamPolish: $("track-loop-seam-polish").checked,
         followTrackBeat: $("track-loop-beat-toggle").checked,
         trackBpm: bpmInfo.bpm || 0,
-        layerMode: tr.layerMode || "fullscreen",
+        layerMode: effectiveTrackLayerMode(tr) === "card" ? "card" : "fullscreen",
+        confirmCostUsd,
       };
       btn.disabled = true;
-      statusEl.textContent = "Generating seamless loop…";
+      statusEl.textContent = "Starting seamless loop generation…";
       try {
         const fd = new FormData();
         fd.append("options", JSON.stringify(opts));
         if (loopState.refFile) fd.append("file", loopState.refFile);
-        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/generate`, {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/generate?async=1`, {
           method: "POST",
           body: fd,
         });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        const startData = await resp.json();
+        if (!resp.ok) throw new Error(startData.error || `HTTP ${resp.status}`);
+        const data = startData.eventsUrl
+          ? await waitForLoopJobSSE(startData.eventsUrl, statusEl)
+          : startData;
+
+        tr.mediaSource = "upload";
         tr.mediaKind = "video";
         tr.mediaName = data.mediaName;
-        tr.previewUrl = `${data.previewUrl}?t=${Date.now()}`;
+        tr.previewSrc = `${data.previewUrl}?v=${++state.mediaBustCounter}`;
         tr.layerMode = data.layerMode || tr.layerMode || "fullscreen";
+        tr.layerModePinned = true;
+        tr.explicitEmpty = false;
+        tr.isLoop = true;
+        tr.beatReactive = Boolean(data.beatReactive);
+        tr.trackBpm = Number(data.trackBpm || bpmInfo.bpm || 0);
+        state.perTrackEnabled = true;
+
         statusEl.textContent = data.fromCache
           ? `Loaded cached ${data.durationSec}s loop ($0.00).`
           : `Attached ${data.durationSec}s seamless loop (${data.providerId}).`;
@@ -3618,6 +3758,11 @@
       }
     });
 
+    const bgEngSel = $("backdrop-loop-engine");
+    if (bgEngSel) {
+      bgEngSel.addEventListener("change", () => refreshBackdropEstimate(true));
+    }
+
     const bgGenBtn = $("backdrop-loop-generate-btn");
     if (bgGenBtn) {
       bgGenBtn.addEventListener("click", async () => {
@@ -3626,15 +3771,22 @@
           statusEl.textContent = "Probe or upload Tracks first to initialize a session.";
           return;
         }
-        const bgInput = $("bg-file-input");
-        const file = bgInput && bgInput.files && bgInput.files[0];
+        const file = state.bgFile || ($("bg-file-input") && $("bg-file-input").files && $("bg-file-input").files[0]);
         if (!file) {
           statusEl.textContent = "Drop or select a Background Visual image/video above first.";
           return;
         }
         const eng = parseEngine($("backdrop-loop-engine").value);
+        await refreshBackdropEstimate(false);
+        let confirmCostUsd = 0;
+        if (eng.providerId !== "local" && loopState.lastBackdropEstimateUsd > 0) {
+          confirmCostUsd = loopState.lastBackdropEstimateUsd;
+          if (typeof window.confirm === "function" && !window.confirm(`Animate Layer 0 Mix Backdrop via ${eng.providerId} for estimated ~$${confirmCostUsd.toFixed(2)}?`)) {
+            return;
+          }
+        }
         bgGenBtn.disabled = true;
-        statusEl.textContent = "Generating Layer 0 Mix Backdrop loop…";
+        statusEl.textContent = "Starting Layer 0 Mix Backdrop loop…";
         try {
           const fd = new FormData();
           fd.append("options", JSON.stringify({
@@ -3643,15 +3795,25 @@
             prompt: $("backdrop-loop-prompt").value.trim(),
             durationSec: 6.0,
             resolution: "1080p",
+            confirmCostUsd,
           }));
           fd.append("file", file);
-          const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/backdrop/loop/generate`, {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/backdrop/loop/generate?async=1`, {
             method: "POST",
             body: fd,
           });
-          const data = await resp.json();
-          if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-          statusEl.textContent = `Layer 0 Mix Backdrop loop ready (${data.durationSec}s · ${data.providerId}).`;
+          const startData = await resp.json();
+          if (!resp.ok) throw new Error(startData.error || `HTTP ${resp.status}`);
+          const data = startData.eventsUrl
+            ? await waitForLoopJobSSE(startData.eventsUrl, statusEl)
+            : startData;
+
+          state.backdropLoopUrl = `${data.previewUrl}?v=${++state.mediaBustCounter}`;
+          state.backdropLoopActive = true;
+          statusEl.textContent = data.fromCache
+            ? `Layer 0 Mix Backdrop loop loaded from cache (${data.durationSec}s · $0.00).`
+            : `Layer 0 Mix Backdrop loop active (${data.durationSec}s · ${data.providerId}).`;
+          renderAll();
         } catch (err) {
           statusEl.textContent = `Backdrop loop error: ${err.message}`;
         } finally {
@@ -3659,9 +3821,6 @@
         }
       });
     }
-
-    $("track-tbody").addEventListener("click", () => setTimeout(syncDockToTrack, 0));
-    setInterval(syncDockToTrack, 1200);
   }
 
   initTheme();

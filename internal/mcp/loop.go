@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/GCherry/ytmix/internal/loopgen"
-	"github.com/GCherry/ytmix/internal/render"
+	"github.com/GCherry/ytmix/internal/mixer"
 )
 
 // LoopDeps provides optional dependencies for loop estimation and generation MCP tools.
@@ -45,6 +45,8 @@ type generateTrackLoopInput struct {
 	SeamOverlapSec    float64 `json:"seam_overlap_sec,omitempty"`
 	FollowTrackBeat   *bool   `json:"follow_track_beat,omitempty"`
 	TrackBPM          float64 `json:"track_bpm,omitempty"`
+	IncludeAudioRef   bool    `json:"include_audio_ref,omitempty"`
+	ConfirmCostUSD    float64 `json:"confirm_cost_usd,omitempty"`
 }
 
 type generateTrackLoopResult struct {
@@ -92,46 +94,19 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 				return CallToolResult{}, InvalidParamsError(fmt.Sprintf("invalid estimate_track_loop params: %v", err))
 			}
 		}
-		dur := in.DurationSec
-		var beats int
-		if in.TrackBPM > 0 && dur <= 0 {
-			beats, dur = render.SnapLoopDuration(in.TrackBPM, render.MinLoopDurationSec, render.MaxLoopDurationSec)
-		}
-		dur = loopgen.ClampDurationSec(dur)
-		res := loopgen.NormalizeResolution(in.Resolution)
-		provID := strings.ToLower(strings.TrimSpace(in.ProviderID))
-		if provID == "" {
-			provID = "local"
-		}
-		var est loopgen.CostEstimate
+		provID := loopgen.NormalizeProviderID(in.ProviderID)
 		switch provID {
-		case "local":
-			est = loopgen.CostEstimate{
-				ProviderID:   "local",
-				ModelID:      "ytmix-local-beat-motion",
-				DurationSec:  dur,
-				Resolution:   res,
-				EstimatedUSD: 0,
-				Currency:     "USD",
-				Summary:      fmt.Sprintf("$0.00 (Local Beat-Motion %.1fs @ %s)", dur, res),
-			}
-		case loopgen.GeminiProviderID:
-			est = loopgen.NewGeminiOmniProvider().EstimateCost(loopgen.GenerateRequest{
-				ProviderID:  provID,
-				ModelID:     in.ModelID,
-				DurationSec: dur,
-				Resolution:  res,
-			})
-		case loopgen.FalProviderID:
-			est = loopgen.NewFalQueueProvider().EstimateCost(loopgen.GenerateRequest{
-				ProviderID:  provID,
-				ModelID:     in.ModelID,
-				DurationSec: dur,
-				Resolution:  res,
-			})
+		case loopgen.LocalProviderID, loopgen.GeminiProviderID, loopgen.FalProviderID:
 		default:
 			return CallToolResult{}, InvalidParamsError(fmt.Sprintf("unsupported provider_id %q", provID))
 		}
+		est, beats := mixer.EstimateLoop(mixer.LoopRequest{
+			ProviderID:  provID,
+			ModelID:     in.ModelID,
+			DurationSec: in.DurationSec,
+			Resolution:  in.Resolution,
+			TrackBPM:    in.TrackBPM,
+		})
 		return JSONToolResult(map[string]any{
 			"estimate":      est,
 			"snapped_beats": beats,
@@ -140,7 +115,7 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 
 	r.RegisterTool(Tool{
 		Name:        "generate_track_loop",
-		Description: "Generate or seam-repair a normalized 1920x1080 30fps video-only (-an) seamless 3-10s loop from a static image or reference video using Local Beat-Motion ($0.00), Gemini Omni 1.2 Flash (GEMINI_API_KEY), or fal.ai (FAL_KEY), with content-addressed caching.",
+		Description: "Generate or seam-repair a normalized 1920x1080 30fps video-only (-an) seamless 3-10s loop from a static image or reference video using Local Beat-Motion ($0.00), Gemini Omni 1.2 Flash (GEMINI_API_KEY), or fal.ai (FAL_KEY), with content-addressed caching and pre-flight spend confirmation.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"source_path"},
@@ -160,6 +135,8 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 				"seam_overlap_sec":     map[string]any{"type": "number", "minimum": 0, "maximum": 0.5},
 				"follow_track_beat":    map[string]any{"type": "boolean"},
 				"track_bpm":            map[string]any{"type": "number"},
+				"include_audio_ref":    map[string]any{"type": "boolean"},
+				"confirm_cost_usd":     map[string]any{"type": "number", "minimum": 0},
 			},
 			"additionalProperties": false,
 		},
@@ -179,202 +156,43 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 		if srcPath == "" {
 			return CallToolResult{}, InvalidParamsError("source_path is required")
 		}
-		srcBytes, err := readLocalFileConfined(srcPath)
+		srcBytes, err := readLocalFile(srcPath)
 		if err != nil {
 			return CallToolResult{}, InvalidParamsError(fmt.Sprintf("read source_path: %v", err))
 		}
 
-		bpm := in.TrackBPM
-		var highConf bool
-		if bpm <= 0 && strings.TrimSpace(in.AudioPath) != "" {
-			if bpmRes, bpmErr := render.DetectTrackBPM(ctx, in.AudioPath, nil); bpmErr == nil {
-				bpm = bpmRes.BPM
-				highConf = bpmRes.HighConfidence
-			}
-		}
-		followBeat := highConf
-		if in.FollowTrackBeat != nil {
-			followBeat = *in.FollowTrackBeat
-		}
-
-		dur := in.DurationSec
-		var beats int
-		if followBeat && bpm > 0 && dur <= 0 {
-			beats, dur = render.SnapLoopDuration(bpm, render.MinLoopDurationSec, render.MaxLoopDurationSec)
-		}
-		dur = loopgen.ClampDurationSec(dur)
-
-		lockStartEnd := true
-		if in.LockStartEndFrame != nil {
-			lockStartEnd = *in.LockStartEndFrame
-		}
-		autoSeam := true
-		if in.AutoSeamPolish != nil {
-			autoSeam = *in.AutoSeamPolish
-		}
-		overlapSec := in.SeamOverlapSec
-		if autoSeam && overlapSec <= 0 {
-			overlapSec = render.DefaultLoopOverlapSec
-		}
-		if !autoSeam {
-			overlapSec = 0
-		}
-
-		provID := strings.ToLower(strings.TrimSpace(in.ProviderID))
-		if provID == "" {
-			provID = "local"
-		}
-		kind, _, _ := render.ClassifyBackground(srcPath)
-		var imgBytes, refVidBytes []byte
-		if kind == render.BackgroundKindVideo {
-			refVidBytes = srcBytes
-		} else {
-			imgBytes = srcBytes
-		}
-
-		genReq := loopgen.GenerateRequest{
-			ProviderID:        provID,
+		res, err := mixer.GenerateLoop(ctx, mixer.LoopRequest{
+			ProviderID:        in.ProviderID,
 			ModelID:           in.ModelID,
 			Prompt:            in.Prompt,
-			MotionPreset:      loopgen.NormalizeMotionPreset(loopgen.MotionPreset(in.MotionPreset), in.MotionSubtlety),
+			MotionPreset:      in.MotionPreset,
 			MotionSubtlety:    in.MotionSubtlety,
-			DurationSec:       dur,
-			Resolution:        loopgen.NormalizeResolution(in.Resolution),
-			LockStartEndFrame: lockStartEnd,
-			AutoSeamPolish:    autoSeam,
-			SeamOverlapSec:    overlapSec,
-			FollowTrackBeat:   followBeat,
-			TrackBPM:          bpm,
-			SourceImageBytes:  imgBytes,
-			RefVideoBytes:     refVidBytes,
-		}
-
-		cache, err := loopgen.NewCache(deps.LoopCacheDir)
-		if err != nil {
-			return CallToolResult{}, err
-		}
-		cacheKey := loopgen.ComputeCacheKey(genReq, imgBytes, refVidBytes)
-		if cachedPath, meta, ok := cache.Lookup(cacheKey); ok {
-			outPath := cachedPath
-			if strings.TrimSpace(in.OutputPath) != "" {
-				if cpErr := copyFileToPath(cachedPath, in.OutputPath); cpErr != nil {
-					return CallToolResult{}, cpErr
-				}
-				outPath = in.OutputPath
-			}
-			return JSONToolResult(generateTrackLoopResult{
-				OutputPath:     outPath,
-				ProviderID:     meta.ProviderID,
-				ModelID:        meta.ModelID,
-				DurationSec:    meta.DurationSec,
-				CostUSD:        0,
-				FromCache:      true,
-				DetectedBPM:    bpm,
-				HighConfidence: highConf,
-				SnappedBeats:   beats,
-			})
-		}
-
-		tempDir, err := os.MkdirTemp("", "ytmix-mcp-loop-*")
-		if err != nil {
-			return CallToolResult{}, err
-		}
-		defer os.RemoveAll(tempDir)
-		stagedOut := filepath.Join(tempDir, "loop.mp4")
-
-		var res loopgen.GenerateResult
-		switch provID {
-		case "local":
-			if kind == render.BackgroundKindVideo {
-				if err := render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
-					InputPath:         srcPath,
-					OutputPath:        stagedOut,
-					ClipDurationSec:   dur,
-					OverlapSec:        overlapSec,
-					TargetDurationSec: dur,
-					GOOS:              deps.GOOS,
-					Runner:            deps.Runner,
-				}); err != nil {
-					return CallToolResult{}, err
-				}
-			} else {
-				if err := render.GenerateLocalAnimatedLoop(ctx, render.LocalAnimateLoopOptions{
-					InputPath:       srcPath,
-					OutputPath:      stagedOut,
-					DurationSec:     dur,
-					MotionSubtlety:  in.MotionSubtlety,
-					FollowTrackBeat: followBeat,
-					TrackBPM:        bpm,
-					GOOS:            deps.GOOS,
-					Runner:          deps.Runner,
-				}); err != nil {
-					return CallToolResult{}, err
-				}
-			}
-			res = loopgen.GenerateResult{
-				ProviderID:  "local",
-				ModelID:     "ytmix-local-beat-motion",
-				DurationSec: dur,
-				CostUSD:     0,
-			}
-
-		case loopgen.GeminiProviderID, loopgen.FalProviderID:
-			keys, _ := loopgen.ResolveProviderKeys(deps.ProvidersConfigPath)
-			var prov loopgen.Provider
-			if provID == loopgen.GeminiProviderID {
-				genReq.APIKey = keys.GeminiAPIKey
-				prov = loopgen.NewGeminiOmniProvider()
-			} else {
-				genReq.APIKey = keys.FalKey
-				prov = loopgen.NewFalQueueProvider()
-			}
-			genRes, err := prov.Generate(ctx, genReq, nil)
-			if err != nil {
-				return CallToolResult{}, err
-			}
-			rawOut := filepath.Join(tempDir, "raw.mp4")
-			if err := os.WriteFile(rawOut, genRes.VideoBytes, 0o600); err != nil {
-				return CallToolResult{}, err
-			}
-			if err := render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
-				InputPath:         rawOut,
-				OutputPath:        stagedOut,
-				ClipDurationSec:   dur,
-				DropTerminalFrame: lockStartEnd,
-				OverlapSec:        overlapSec,
-				TargetDurationSec: dur,
-				GOOS:              deps.GOOS,
-				Runner:            deps.Runner,
-			}); err != nil {
-				return CallToolResult{}, err
-			}
-			res = genRes
-
-		default:
-			return CallToolResult{}, InvalidParamsError(fmt.Sprintf("unsupported provider_id %q", provID))
-		}
-
-		mp4Bytes, err := readLocalFileConfined(stagedOut)
-		if err != nil {
-			return CallToolResult{}, err
-		}
-		cachedPath, err := cache.Store(cacheKey, mp4Bytes, loopgen.CacheMetadata{
-			CacheKey:    cacheKey,
-			ProviderID:  res.ProviderID,
-			ModelID:     res.ModelID,
-			Prompt:      in.Prompt,
-			DurationSec: res.DurationSec,
-			Resolution:  genReq.Resolution,
-			CostUSD:     res.CostUSD,
-		})
+			DurationSec:       in.DurationSec,
+			Resolution:        in.Resolution,
+			LockStartEndFrame: in.LockStartEndFrame,
+			AutoSeamPolish:    in.AutoSeamPolish,
+			SeamOverlapSec:    in.SeamOverlapSec,
+			FollowTrackBeat:   in.FollowTrackBeat,
+			TrackBPM:          in.TrackBPM,
+			AudioPath:         in.AudioPath,
+			IncludeAudioRef:   in.IncludeAudioRef,
+			SourceBytes:       srcBytes,
+			SourceName:        filepath.Base(srcPath),
+			ConfirmCostUSD:    in.ConfirmCostUSD,
+		}, mixer.LoopOptions{
+			CacheDir:            deps.LoopCacheDir,
+			ProvidersConfigPath: deps.ProvidersConfigPath,
+			GOOS:                deps.GOOS,
+			Runner:              mixer.CommandRunner(deps.Runner),
+		}, nil)
 		if err != nil {
 			return CallToolResult{}, err
 		}
 
-		outPath := cachedPath
+		outPath := res.CachedPath
 		if strings.TrimSpace(in.OutputPath) != "" {
-			if err := copyFileToPath(cachedPath, in.OutputPath); err != nil {
-				return CallToolResult{}, err
+			if cpErr := copyFileToPath(res.CachedPath, in.OutputPath); cpErr != nil {
+				return CallToolResult{}, cpErr
 			}
 			outPath = in.OutputPath
 		}
@@ -384,15 +202,17 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 			ModelID:        res.ModelID,
 			DurationSec:    res.DurationSec,
 			CostUSD:        res.CostUSD,
-			FromCache:      false,
-			DetectedBPM:    bpm,
-			HighConfidence: highConf,
-			SnappedBeats:   beats,
+			FromCache:      res.FromCache,
+			DetectedBPM:    res.DetectedBPM,
+			HighConfidence: res.HighConfidence,
+			SnappedBeats:   res.SnappedBeats,
 		})
 	})
 }
 
-func readLocalFileConfined(path string) ([]byte, error) {
+// Note: ytmix mcp runs over local stdio for the local user's agent; source_path and output_path
+// are local filesystem paths opened via os.OpenRoot on their parent directory.
+func readLocalFile(path string) ([]byte, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -406,7 +226,7 @@ func readLocalFileConfined(path string) ([]byte, error) {
 }
 
 func copyFileToPath(srcPath, dstPath string) error {
-	data, err := readLocalFileConfined(srcPath)
+	data, err := readLocalFile(srcPath)
 	if err != nil {
 		return err
 	}

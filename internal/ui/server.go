@@ -252,6 +252,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/sessions/{sessionId}/backdrop/loop/estimate", s.handleBackdropLoopEstimate)
 	s.mux.HandleFunc("POST /api/sessions/{sessionId}/backdrop/loop/generate", s.handleBackdropLoopGenerate)
 	s.mux.HandleFunc("GET /api/sessions/{sessionId}/backdrop/loop", s.handleBackdropLoopGet)
+	s.mux.HandleFunc("GET /api/loop-jobs/{id}/events", s.handleLoopJobEvents)
 	s.mux.HandleFunc("POST /api/render", s.handleRender)
 	s.mux.HandleFunc("GET /api/render/{id}/events", s.handleRenderEvents)
 	s.mux.HandleFunc("GET /api/render/{id}/output", s.handleRenderOutput)

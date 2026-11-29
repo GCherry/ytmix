@@ -144,9 +144,14 @@ func (p *FalQueueProvider) Generate(ctx context.Context, req GenerateRequest, on
 		mime = "image/png"
 	}
 
+	durInt := max(3, min(10, int(math.Round(dur))))
+	var durVal any = fmt.Sprintf("%d", durInt)
+	if strings.Contains(strings.ToLower(model), "kling/v4") {
+		durVal = durInt
+	}
 	payload := map[string]any{
 		"prompt":       BuildSubtleMotionPrompt(req.Prompt, req.MotionPreset, req.LockStartEndFrame),
-		"duration":     fmt.Sprintf("%d", int(math.Round(dur))),
+		"duration":     durVal,
 		"aspect_ratio": "16:9",
 		"resolution":   res,
 	}
@@ -156,6 +161,9 @@ func (p *FalQueueProvider) Generate(ctx context.Context, req GenerateRequest, on
 		if req.LockStartEndFrame {
 			payload["end_image_url"] = dataURI
 		}
+	}
+	if len(req.RefVideoBytes) > 0 {
+		payload["video_url"] = "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(req.RefVideoBytes)
 	}
 	if strings.Contains(strings.ToLower(model), "luma") && req.LockStartEndFrame {
 		payload["loop"] = true
@@ -225,7 +233,9 @@ func (p *FalQueueProvider) Generate(ctx context.Context, req GenerateRequest, on
 		if err != nil {
 			return GenerateResult{}, errors.New(RedactSecrets(err.Error(), apiKey))
 		}
-		stReq.Header.Set("Authorization", "Key "+apiKey)
+		if sameOriginHost(baseURL, statusURL) {
+			stReq.Header.Set("Authorization", "Key "+apiKey)
+		}
 		stResp, err := client.Do(stReq)
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("fal poll failed: %s", RedactSecrets(err.Error(), apiKey))
@@ -258,7 +268,9 @@ fetchResult:
 	if err != nil {
 		return GenerateResult{}, errors.New(RedactSecrets(err.Error(), apiKey))
 	}
-	resReq.Header.Set("Authorization", "Key "+apiKey)
+	if sameOriginHost(baseURL, responseURL) {
+		resReq.Header.Set("Authorization", "Key "+apiKey)
+	}
 	resResp, err := client.Do(resReq)
 	if err != nil {
 		return GenerateResult{}, fmt.Errorf("fal result fetch failed: %s", RedactSecrets(err.Error(), apiKey))

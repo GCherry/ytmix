@@ -46,6 +46,9 @@ type renderConfigRequest struct {
 	TrackTransition      string             `json:"trackTransition"`
 	TrackMediaLayout     string             `json:"trackMediaLayout"`
 	TrackOverrides       []trackOverrideDTO `json:"trackOverrides"`
+	UseBackdropLoop      bool               `json:"useBackdropLoop"`
+	BeatReactive         bool               `json:"beatReactive"`
+	MotionSubtlety       int                `json:"motionSubtlety"`
 }
 
 type renderStartResponse struct {
@@ -86,7 +89,7 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isBlackMode := bgMode == "black"
-	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && uploadedBGPath == "" && strings.TrimSpace(req.BGPath) == "" && strings.TrimSpace(req.Visualizer) != "")
+	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && uploadedBGPath == "" && !req.UseBackdropLoop && strings.TrimSpace(req.BGPath) == "" && strings.TrimSpace(req.Visualizer) != "")
 
 	bgPath := uploadedBGPath
 	effectiveVisualizer := req.Visualizer
@@ -112,6 +115,25 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.Visualizer) != "" {
 			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
 			return
+		}
+		// Wire Layer 0 Mix Backdrop generated seamless loop (session tempDir confined; works on loopback & LAN).
+		if req.UseBackdropLoop && strings.TrimSpace(req.SessionID) != "" {
+			loopPath, sessTempDir, lpErr := s.store.getSessionBackdropLoop(req.SessionID)
+			if lpErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", lpErr))
+				return
+			}
+			f, openErr := openFileInDir(sessTempDir, loopPath)
+			if openErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", openErr))
+				return
+			}
+			_ = f.Close()
+			if err := copyFileToDir(loopPath, jobDir, "backdrop_loop.mp4"); err != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("stage backdrop loop for render: %v", err))
+				return
+			}
+			bgPath = filepath.Join(jobDir, "backdrop_loop.mp4")
 		}
 		if bgPath == "" {
 			if bgMode == "upload" {
@@ -294,6 +316,8 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		TrackTransition:      req.TrackTransition,
 		TrackOverrides:       trackOverrides,
 		Segmented:            isSegmented,
+		BeatReactive:         req.BeatReactive,
+		MotionSubtlety:       req.MotionSubtlety,
 	}
 
 	preparedCfg, pathKind, err := mixer.PreflightConfig(mixCfg, s.cfg.LookPath, false)
@@ -634,13 +658,16 @@ func buildEstimateSegments(
 		}
 
 		segs[i] = render.TrackSegmentSpec{
-			Index:         i,
-			StartSec:      sched.Starts[i],
-			SlotDuration:  slotDur,
-			MediaPath:     resolved.mediaPath,
-			MediaKind:     resolved.mediaKind,
-			LayerMode:     layerMode,
-			OverlayTitles: overlayTitles,
+			Index:          i,
+			StartSec:       sched.Starts[i],
+			SlotDuration:   slotDur,
+			MediaPath:      resolved.mediaPath,
+			MediaKind:      resolved.mediaKind,
+			LayerMode:      layerMode,
+			OverlayTitles:  overlayTitles,
+			BeatReactive:   tm.beatReactive,
+			TrackBPM:       tm.trackBPM,
+			MotionSubtlety: tm.motionSubtlety,
 		}
 		segInputs[i] = render.SegmentEstimateInput{
 			SlotDurationSec: slotDur,
@@ -694,11 +721,14 @@ func (s *Server) resolveRenderTrackOverrides(
 		}
 
 		out[i] = mixer.TrackMediaOverride{
-			TrackIndex:    i,
-			MediaPath:     mediaPath,
-			MediaKind:     resolved.mediaKind,
-			LayerMode:     resolved.layerMode,
-			ExplicitEmpty: resolved.explicitEmpty,
+			TrackIndex:     i,
+			MediaPath:      mediaPath,
+			MediaKind:      resolved.mediaKind,
+			LayerMode:      resolved.layerMode,
+			ExplicitEmpty:  resolved.explicitEmpty,
+			BeatReactive:   tm.beatReactive,
+			TrackBPM:       tm.trackBPM,
+			MotionSubtlety: tm.motionSubtlety,
 		}
 	}
 	return out, http.StatusOK, nil

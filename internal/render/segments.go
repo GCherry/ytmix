@@ -360,10 +360,22 @@ func buildSegmentFadeToBlackFilters(fadeToBlack time.Duration, segStart, slotDur
 	}
 }
 
-func buildSegmentPostFilters(seg TrackSegmentSpec, transition TrackTransition, fadeToBlack time.Duration, totalMixDuration float64, alreadyGBRP bool) []string {
+func buildSegmentPostFilters(seg TrackSegmentSpec, layer0 Layer0Spec, transition TrackTransition, fadeToBlack time.Duration, totalMixDuration float64, alreadyGBRP bool) []string {
 	var filters []string
-	if seg.BeatReactive && seg.TrackBPM > 0 {
-		if pulse := BuildBeatPulseFilter(seg.TrackBPM, seg.MotionSubtlety); pulse != "" {
+	beatReactive := seg.BeatReactive
+	beatBPM := seg.TrackBPM
+	beatSubtlety := seg.MotionSubtlety
+	if !beatReactive && seg.LayerMode != LayerFullscreen && layer0.BeatReactive {
+		beatReactive = true
+		if beatBPM <= 0 {
+			beatBPM = layer0.TrackBPM
+		}
+		if beatSubtlety <= 0 {
+			beatSubtlety = layer0.MotionSubtlety
+		}
+	}
+	if beatReactive && beatBPM > 0 {
+		if pulse := BuildBeatPulseFilter(beatBPM, beatSubtlety); pulse != "" {
 			filters = append(filters, pulse)
 		}
 	}
@@ -498,7 +510,7 @@ func BuildSegmentArgs(
 		vfParts := []string{
 			fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%d", width, height, width, height, fps),
 		}
-		vfParts = append(vfParts, buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, false)...)
+		vfParts = append(vfParts, buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, false)...)
 		args = append(args, "-vf", strings.Join(vfParts, ","), "-map", "0:v:0")
 
 	case LayerBackdrop:
@@ -517,7 +529,7 @@ func BuildSegmentArgs(
 			l0Graph,
 			fmt.Sprintf("[1:v]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1,fps=%d,format=gbrp,pad=iw+16:ih+16:8:8:color=0x111316@0.85[card]", cardW, cardH, fps),
 		}
-		post := buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, true)
+		post := buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, true)
 		fcParts = append(fcParts, fmt.Sprintf("%s[card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", l0Label, strings.Join(post, ",")))
 		args = append(args, "-filter_complex", strings.Join(fcParts, ";"), "-map", "[vout]")
 	}
@@ -553,7 +565,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, "[0:v]setsar=1,format=gbrp[l0]", "[l0]"
 		}
-		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, false)...)
+		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, false)...)
 		return inArgs, false, strings.Join(vfParts, ","), "0:v:0"
 
 	case normLayer0.Mode == Layer0Media:
@@ -562,7 +574,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, fmt.Sprintf("[0:v]%s,format=gbrp[l0]", scaleFilter), "[l0]"
 		}
-		vfParts := append([]string{scaleFilter}, buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, false)...)
+		vfParts := append([]string{scaleFilter}, buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, false)...)
 		return inArgs, false, strings.Join(vfParts, ","), "0:v:0"
 
 	default:
@@ -575,7 +587,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, vizChain, l0Label
 		}
-		post := buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, true)
+		post := buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, true)
 		return inArgs, true, fmt.Sprintf("%s;%s%s[vout]", vizChain, l0Label, strings.Join(post, ",")), "[vout]"
 	}
 }

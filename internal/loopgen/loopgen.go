@@ -1,10 +1,14 @@
 package loopgen
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"strings"
+)
+
+const (
+	// LocalProviderID is the canonical provider ID for zero-cost local FFmpeg Beat-Motion & Seam Repair.
+	LocalProviderID = "local"
 )
 
 // MotionPreset selects subtle-motion prompt scaffolding for AI video generation.
@@ -72,10 +76,10 @@ type ProgressEvent struct {
 	Message  string  `json:"message"`
 }
 
-// ProgressFunc receives live asynchronous progress updates from a Provider.
+// ProgressFunc receives live asynchronous progress updates from a provider.
 type ProgressFunc func(ProgressEvent)
 
-// GenerateResult returns raw generated MP4 bytes and metadata from a Provider.
+// GenerateResult returns raw generated MP4 bytes and metadata from a provider.
 type GenerateResult struct {
 	VideoBytes  []byte  `json:"-"`
 	ProviderID  string  `json:"providerId"`
@@ -86,13 +90,57 @@ type GenerateResult struct {
 	FromCache   bool    `json:"fromCache"`
 }
 
-// Provider defines the boundary for pluggable pure-Go BYOK video loop providers.
-type Provider interface {
-	ID() string
-	DisplayName() string
-	Capabilities() ProviderCapabilities
-	EstimateCost(req GenerateRequest) CostEstimate
-	Generate(ctx context.Context, req GenerateRequest, onProgress ProgressFunc) (GenerateResult, error)
+// NormalizeProviderID normalizes empty/whitespace provider IDs to "local".
+func NormalizeProviderID(id string) string {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "" {
+		return LocalProviderID
+	}
+	return norm
+}
+
+// IsPaidProvider reports whether providerID invokes an external billed cloud API.
+func IsPaidProvider(providerID string) bool {
+	switch NormalizeProviderID(providerID) {
+	case GeminiProviderID, FalProviderID:
+		return true
+	default:
+		return false
+	}
+}
+
+// EstimateCost computes a pre-flight USD cost estimate across local, Gemini, and fal.ai providers.
+func EstimateCost(req GenerateRequest) CostEstimate {
+	dur := ClampDurationSec(req.DurationSec)
+	res := NormalizeResolution(req.Resolution)
+	req.DurationSec = dur
+	req.Resolution = res
+	switch NormalizeProviderID(req.ProviderID) {
+	case LocalProviderID:
+		return CostEstimate{
+			ProviderID:   LocalProviderID,
+			ModelID:      "ytmix-local-beat-motion",
+			DurationSec:  dur,
+			Resolution:   res,
+			EstimatedUSD: 0,
+			Currency:     "USD",
+			Summary:      fmt.Sprintf("$0.00 (Local Beat-Motion %.1fs @ %s)", dur, res),
+		}
+	case GeminiProviderID:
+		return NewGeminiOmniProvider().EstimateCost(req)
+	case FalProviderID:
+		return NewFalQueueProvider().EstimateCost(req)
+	default:
+		return CostEstimate{
+			ProviderID:   NormalizeProviderID(req.ProviderID),
+			ModelID:      strings.TrimSpace(req.ModelID),
+			DurationSec:  dur,
+			Resolution:   res,
+			EstimatedUSD: 0,
+			Currency:     "USD",
+			Summary:      "Unknown provider",
+		}
+	}
 }
 
 // NormalizeMotionPreset maps empty or unknown preset names to MotionGentle.

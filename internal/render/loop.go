@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-func execLoopCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+func defaultCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// #nosec G204 -- ADR-0001: intentional ffmpeg subprocess wrapper with discrete arg slices.
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
@@ -119,7 +119,8 @@ func BuildLoopNormalizeArgs(opts LoopNormalizeOptions) ([]string, error) {
 		encoderArgs = []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20"}
 	}
 
-	scaleNorm := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1", width, height, width, height, fps)
+	scaleCrop := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", width, height, width, height)
+	cfrNorm := fmt.Sprintf("fps=%d,setsar=1,format=yuv420p", fps)
 
 	effectiveDur := clipDur
 	var prefixFilters []string
@@ -142,6 +143,13 @@ func BuildLoopNormalizeArgs(opts LoopNormalizeOptions) ([]string, error) {
 		}
 	}
 
+	// Apply spatial scale/crop and optional setpts retiming BEFORE fps=%d so the output is guaranteed CFR.
+	tailParts := []string{scaleCrop}
+	if retimeFilter != "" {
+		tailParts = append(tailParts, retimeFilter)
+	}
+	tailParts = append(tailParts, cfrNorm)
+
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", opts.InputPath}
 	if overlap > 0 {
 		offset := effectiveDur - 2.0*overlap
@@ -154,11 +162,6 @@ func BuildLoopNormalizeArgs(opts LoopNormalizeOptions) ([]string, error) {
 			fcParts = append(fcParts, fmt.Sprintf("[0:v]%s[pre]", strings.Join(prefixFilters, ",")))
 			srcLabel = "[pre]"
 		}
-		tailParts := []string{scaleNorm}
-		if retimeFilter != "" {
-			tailParts = append(tailParts, retimeFilter)
-		}
-		tailParts = append(tailParts, "format=yuv420p")
 		fcParts = append(fcParts,
 			fmt.Sprintf("%ssplit[main][tail]", srcLabel),
 			fmt.Sprintf("[main]trim=start=%s:end=%s,setpts=PTS-STARTPTS[body]", formatFFmpegSeconds(overlap), formatFFmpegSeconds(effectiveDur)),
@@ -170,11 +173,7 @@ func BuildLoopNormalizeArgs(opts LoopNormalizeOptions) ([]string, error) {
 	} else {
 		var vfParts []string
 		vfParts = append(vfParts, prefixFilters...)
-		vfParts = append(vfParts, scaleNorm)
-		if retimeFilter != "" {
-			vfParts = append(vfParts, retimeFilter)
-		}
-		vfParts = append(vfParts, "format=yuv420p")
+		vfParts = append(vfParts, tailParts...)
 		args = append(args, "-vf", strings.Join(vfParts, ","), "-map", "0:v:0")
 	}
 
@@ -192,7 +191,7 @@ func NormalizeLoop(ctx context.Context, opts LoopNormalizeOptions) error {
 	}
 	runner := opts.Runner
 	if runner == nil {
-		runner = execLoopCommand
+		runner = defaultCommandRunner
 	}
 	if len(opts.EncoderArgs) == 0 {
 		enc := opts.Encoder
@@ -206,8 +205,67 @@ func NormalizeLoop(ctx context.Context, opts LoopNormalizeOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("normalize loop failed: %w: %s", err, detail)
+		}
 		return fmt.Errorf("normalize loop failed: %w", err)
+	}
+	return nil
+}
+
+// BuildAudioExcerptArgs builds pure FFmpeg CLI arguments that slice a short MP3 audio excerpt
+// (3–10s) for Tier 3 audio-conditioned AI video providers.
+func BuildAudioExcerptArgs(audioPath, outPath string, startSec, durSec float64) ([]string, error) {
+	if strings.TrimSpace(audioPath) == "" {
+		return nil, errors.New("audio input path is required")
+	}
+	if strings.TrimSpace(outPath) == "" {
+		return nil, errors.New("audio excerpt output path is required")
+	}
+	if math.IsNaN(startSec) || math.IsInf(startSec, 0) || startSec < 0 {
+		startSec = 0
+	}
+	if math.IsNaN(durSec) || math.IsInf(durSec, 0) || durSec <= 0 {
+		durSec = 8.0
+	}
+	durSec = clampFloat(durSec, MinLoopDurationSec, MaxLoopDurationSec)
+	return []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-ss", formatFFmpegSeconds(startSec),
+		"-t", formatFFmpegSeconds(durSec),
+		"-i", audioPath,
+		"-vn",
+		"-c:a", "libmp3lame",
+		"-b:a", "192k",
+		outPath,
+	}, nil
+}
+
+// ExtractAudioExcerpt slices a short MP3 excerpt from audioPath into outPath for audio-conditioned models.
+func ExtractAudioExcerpt(
+	ctx context.Context,
+	audioPath, outPath string,
+	startSec, durSec float64,
+	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if runner == nil {
+		runner = defaultCommandRunner
+	}
+	args, err := BuildAudioExcerptArgs(audioPath, outPath, startSec, durSec)
+	if err != nil {
+		return err
+	}
+	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("extract audio excerpt failed: %w: %s", err, detail)
+		}
+		return fmt.Errorf("extract audio excerpt failed: %w", err)
 	}
 	return nil
 }
@@ -322,7 +380,7 @@ func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions
 	}
 	runner := opts.Runner
 	if runner == nil {
-		runner = execLoopCommand
+		runner = defaultCommandRunner
 	}
 	if len(opts.EncoderArgs) == 0 {
 		enc := opts.Encoder
@@ -336,7 +394,11 @@ func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions
 	if err != nil {
 		return err
 	}
-	if _, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("generate local animated loop failed: %w: %s", err, detail)
+		}
 		return fmt.Errorf("generate local animated loop failed: %w", err)
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/GCherry/ytmix/internal/loopgen"
+	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -31,6 +32,8 @@ type loopRequestDTO struct {
 	FollowTrackBeat   bool    `json:"followTrackBeat"`
 	TrackBPM          float64 `json:"trackBpm"`
 	LayerMode         string  `json:"layerMode"`
+	IncludeAudioRef   bool    `json:"includeAudioRef"`
+	ConfirmCostUSD    float64 `json:"confirmCostUsd"`
 }
 
 type bpmResponseDTO struct {
@@ -44,17 +47,25 @@ type bpmResponseDTO struct {
 }
 
 type loopGenerateResponseDTO struct {
-	Target      string  `json:"target"` // "track" | "backdrop"
-	TrackID     string  `json:"trackId,omitempty"`
-	ProviderID  string  `json:"providerId"`
-	ModelID     string  `json:"modelId"`
-	DurationSec float64 `json:"durationSec"`
-	CostUSD     float64 `json:"costUsd"`
-	FromCache   bool    `json:"fromCache"`
-	PreviewURL  string  `json:"previewUrl"`
-	MediaName   string  `json:"mediaName"`
-	MediaKind   string  `json:"mediaKind"`
-	LayerMode   string  `json:"layerMode,omitempty"`
+	Target         string  `json:"target"` // "track" | "backdrop"
+	TrackID        string  `json:"trackId,omitempty"`
+	ProviderID     string  `json:"providerId"`
+	ModelID        string  `json:"modelId"`
+	DurationSec    float64 `json:"durationSec"`
+	CostUSD        float64 `json:"costUsd"`
+	FromCache      bool    `json:"fromCache"`
+	PreviewURL     string  `json:"previewUrl"`
+	MediaName      string  `json:"mediaName"`
+	MediaKind      string  `json:"mediaKind"`
+	LayerMode      string  `json:"layerMode,omitempty"`
+	BeatReactive   bool    `json:"beatReactive,omitempty"`
+	TrackBPM       float64 `json:"trackBpm,omitempty"`
+	MotionSubtlety int     `json:"motionSubtlety,omitempty"`
+}
+
+type loopJobStartResponse struct {
+	JobID     string `json:"jobId"`
+	EventsURL string `json:"eventsUrl"`
 }
 
 type providerKeysUpdateRequest struct {
@@ -165,67 +176,47 @@ func (s *Server) handleLoopEstimate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid loop estimate request JSON")
 		return
 	}
-	est := estimateLoopCost(req)
+	est, _ := mixer.EstimateLoop(mixer.LoopRequest{
+		ProviderID:  req.ProviderID,
+		ModelID:     req.ModelID,
+		DurationSec: req.DurationSec,
+		Resolution:  req.Resolution,
+		TrackBPM:    req.TrackBPM,
+	})
 	writeJSON(w, http.StatusOK, est)
 }
 
-func estimateLoopCost(req loopRequestDTO) loopgen.CostEstimate {
-	dur := loopgen.ClampDurationSec(req.DurationSec)
-	res := loopgen.NormalizeResolution(req.Resolution)
-	providerID := strings.ToLower(strings.TrimSpace(req.ProviderID))
-	if providerID == "" || providerID == "local" {
-		return loopgen.CostEstimate{
-			ProviderID:   "local",
-			ModelID:      "ytmix-local-beat-motion",
-			DurationSec:  dur,
-			Resolution:   res,
-			EstimatedUSD: 0,
-			Currency:     "USD",
-			Summary:      fmt.Sprintf("$0.00 (Local Beat-Motion %.1fs @ %s)", dur, res),
-		}
-	}
-	genReq := loopgen.GenerateRequest{
-		ProviderID:  providerID,
-		ModelID:     req.ModelID,
-		DurationSec: dur,
-		Resolution:  res,
-	}
-	switch providerID {
-	case loopgen.GeminiProviderID:
-		return loopgen.NewGeminiOmniProvider().EstimateCost(genReq)
-	case loopgen.FalProviderID:
-		return loopgen.NewFalQueueProvider().EstimateCost(genReq)
-	default:
-		return loopgen.CostEstimate{
-			ProviderID:   providerID,
-			ModelID:      req.ModelID,
-			DurationSec:  dur,
-			Resolution:   res,
-			EstimatedUSD: 0,
-			Currency:     "USD",
-			Summary:      "Unknown provider",
-		}
-	}
-}
-
-func parseLoopGeneratePayload(r *http.Request, maxUploadBytes int64) (loopRequestDTO, []byte, string, error) {
+func parseLoopGeneratePayload(w http.ResponseWriter, r *http.Request, maxUploadBytes int64) (loopRequestDTO, []byte, string, int, error) {
 	ct := r.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(ct)
 	if mediaType == "multipart/form-data" {
+		if maxUploadBytes <= 0 {
+			maxUploadBytes = defaultMaxUploadBytes
+		}
+		// Enforce a hard total request-body cap so unbounded small multipart parts cannot exhaust server resources.
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+(2<<20))
 		mr, err := r.MultipartReader()
 		if err != nil {
-			return loopRequestDTO{}, nil, "", fmt.Errorf("read multipart loop request: %w", err)
+			return loopRequestDTO{}, nil, "", http.StatusBadRequest, fmt.Errorf("read multipart loop request: %w", err)
 		}
 		var dto loopRequestDTO
 		var fileData []byte
 		var fileName string
-		for {
+		const maxParts = 32
+		for partCount := 0; ; partCount++ {
+			if partCount >= maxParts {
+				return loopRequestDTO{}, nil, "", http.StatusBadRequest, errors.New("too many multipart form fields")
+			}
 			part, err := mr.NextPart()
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			if err != nil {
-				return loopRequestDTO{}, nil, "", fmt.Errorf("read multipart part: %w", err)
+				status := http.StatusBadRequest
+				if isPayloadTooLarge(err) {
+					status = http.StatusRequestEntityTooLarge
+				}
+				return loopRequestDTO{}, nil, "", status, fmt.Errorf("read multipart part: %w", err)
 			}
 			name := part.FormName()
 			switch name {
@@ -233,21 +224,25 @@ func parseLoopGeneratePayload(r *http.Request, maxUploadBytes int64) (loopReques
 				raw, readErr := io.ReadAll(io.LimitReader(part, 256<<10))
 				_ = part.Close()
 				if readErr != nil {
-					return loopRequestDTO{}, nil, "", readErr
+					return loopRequestDTO{}, nil, "", http.StatusBadRequest, readErr
 				}
 				if len(strings.TrimSpace(string(raw))) > 0 {
 					if err := json.Unmarshal(raw, &dto); err != nil {
-						return loopRequestDTO{}, nil, "", fmt.Errorf("invalid options JSON: %w", err)
+						return loopRequestDTO{}, nil, "", http.StatusBadRequest, fmt.Errorf("invalid options JSON: %w", err)
 					}
 				}
 			case "file":
 				data, readErr := io.ReadAll(io.LimitReader(part, maxUploadBytes+1))
 				_ = part.Close()
 				if readErr != nil {
-					return loopRequestDTO{}, nil, "", readErr
+					status := http.StatusBadRequest
+					if isPayloadTooLarge(readErr) {
+						status = http.StatusRequestEntityTooLarge
+					}
+					return loopRequestDTO{}, nil, "", status, readErr
 				}
 				if int64(len(data)) > maxUploadBytes {
-					return loopRequestDTO{}, nil, "", fmt.Errorf("uploaded reference media exceeds %d bytes", maxUploadBytes)
+					return loopRequestDTO{}, nil, "", http.StatusRequestEntityTooLarge, fmt.Errorf("uploaded reference media exceeds %d bytes", maxUploadBytes)
 				}
 				fileData = data
 				fileName = sanitizeBaseName(part.FileName(), "ref.png")
@@ -270,6 +265,8 @@ func parseLoopGeneratePayload(r *http.Request, maxUploadBytes int64) (loopReques
 					dto.LayerMode = val
 				case "followTrackBeat":
 					dto.FollowTrackBeat = strings.EqualFold(val, "true")
+				case "includeAudioRef":
+					dto.IncludeAudioRef = strings.EqualFold(val, "true")
 				case "motionSubtlety":
 					if v, convErr := strconv.Atoi(val); convErr == nil {
 						dto.MotionSubtlety = v
@@ -282,17 +279,73 @@ func parseLoopGeneratePayload(r *http.Request, maxUploadBytes int64) (loopReques
 					if v, convErr := strconv.ParseFloat(val, 64); convErr == nil {
 						dto.TrackBPM = v
 					}
+				case "confirmCostUsd":
+					if v, convErr := strconv.ParseFloat(val, 64); convErr == nil {
+						dto.ConfirmCostUSD = v
+					}
 				}
 			}
 		}
-		return dto, fileData, fileName, nil
+		return dto, fileData, fileName, http.StatusOK, nil
 	}
 
 	var dto loopRequestDTO
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&dto); err != nil {
-		return loopRequestDTO{}, nil, "", errors.New("invalid JSON loop request")
+		return loopRequestDTO{}, nil, "", http.StatusBadRequest, errors.New("invalid JSON loop request")
 	}
-	return dto, nil, "", nil
+	return dto, nil, "", http.StatusOK, nil
+}
+
+// readTrackFallbackSource safely reads an existing Track visual (uploaded/extracted in session tempDir
+// for all clients, or local/sidecar file only when loopback local paths are allowed per ADR-0002).
+func (s *Server) readTrackFallbackSource(sessionID, trackID, tempDir string, localAllowed bool) ([]byte, string, int, error) {
+	tr, media, _, _, err := s.store.getSessionTrackMedia(sessionID, trackID)
+	if err != nil {
+		return nil, "", http.StatusOK, nil
+	}
+
+	// 1. Session-confined uploaded visual or extracted ID3 art inside tempDir (safe for loopback and LAN).
+	if media.source == "upload" && media.filePath != "" && tempDir != "" {
+		if data, readErr := readFileInDir(tempDir, media.filePath); readErr == nil && len(data) > 0 {
+			return data, filepath.Base(media.filePath), http.StatusOK, nil
+		}
+	}
+	if media.extractedArtPath != "" && tempDir != "" {
+		if data, readErr := readFileInDir(tempDir, media.extractedArtPath); readErr == nil && len(data) > 0 {
+			return data, filepath.Base(media.extractedArtPath), http.StatusOK, nil
+		}
+	}
+
+	// 2. Local filesystem override or sidecar: strictly loopback-only and allowed-root confined (ADR-0002).
+	localCandidate := ""
+	if media.source == "local" && media.filePath != "" {
+		localCandidate = media.filePath
+	} else if media.sidecarPath != "" {
+		localCandidate = media.sidecarPath
+	}
+	if localCandidate != "" {
+		if !localAllowed {
+			return nil, "", http.StatusForbidden, errors.New("local Track media paths are disabled on non-loopback or --host 0.0.0.0 sessions; upload a reference image or video")
+		}
+		safePath, resolveErr := s.resolveAllowedPath(localCandidate, true)
+		if resolveErr != nil {
+			return nil, "", http.StatusForbidden, resolveErr
+		}
+		data, readErr := readFileSafe(safePath)
+		if readErr == nil && len(data) > 0 {
+			return data, filepath.Base(safePath), http.StatusOK, nil
+		}
+	}
+
+	// 3. Extract embedded ID3 art on demand into session tempDir (safe for loopback and LAN).
+	if tr.HasEmbeddedArt {
+		if _, artPath, exErr := s.ensureSessionTrackExtractedArt(context.Background(), sessionID, trackID, tr, media); exErr == nil && artPath != "" && tempDir != "" {
+			if data, readErr := readFileInDir(tempDir, artPath); readErr == nil && len(data) > 0 {
+				return data, filepath.Base(artPath), http.StatusOK, nil
+			}
+		}
+	}
+	return nil, "", http.StatusOK, nil
 }
 
 func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request) {
@@ -300,81 +353,112 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	localAllowed := s.localPathsAllowed(r)
 	sessionID := r.PathValue("sessionId")
 	trackID := r.PathValue("trackId")
+	tr, _, _, err := s.store.resolveTrackWithDir(sessionID, trackID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
 	tempDir, err := s.store.ensureSessionTempDir(sessionID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	dto, uploadBytes, uploadName, err := parseLoopGeneratePayload(r, s.cfg.MaxUploadBytes)
+	dto, uploadBytes, uploadName, status, err := parseLoopGeneratePayload(w, r, s.cfg.MaxUploadBytes)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, status, err.Error())
+		return
+	}
+	if loopgen.IsPaidProvider(dto.ProviderID) && !localAllowed {
+		writeError(w, http.StatusForbidden, "paid cloud AI loop providers (gemini/fal) are restricted to loopback sessions (ADR-0002); use local ($0.00) on LAN")
 		return
 	}
 
-	// If no reference file was uploaded in this request, fall back to the Track's existing visual/art.
 	if len(uploadBytes) == 0 {
-		if _, media, _, _, mediaErr := s.store.getSessionTrackMedia(sessionID, trackID); mediaErr == nil {
-			srcPath := firstNonEmptyString(media.filePath, media.sidecarPath, media.extractedArtPath)
-			if srcPath != "" {
-				if data, readErr := readFileSafe(srcPath); readErr == nil && len(data) > 0 {
-					uploadBytes = data
-					uploadName = filepath.Base(srcPath)
-				}
-			}
+		fbBytes, fbName, fbStatus, fbErr := s.readTrackFallbackSource(sessionID, trackID, tempDir, localAllowed)
+		if fbErr != nil {
+			writeError(w, fbStatus, fbErr.Error())
+			return
 		}
+		uploadBytes = fbBytes
+		uploadName = fbName
 	}
 	if len(uploadBytes) == 0 {
 		writeError(w, http.StatusBadRequest, "upload a reference image or video (or attach cover art) to animate a loop")
 		return
 	}
 
-	loopPath, res, err := s.executeLoopGeneration(r.Context(), dto, uploadBytes, uploadName, tempDir)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	runWork := func(ctx context.Context, onProgress loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error) {
+		res, genErr := s.runMixerLoopGenerate(ctx, dto, uploadBytes, uploadName, tr.Path, tempDir, onProgress)
+		if genErr != nil {
+			code := http.StatusBadGateway
+			if strings.Contains(genErr.Error(), "exceeds confirmed spend limit") || strings.Contains(genErr.Error(), "unsupported loop provider") {
+				code = http.StatusBadRequest
+			}
+			return loopGenerateResponseDTO{}, code, genErr
+		}
+
+		destName := fmt.Sprintf("loop_%s.mp4", sanitizeBaseName(trackID, "track"))
+		destPath, cpErr := copyIntoDirConfined(tempDir, destName, res.CachedPath)
+		if cpErr != nil {
+			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("attach loop to track: %w", cpErr)
+		}
+		layerMode, lmErr := render.ValidateTrackLayerMode(render.TrackLayerMode(dto.LayerMode))
+		if lmErr != nil || layerMode == render.LayerBackdrop {
+			layerMode = render.LayerFullscreen
+		}
+		effBPM := dto.TrackBPM
+		if effBPM <= 0 {
+			effBPM = res.DetectedBPM
+		}
+		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, sessionTrackMedia{
+			source:         "upload",
+			filePath:       destPath,
+			mediaKind:      render.BackgroundKindVideo,
+			mediaName:      destName,
+			mediaFPS:       render.DefaultLoopFPS,
+			mediaWidth:     1920,
+			mediaHeight:    1080,
+			layerMode:      layerMode,
+			layerPinned:    true,
+			beatReactive:   dto.FollowTrackBeat,
+			trackBPM:       effBPM,
+			motionSubtlety: dto.MotionSubtlety,
+			isLoop:         true,
+		}); saveErr != nil {
+			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("save track loop override: %w", saveErr)
+		}
+
+		return loopGenerateResponseDTO{
+			Target:         "track",
+			TrackID:        trackID,
+			ProviderID:     res.ProviderID,
+			ModelID:        res.ModelID,
+			DurationSec:    res.DurationSec,
+			CostUSD:        res.CostUSD,
+			FromCache:      res.FromCache,
+			PreviewURL:     fmt.Sprintf("/api/sessions/%s/tracks/%s/media", sessionID, trackID),
+			MediaName:      destName,
+			MediaKind:      string(render.BackgroundKindVideo),
+			LayerMode:      string(layerMode),
+			BeatReactive:   dto.FollowTrackBeat,
+			TrackBPM:       effBPM,
+			MotionSubtlety: dto.MotionSubtlety,
+		}, http.StatusOK, nil
 	}
 
-	// Copy generated loop into session tempDir and attach as Track Visual.
-	destName := fmt.Sprintf("loop_%s.mp4", sanitizeBaseName(trackID, "track"))
-	destPath, err := copyIntoDirConfined(tempDir, destName, loopPath)
+	if r.URL.Query().Get("async") == "1" {
+		s.launchAsyncLoopJob(w, runWork)
+		return
+	}
+	respDTO, code, err := runWork(r.Context(), nil)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("attach loop to track: %v", err))
+		writeError(w, code, err.Error())
 		return
 	}
-	layerMode, err := render.ValidateTrackLayerMode(render.TrackLayerMode(dto.LayerMode))
-	if err != nil || layerMode == render.LayerBackdrop {
-		layerMode = render.LayerFullscreen
-	}
-	if _, err := s.store.setSessionTrackMedia(sessionID, trackID, sessionTrackMedia{
-		source:      "upload",
-		filePath:    destPath,
-		mediaKind:   render.BackgroundKindVideo,
-		mediaName:   destName,
-		mediaFPS:    render.DefaultLoopFPS,
-		mediaWidth:  1920,
-		mediaHeight: 1080,
-		layerMode:   layerMode,
-		layerPinned: true,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("save track loop override: %v", err))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, loopGenerateResponseDTO{
-		Target:      "track",
-		TrackID:     trackID,
-		ProviderID:  res.ProviderID,
-		ModelID:     res.ModelID,
-		DurationSec: res.DurationSec,
-		CostUSD:     res.CostUSD,
-		FromCache:   res.FromCache,
-		PreviewURL:  fmt.Sprintf("/api/sessions/%s/tracks/%s/media", sessionID, trackID),
-		MediaName:   destName,
-		MediaKind:   string(render.BackgroundKindVideo),
-		LayerMode:   string(layerMode),
-	})
+	writeJSON(w, http.StatusOK, respDTO)
 }
 
 func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Request) {
@@ -382,15 +466,20 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	localAllowed := s.localPathsAllowed(r)
 	sessionID := r.PathValue("sessionId")
 	tempDir, err := s.store.ensureSessionTempDir(sessionID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	dto, uploadBytes, uploadName, err := parseLoopGeneratePayload(r, s.cfg.MaxUploadBytes)
+	dto, uploadBytes, uploadName, status, err := parseLoopGeneratePayload(w, r, s.cfg.MaxUploadBytes)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, status, err.Error())
+		return
+	}
+	if loopgen.IsPaidProvider(dto.ProviderID) && !localAllowed {
+		writeError(w, http.StatusForbidden, "paid cloud AI loop providers (gemini/fal) are restricted to loopback sessions (ADR-0002); use local ($0.00) on LAN")
 		return
 	}
 	if len(uploadBytes) == 0 {
@@ -398,29 +487,129 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	loopPath, res, err := s.executeLoopGeneration(r.Context(), dto, uploadBytes, uploadName, tempDir)
+	runWork := func(ctx context.Context, onProgress loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error) {
+		res, genErr := s.runMixerLoopGenerate(ctx, dto, uploadBytes, uploadName, "", tempDir, onProgress)
+		if genErr != nil {
+			code := http.StatusBadGateway
+			if strings.Contains(genErr.Error(), "exceeds confirmed spend limit") || strings.Contains(genErr.Error(), "unsupported loop provider") {
+				code = http.StatusBadRequest
+			}
+			return loopGenerateResponseDTO{}, code, genErr
+		}
+
+		destName := "backdrop_loop.mp4"
+		destPath, cpErr := copyIntoDirConfined(tempDir, destName, res.CachedPath)
+		if cpErr != nil {
+			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("stage backdrop loop: %w", cpErr)
+		}
+		if setErr := s.store.setSessionBackdropLoop(sessionID, destPath); setErr != nil {
+			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("register backdrop loop: %w", setErr)
+		}
+
+		return loopGenerateResponseDTO{
+			Target:         "backdrop",
+			ProviderID:     res.ProviderID,
+			ModelID:        res.ModelID,
+			DurationSec:    res.DurationSec,
+			CostUSD:        res.CostUSD,
+			FromCache:      res.FromCache,
+			PreviewURL:     fmt.Sprintf("/api/sessions/%s/backdrop/loop", sessionID),
+			MediaName:      destName,
+			MediaKind:      string(render.BackgroundKindVideo),
+			BeatReactive:   dto.FollowTrackBeat,
+			TrackBPM:       dto.TrackBPM,
+			MotionSubtlety: dto.MotionSubtlety,
+		}, http.StatusOK, nil
+	}
+
+	if r.URL.Query().Get("async") == "1" {
+		s.launchAsyncLoopJob(w, runWork)
+		return
+	}
+	respDTO, code, err := runWork(r.Context(), nil)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, code, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, respDTO)
+}
 
-	destName := "backdrop_loop.mp4"
-	if _, err := copyIntoDirConfined(tempDir, destName, loopPath); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("stage backdrop loop: %v", err))
+func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Context, loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error)) {
+	jobID, err := newOpaqueID("loop")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	jobCtx, jobCancel := context.WithCancel(s.baseCtx)
+	job := newRenderJob(jobID, "", "", "", "", "", "loop", jobCancel)
+	s.store.addLoopJob(job)
 
-	writeJSON(w, http.StatusOK, loopGenerateResponseDTO{
-		Target:      "backdrop",
-		ProviderID:  res.ProviderID,
-		ModelID:     res.ModelID,
-		DurationSec: res.DurationSec,
-		CostUSD:     res.CostUSD,
-		FromCache:   res.FromCache,
-		PreviewURL:  fmt.Sprintf("/api/sessions/%s/backdrop/loop", sessionID),
-		MediaName:   destName,
-		MediaKind:   string(render.BackgroundKindVideo),
+	s.wg.Go(func() {
+		defer jobCancel()
+		respDTO, _, runErr := fn(jobCtx, func(ev loopgen.ProgressEvent) {
+			job.emitProgress(ev)
+		})
+		if runErr != nil {
+			job.finish(jobFailed, runErr.Error(), "error", map[string]string{"error": runErr.Error()})
+			return
+		}
+		job.finish(jobComplete, "", "complete", respDTO)
 	})
+
+	writeJSON(w, http.StatusAccepted, loopJobStartResponse{
+		JobID:     jobID,
+		EventsURL: fmt.Sprintf("/api/loop-jobs/%s/events", jobID),
+	})
+}
+
+func (s *Server) handleLoopJobEvents(w http.ResponseWriter, r *http.Request) {
+	if err := requireSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	jobID := r.PathValue("id")
+	job, ok := s.store.getLoopJob(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "loop job not found")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	history, ch, done := job.subscribe()
+	defer job.unsubscribe(ch)
+
+	for _, ev := range history {
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data); err != nil {
+			return
+		}
+	}
+	flusher.Flush()
+	if done {
+		return
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) handleBackdropLoopGet(w http.ResponseWriter, r *http.Request) {
@@ -451,187 +640,48 @@ func (s *Server) handleBackdropLoopGet(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "backdrop_loop.mp4", info.ModTime(), f)
 }
 
-func (s *Server) executeLoopGeneration(ctx context.Context, dto loopRequestDTO, srcBytes []byte, srcName, workDir string) (string, loopgen.GenerateResult, error) {
-	providerID := strings.ToLower(strings.TrimSpace(dto.ProviderID))
-	if providerID == "" {
-		providerID = "local"
-	}
-	dur := loopgen.ClampDurationSec(dto.DurationSec)
-	if dto.FollowTrackBeat && dto.TrackBPM > 0 && dto.DurationSec <= 0 {
-		_, dur = render.SnapLoopDuration(dto.TrackBPM, render.MinLoopDurationSec, render.MaxLoopDurationSec)
-	}
-	lockStartEnd := true
-	if dto.LockStartEndFrame != nil {
-		lockStartEnd = *dto.LockStartEndFrame
-	}
-	autoSeam := true
-	if dto.AutoSeamPolish != nil {
-		autoSeam = *dto.AutoSeamPolish
-	}
-	overlapSec := dto.SeamOverlapSec
-	if autoSeam && overlapSec <= 0 {
-		overlapSec = render.DefaultLoopOverlapSec
-	}
-	if !autoSeam {
-		overlapSec = 0
-	}
-
-	kind, _, _ := render.ClassifyBackground(srcName)
-	var imgBytes, refVidBytes []byte
-	if kind == render.BackgroundKindVideo {
-		refVidBytes = srcBytes
-	} else {
-		imgBytes = srcBytes
-	}
-
-	genReq := loopgen.GenerateRequest{
-		ProviderID:        providerID,
+func (s *Server) runMixerLoopGenerate(
+	ctx context.Context,
+	dto loopRequestDTO,
+	srcBytes []byte,
+	srcName, audioPath, workDir string,
+	onProgress loopgen.ProgressFunc,
+) (mixer.LoopResult, error) {
+	followBeat := dto.FollowTrackBeat
+	return mixer.GenerateLoop(ctx, mixer.LoopRequest{
+		ProviderID:        dto.ProviderID,
 		ModelID:           dto.ModelID,
 		Prompt:            dto.Prompt,
-		MotionPreset:      loopgen.NormalizeMotionPreset(loopgen.MotionPreset(dto.MotionPreset), dto.MotionSubtlety),
+		MotionPreset:      dto.MotionPreset,
 		MotionSubtlety:    dto.MotionSubtlety,
-		DurationSec:       dur,
-		Resolution:        loopgen.NormalizeResolution(dto.Resolution),
-		LockStartEndFrame: lockStartEnd,
-		AutoSeamPolish:    autoSeam,
-		SeamOverlapSec:    overlapSec,
-		FollowTrackBeat:   dto.FollowTrackBeat,
+		DurationSec:       dto.DurationSec,
+		Resolution:        dto.Resolution,
+		LockStartEndFrame: dto.LockStartEndFrame,
+		AutoSeamPolish:    dto.AutoSeamPolish,
+		SeamOverlapSec:    dto.SeamOverlapSec,
+		FollowTrackBeat:   &followBeat,
 		TrackBPM:          dto.TrackBPM,
-		SourceImageBytes:  imgBytes,
-		RefVideoBytes:     refVidBytes,
-	}
+		AudioPath:         audioPath,
+		IncludeAudioRef:   dto.IncludeAudioRef,
+		SourceBytes:       srcBytes,
+		SourceName:        srcName,
+		ConfirmCostUSD:    dto.ConfirmCostUSD,
+	}, mixer.LoopOptions{
+		WorkDir:             workDir,
+		CacheDir:            s.cfg.LoopCacheDir,
+		ProvidersConfigPath: s.cfg.ProvidersConfigPath,
+		GOOS:                s.cfg.GOOS,
+		Runner:              s.cfg.Runner,
+	}, onProgress)
+}
 
-	cache, err := loopgen.NewCache(s.cfg.LoopCacheDir)
+func readFileInDir(dir, targetPath string) ([]byte, error) {
+	f, err := openFileInDir(dir, targetPath)
 	if err != nil {
-		return "", loopgen.GenerateResult{}, err
+		return nil, err
 	}
-	cacheKey := loopgen.ComputeCacheKey(genReq, imgBytes, refVidBytes)
-	if cachedPath, meta, ok := cache.Lookup(cacheKey); ok {
-		return cachedPath, loopgen.GenerateResult{
-			ProviderID:  meta.ProviderID,
-			ModelID:     meta.ModelID,
-			DurationSec: meta.DurationSec,
-			CostUSD:     0,
-			CacheKey:    cacheKey,
-			FromCache:   true,
-		}, nil
-	}
-
-	// Stage source file inside a fresh temp directory for FFmpeg processing.
-	stageDir, err := os.MkdirTemp(workDir, "loopgen-*")
-	if err != nil {
-		return "", loopgen.GenerateResult{}, fmt.Errorf("create loop staging dir: %w", err)
-	}
-	defer os.RemoveAll(stageDir)
-
-	ext, ok := render.CanonicalBackgroundExt(filepath.Ext(srcName))
-	if !ok {
-		ext = ".png"
-	}
-	stageRoot, err := os.OpenRoot(stageDir)
-	if err != nil {
-		return "", loopgen.GenerateResult{}, fmt.Errorf("open loop staging dir: %w", err)
-	}
-	defer func() { _ = stageRoot.Close() }()
-
-	stagedName := "source" + ext
-	if err := stageRoot.WriteFile(stagedName, srcBytes, 0o600); err != nil {
-		return "", loopgen.GenerateResult{}, fmt.Errorf("stage loop source: %w", err)
-	}
-	stagedSrc := filepath.Join(stageDir, stagedName)
-	stagedOut := filepath.Join(stageDir, "normalized_loop.mp4")
-
-	var res loopgen.GenerateResult
-	switch providerID {
-	case "local":
-		if kind == render.BackgroundKindVideo {
-			if err := render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
-				InputPath:         stagedSrc,
-				OutputPath:        stagedOut,
-				ClipDurationSec:   dur,
-				OverlapSec:        overlapSec,
-				TargetDurationSec: dur,
-				GOOS:              s.cfg.GOOS,
-				Runner:            s.cfg.Runner,
-			}); err != nil {
-				return "", loopgen.GenerateResult{}, err
-			}
-		} else {
-			if err := render.GenerateLocalAnimatedLoop(ctx, render.LocalAnimateLoopOptions{
-				InputPath:       stagedSrc,
-				OutputPath:      stagedOut,
-				DurationSec:     dur,
-				MotionSubtlety:  dto.MotionSubtlety,
-				FollowTrackBeat: dto.FollowTrackBeat,
-				TrackBPM:        dto.TrackBPM,
-				GOOS:            s.cfg.GOOS,
-				Runner:          s.cfg.Runner,
-			}); err != nil {
-				return "", loopgen.GenerateResult{}, err
-			}
-		}
-		res = loopgen.GenerateResult{
-			ProviderID:  "local",
-			ModelID:     "ytmix-local-beat-motion",
-			DurationSec: dur,
-			CostUSD:     0,
-			CacheKey:    cacheKey,
-		}
-
-	case loopgen.GeminiProviderID, loopgen.FalProviderID:
-		keys, _ := loopgen.ResolveProviderKeys(s.cfg.ProvidersConfigPath)
-		var prov loopgen.Provider
-		if providerID == loopgen.GeminiProviderID {
-			genReq.APIKey = keys.GeminiAPIKey
-			prov = loopgen.NewGeminiOmniProvider()
-		} else {
-			genReq.APIKey = keys.FalKey
-			prov = loopgen.NewFalQueueProvider()
-		}
-		genRes, err := prov.Generate(ctx, genReq, nil)
-		if err != nil {
-			return "", loopgen.GenerateResult{}, err
-		}
-		rawOut := filepath.Join(stageDir, "provider_raw.mp4")
-		if err := os.WriteFile(rawOut, genRes.VideoBytes, 0o600); err != nil {
-			return "", loopgen.GenerateResult{}, fmt.Errorf("write raw provider loop: %w", err)
-		}
-		if err := render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
-			InputPath:         rawOut,
-			OutputPath:        stagedOut,
-			ClipDurationSec:   dur,
-			DropTerminalFrame: lockStartEnd,
-			OverlapSec:        overlapSec,
-			TargetDurationSec: dur,
-			GOOS:              s.cfg.GOOS,
-			Runner:            s.cfg.Runner,
-		}); err != nil {
-			return "", loopgen.GenerateResult{}, err
-		}
-		res = genRes
-		res.CacheKey = cacheKey
-
-	default:
-		return "", loopgen.GenerateResult{}, fmt.Errorf("unsupported loop provider %q", providerID)
-	}
-
-	mp4Bytes, err := readFileSafe(stagedOut)
-	if err != nil {
-		return "", loopgen.GenerateResult{}, fmt.Errorf("read normalized loop: %w", err)
-	}
-	cachedPath, err := cache.Store(cacheKey, mp4Bytes, loopgen.CacheMetadata{
-		CacheKey:    cacheKey,
-		ProviderID:  res.ProviderID,
-		ModelID:     res.ModelID,
-		Prompt:      dto.Prompt,
-		DurationSec: res.DurationSec,
-		Resolution:  genReq.Resolution,
-		CostUSD:     res.CostUSD,
-	})
-	if err != nil {
-		return "", loopgen.GenerateResult{}, err
-	}
-	return cachedPath, res, nil
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, defaultMaxUploadBytes+1))
 }
 
 func readFileSafe(path string) ([]byte, error) {
@@ -659,13 +709,4 @@ func copyIntoDirConfined(destDir, destName, srcPath string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(destDir, destName), nil
-}
-
-func firstNonEmptyString(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
 }

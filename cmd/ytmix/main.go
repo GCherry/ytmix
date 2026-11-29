@@ -250,6 +250,14 @@ func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, estimate *bool, out
 	fs.StringVar(&cfg.TrackMedia, "track-media", string(mixer.TrackMediaOff), "Per-Track visual attachment mode: off, auto (sidecar/ID3), or <manifest.json>.")
 	fs.StringVar(&cfg.TrackMediaLayout, "track-media-layout", string(mixer.TrackMediaLayoutAuto), "Default layout for per-Track visuals: auto, fullscreen, or card.")
 	fs.StringVar(&cfg.TrackTransition, "track-transition", string(render.TransitionCut), "Visual transition across Track segment boundaries: cut or dip.")
+	fs.BoolVar(&cfg.AnimateLoops, "animate-loops", false, "Convert static Background Visual / Track Visual images into cached 30fps seamless loops before rendering.")
+	fs.BoolVar(&cfg.BeatReactive, "beat-reactive", false, "Detect Track BPM and apply subtle beat-synced luminance pulse & musical-bar loop snapping.")
+	fs.IntVar(&cfg.MotionSubtlety, "motion-subtlety", 40, "Subtlety percentage (0..100) for local loop animation and beat-reactive motion.")
+	fs.StringVar(&cfg.LoopProvider, "loop-provider", "local", "Seamless loop generation provider: local ($0.00 default), gemini (GEMINI_API_KEY), or fal (FAL_KEY).")
+	fs.StringVar(&cfg.LoopModel, "loop-model", "", "Optional model override for --loop-provider (e.g. gemini-omni-1.2-flash or fal-ai/minimax-h3-max).")
+	fs.Float64Var(&cfg.LoopDuration, "loop-duration", 0, "Target seamless loop duration in seconds (3..10; 0 auto-snaps to musical bars or defaults to 6s).")
+	fs.StringVar(&cfg.LoopPrompt, "loop-prompt", "", "Optional subtle-motion creative prompt for AI loop generation.")
+	fs.Float64Var(&cfg.LoopMaxCostUSD, "loop-max-cost", 0, "Pre-flight per-loop USD spend confirmation cap required when using paid --loop-provider (gemini/fal).")
 
 	var dummyList bool
 	listTarget := &dummyList
