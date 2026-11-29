@@ -3427,8 +3427,246 @@
     document.addEventListener("keydown", handleModalKeydown);
   }
 
+  function initLoopDock() {
+    const dock = $("track-loop-dock");
+    if (!dock) return;
+
+    const loopState = {
+      mode: "static",
+      preset: "gentle",
+      refFile: null,
+      bpmCache: Object.create(null),
+      selectedTrackId: null,
+    };
+
+    const parseEngine = (val) => {
+      if (!val || val === "local") return { providerId: "local", modelId: "" };
+      const parts = val.split("|");
+      return { providerId: parts[0] || "local", modelId: parts[1] || "" };
+    };
+
+    const getActiveTrack = () => {
+      if (!state.tracks || state.tracks.length === 0) return null;
+      if (state.selectedTrackId) {
+        const found = state.tracks.find((t) => t.id === state.selectedTrackId);
+        if (found) return found;
+      }
+      return state.tracks[0];
+    };
+
+    const refreshTrackEstimate = async () => {
+      const tr = getActiveTrack();
+      const eng = parseEngine($("track-loop-engine").value);
+      const dur = parseFloat($("track-loop-duration").value) || 6.0;
+      const badge = $("track-loop-cost-badge");
+      if (!tr || !state.sessionId) {
+        badge.textContent = eng.providerId === "local" ? "$0.00" : "Est. pending";
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/estimate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ providerId: eng.providerId, modelId: eng.modelId, durationSec: dur, resolution: "1080p" }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          badge.textContent = data.summary || `$${Number(data.estimatedUsd || 0).toFixed(2)}`;
+        }
+      } catch (_) {}
+    };
+
+    const ensureTrackBPM = async (tr) => {
+      if (!tr || !state.sessionId) return;
+      const badge = $("track-loop-bpm-badge");
+      if (loopState.bpmCache[tr.id]) {
+        const b = loopState.bpmCache[tr.id];
+        badge.textContent = b.highConfidence
+          ? `${Math.round(b.bpm)} BPM · ${b.snappedBeats} beats = ${b.snappedDurationSec}s`
+          : "Free-run (ambient)";
+        $("track-loop-beat-toggle").checked = !!b.highConfidence;
+        if (b.highConfidence && b.snappedDurationSec >= 3) {
+          $("track-loop-duration").value = String(b.snappedDurationSec);
+        }
+        return;
+      }
+      badge.textContent = "Detecting BPM…";
+      try {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/bpm`, {
+          method: "POST",
+        });
+        if (!resp.ok) {
+          badge.textContent = "Free-run";
+          return;
+        }
+        const b = await resp.json();
+        loopState.bpmCache[tr.id] = b;
+        badge.textContent = b.highConfidence
+          ? `${Math.round(b.bpm)} BPM · ${b.snappedBeats} beats = ${b.snappedDurationSec}s`
+          : "Free-run (ambient)";
+        $("track-loop-beat-toggle").checked = !!b.highConfidence;
+        if (b.highConfidence && b.snappedDurationSec >= 3) {
+          $("track-loop-duration").value = String(b.snappedDurationSec);
+        }
+        refreshTrackEstimate();
+      } catch (_) {
+        badge.textContent = "Free-run";
+      }
+    };
+
+    const syncDockToTrack = () => {
+      const tr = getActiveTrack();
+      const label = $("loop-dock-track-label");
+      const btn = $("track-loop-generate-btn");
+      if (!tr) {
+        label.textContent = "Select a Track above";
+        btn.disabled = true;
+        return;
+      }
+      label.textContent = tr.displayTitle || tr.fileName || tr.id;
+      btn.disabled = false;
+      if (loopState.selectedTrackId !== tr.id) {
+        loopState.selectedTrackId = tr.id;
+        if (loopState.mode === "animate") {
+          ensureTrackBPM(tr);
+        }
+      }
+      refreshTrackEstimate();
+    };
+
+    const setMode = (mode) => {
+      loopState.mode = mode;
+      $("loop-mode-static").classList.toggle("is-active", mode === "static");
+      $("loop-mode-animate").classList.toggle("is-active", mode === "animate");
+      $("loop-mode-static").setAttribute("aria-selected", String(mode === "static"));
+      $("loop-mode-animate").setAttribute("aria-selected", String(mode === "animate"));
+      $("loop-dock-animate-body").hidden = mode !== "animate";
+      if (mode === "animate") {
+        const tr = getActiveTrack();
+        if (tr) ensureTrackBPM(tr);
+        refreshTrackEstimate();
+      }
+    };
+
+    $("loop-mode-static").addEventListener("click", () => setMode("static"));
+    $("loop-mode-animate").addEventListener("click", () => setMode("animate"));
+
+    dock.querySelectorAll(".loop-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        loopState.preset = btn.dataset.preset || "gentle";
+        dock.querySelectorAll(".loop-preset-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
+      });
+    });
+
+    $("track-loop-file-input").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      loopState.refFile = file || null;
+      $("track-loop-ref-name").textContent = file ? file.name : "Defaults to Track cover art / sidecar";
+    });
+
+    $("track-loop-subtlety").addEventListener("input", () => {
+      $("track-loop-subtlety-val").textContent = `${$("track-loop-subtlety").value}%`;
+    });
+    $("track-loop-engine").addEventListener("change", refreshTrackEstimate);
+    $("track-loop-duration").addEventListener("change", refreshTrackEstimate);
+
+    $("track-loop-generate-btn").addEventListener("click", async () => {
+      const tr = getActiveTrack();
+      if (!tr || !state.sessionId) return;
+      const statusEl = $("track-loop-status");
+      const btn = $("track-loop-generate-btn");
+      const eng = parseEngine($("track-loop-engine").value);
+      const bpmInfo = loopState.bpmCache[tr.id] || {};
+      const opts = {
+        providerId: eng.providerId,
+        modelId: eng.modelId,
+        prompt: $("track-loop-prompt").value.trim(),
+        motionPreset: loopState.preset,
+        motionSubtlety: parseInt($("track-loop-subtlety").value, 10) || 40,
+        durationSec: parseFloat($("track-loop-duration").value) || 6.0,
+        resolution: "1080p",
+        lockStartEndFrame: $("track-loop-lock-frames").checked,
+        autoSeamPolish: $("track-loop-seam-polish").checked,
+        followTrackBeat: $("track-loop-beat-toggle").checked,
+        trackBpm: bpmInfo.bpm || 0,
+        layerMode: tr.layerMode || "fullscreen",
+      };
+      btn.disabled = true;
+      statusEl.textContent = "Generating seamless loop…";
+      try {
+        const fd = new FormData();
+        fd.append("options", JSON.stringify(opts));
+        if (loopState.refFile) fd.append("file", loopState.refFile);
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/generate`, {
+          method: "POST",
+          body: fd,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        tr.mediaKind = "video";
+        tr.mediaName = data.mediaName;
+        tr.previewUrl = `${data.previewUrl}?t=${Date.now()}`;
+        tr.layerMode = data.layerMode || tr.layerMode || "fullscreen";
+        statusEl.textContent = data.fromCache
+          ? `Loaded cached ${data.durationSec}s loop ($0.00).`
+          : `Attached ${data.durationSec}s seamless loop (${data.providerId}).`;
+        renderAll();
+      } catch (err) {
+        statusEl.textContent = `Loop error: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const bgGenBtn = $("backdrop-loop-generate-btn");
+    if (bgGenBtn) {
+      bgGenBtn.addEventListener("click", async () => {
+        const statusEl = $("backdrop-loop-status");
+        if (!state.sessionId) {
+          statusEl.textContent = "Probe or upload Tracks first to initialize a session.";
+          return;
+        }
+        const bgInput = $("bg-file-input");
+        const file = bgInput && bgInput.files && bgInput.files[0];
+        if (!file) {
+          statusEl.textContent = "Drop or select a Background Visual image/video above first.";
+          return;
+        }
+        const eng = parseEngine($("backdrop-loop-engine").value);
+        bgGenBtn.disabled = true;
+        statusEl.textContent = "Generating Layer 0 Mix Backdrop loop…";
+        try {
+          const fd = new FormData();
+          fd.append("options", JSON.stringify({
+            providerId: eng.providerId,
+            modelId: eng.modelId,
+            prompt: $("backdrop-loop-prompt").value.trim(),
+            durationSec: 6.0,
+            resolution: "1080p",
+          }));
+          fd.append("file", file);
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/backdrop/loop/generate`, {
+            method: "POST",
+            body: fd,
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          statusEl.textContent = `Layer 0 Mix Backdrop loop ready (${data.durationSec}s · ${data.providerId}).`;
+        } catch (err) {
+          statusEl.textContent = `Backdrop loop error: ${err.message}`;
+        } finally {
+          bgGenBtn.disabled = false;
+        }
+      });
+    }
+
+    $("track-tbody").addEventListener("click", () => setTimeout(syncDockToTrack, 0));
+    setInterval(syncDockToTrack, 1200);
+  }
+
   initTheme();
   bindEvents();
+  initLoopDock();
   loadHealth();
   renderAll();
 })();

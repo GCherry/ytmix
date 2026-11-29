@@ -190,5 +190,5 @@ All research deliverables and post-research product decisions for Issue [#66](ht
 - [x] **Target Scope (Visual Layers):** **Both** — per-`Track` `Track Visual` loops inside `01 Tracks & Sequence` (Bottom Dock) **and** an `Animate Loop` option for Layer 0 `Mix Backdrop` inside `02 Background Visual`.
 - [x] **Default Beat-Sync Behavior:** **`Follow Track Beat` defaults to On** whenever BPM detection confidence is high (with a one-click toggle to turn it off per `Track`).
 
-**Implementation Plan:** [`docs/plans/ai-seamless-loop-visuals.md`](../plans/ai-seamless-loop-visuals.md)
+**Implementation Plan (Archived):** [`docs/plans/archive/ai-seamless-loop-visuals.md`](../plans/archive/ai-seamless-loop-visuals.md)
 

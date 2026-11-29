@@ -139,6 +139,85 @@
                 </tbody>
               </table>
             </div>
+
+            <div class="well loop-dock" id="track-loop-dock">
+              <div class="loop-dock-head">
+                <div class="loop-dock-title-wrap">
+                  <span class="badge-soft mono">Track Visual &amp; Loop Dock</span>
+                  <span class="mono loop-dock-track-label" id="loop-dock-track-label">Select a Track above</span>
+                </div>
+                <div class="loop-dock-controls-inline">
+                  <div class="segmented" role="tablist" aria-label="Track Visual Mode">
+                    <button type="button" class="seg-btn is-active" id="loop-mode-static" role="tab" aria-selected="true">Static File</button>
+                    <button type="button" class="seg-btn" id="loop-mode-animate" role="tab" aria-selected="false">Animate Loop</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="loop-dock-body" id="loop-dock-animate-body" hidden>
+                <div class="loop-dock-row">
+                  <label class="btn btn-secondary btn-sm loop-upload-btn" for="track-loop-file-input">
+                    <input id="track-loop-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden>
+                    <span>Reference Image / Video…</span>
+                  </label>
+                  <span class="field-hint mono" id="track-loop-ref-name">Defaults to Track cover art / sidecar</span>
+                </div>
+
+                <div class="loop-dock-row">
+                  <div class="loop-preset-chips" role="group" aria-label="Subtle Animation Preset">
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-preset="whisper">Whisper</button>
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn is-active" data-preset="gentle">Gentle</button>
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-preset="atmospheric">Atmospheric</button>
+                  </div>
+                  <input id="track-loop-prompt" type="text" class="input" placeholder="Subtle motion note (e.g., gentle rain on glass, warm coffee steam)">
+                </div>
+
+                <div class="loop-dock-row loop-dock-action-row">
+                  <label class="toggle-row">
+                    <input type="checkbox" id="track-loop-beat-toggle" checked>
+                    <span>Follow Track Beat</span>
+                    <span class="badge-soft mono" id="track-loop-bpm-badge">Detecting BPM…</span>
+                  </label>
+                  <div class="loop-dock-generate-wrap">
+                    <span class="mono field-hint" id="track-loop-cost-badge">$0.00</span>
+                    <button type="button" class="btn btn-mint btn-sm" id="track-loop-generate-btn" disabled>Generate Loop</button>
+                  </div>
+                </div>
+
+                <details class="loop-finetune">
+                  <summary class="mono">Fine-tune motion, loop seam &amp; AI engine</summary>
+                  <div class="loop-finetune-grid">
+                    <label class="composer-inline-control">
+                      <span class="mono">AI Engine</span>
+                      <select id="track-loop-engine" class="select select-compact">
+                        <option value="local" selected>Local Beat-Motion ($0.00)</option>
+                        <option value="gemini|gemini-omni-1.2-flash">Google Gemini Omni 1.2 Flash (GEMINI_API_KEY)</option>
+                        <option value="fal|fal-ai/minimax-h3-max">fal.ai MiniMax H3 Max (FAL_KEY)</option>
+                        <option value="fal|fal-ai/kling-video/v3">fal.ai Kling V3 (FAL_KEY)</option>
+                        <option value="fal|fal-ai/seedance-2.5">fal.ai Seedance 2.5 (FAL_KEY)</option>
+                      </select>
+                    </label>
+                    <label class="composer-inline-control">
+                      <span class="mono">Subtlety <span id="track-loop-subtlety-val">40%</span></span>
+                      <input type="range" id="track-loop-subtlety" min="10" max="100" value="40">
+                    </label>
+                    <label class="composer-inline-control">
+                      <span class="mono">Duration (3–10s)</span>
+                      <input type="number" id="track-loop-duration" class="input input-compact mono" min="3" max="10" step="0.1" value="6.0">
+                    </label>
+                    <label class="toggle-row">
+                      <input type="checkbox" id="track-loop-lock-frames" checked>
+                      <span>Lock Start == End Frame</span>
+                    </label>
+                    <label class="toggle-row">
+                      <input type="checkbox" id="track-loop-seam-polish" checked>
+                      <span>Auto Seam Polish (0.4s xfade)</span>
+                    </label>
+                  </div>
+                </details>
+                <p class="field-hint mono" id="track-loop-status"></p>
+              </div>
+            </div>
           </section>
         </div>
 
@@ -175,6 +254,25 @@
                   <span class="dropzone-title" id="bg-upload-label">Drop Background Visual or browse</span>
                   <span class="dropzone-hint mono">.jpg .png .webp (Path C) · .mp4 .mov .gif (Path A / B)</span>
                 </label>
+
+                <details class="well loop-dock loop-dock-backdrop" id="backdrop-loop-dock">
+                  <summary class="mono">Animate Loop for Layer 0 Mix Backdrop (3–10s Seamless Loop)</summary>
+                  <div class="loop-dock-body">
+                    <div class="loop-dock-row">
+                      <input id="backdrop-loop-prompt" type="text" class="input" placeholder="Subtle Layer 0 backdrop motion (e.g., slow clouds drifting, soft bokeh)">
+                      <select id="backdrop-loop-engine" class="select select-compact">
+                        <option value="local" selected>Local ($0.00)</option>
+                        <option value="gemini|gemini-omni-1.2-flash">Gemini Omni 1.2 Flash</option>
+                        <option value="fal|fal-ai/minimax-h3-max">fal.ai MiniMax H3 Max</option>
+                      </select>
+                    </div>
+                    <div class="loop-dock-row loop-dock-action-row">
+                      <span class="mono field-hint" id="backdrop-loop-cost-badge">$0.00 (uses uploaded Background Visual)</span>
+                      <button type="button" class="btn btn-mint btn-sm" id="backdrop-loop-generate-btn">Animate Backdrop Loop</button>
+                    </div>
+                    <p class="field-hint mono" id="backdrop-loop-status"></p>
+                  </div>
+                </details>
               </div>
 
               <div id="bg-local-pane" class="source-pane" hidden>

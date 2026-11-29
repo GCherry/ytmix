@@ -694,6 +694,10 @@ func runMCPServer(
 		LookPath: lookPath,
 		Runner:   runner,
 	})
+	mcp.RegisterLoopTools(srv.Registry, mcp.LoopDeps{
+		Runner: runner,
+		GOOS:   goos,
+	})
 	mgr := mcp.RegisterRenderTools(srv.Registry, mcp.RenderDeps{
 		LookPath:     lookPath,
 		Runner:       runner,

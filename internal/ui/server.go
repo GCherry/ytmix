@@ -28,23 +28,25 @@ const defaultMaxUploadBytes int64 = 512 << 20 // 512 MiB
 
 // Config configures the Editorial Mix Studio HTTP server.
 type Config struct {
-	Host            string
-	Port            int
-	WorkspaceDir    string
-	AudioDir        string
-	BG              string
-	OutDir          string
-	Out             string
-	Timestamps      string
-	AllowDirs       []string
-	IncludeHomeRoot bool
-	LookPath        func(string) (string, error)
-	Runner          mixer.CommandRunner
-	StreamRunner    mixer.StreamRunner
-	PickPath        PickPathFunc
-	GOOS            string
-	MaxUploadBytes  int64
-	MaxJobs         int
+	Host                string
+	Port                int
+	WorkspaceDir        string
+	AudioDir            string
+	BG                  string
+	OutDir              string
+	Out                 string
+	Timestamps          string
+	AllowDirs           []string
+	IncludeHomeRoot     bool
+	LookPath            func(string) (string, error)
+	Runner              mixer.CommandRunner
+	StreamRunner        mixer.StreamRunner
+	PickPath            PickPathFunc
+	GOOS                string
+	MaxUploadBytes      int64
+	MaxJobs             int
+	ProvidersConfigPath string
+	LoopCacheDir        string
 }
 
 // Server serves the embedded Editorial Mix Studio web UI and REST/SSE endpoints.
@@ -242,6 +244,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks/{trackId}/media", s.handleSessionTrackMediaUpload)
 	s.mux.HandleFunc("GET /api/sessions/{sessionId}/tracks/{trackId}/media", s.handleSessionTrackMediaGet)
 	s.mux.HandleFunc("DELETE /api/sessions/{sessionId}/tracks/{trackId}/media", s.handleSessionTrackMediaDelete)
+	s.mux.HandleFunc("GET /api/providers", s.handleProvidersGet)
+	s.mux.HandleFunc("PUT /api/providers", s.handleProvidersPut)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks/{trackId}/bpm", s.handleSessionTrackBPM)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks/{trackId}/loop/estimate", s.handleTrackLoopEstimate)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks/{trackId}/loop/generate", s.handleTrackLoopGenerate)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/backdrop/loop/estimate", s.handleBackdropLoopEstimate)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/backdrop/loop/generate", s.handleBackdropLoopGenerate)
+	s.mux.HandleFunc("GET /api/sessions/{sessionId}/backdrop/loop", s.handleBackdropLoopGet)
 	s.mux.HandleFunc("POST /api/render", s.handleRender)
 	s.mux.HandleFunc("GET /api/render/{id}/events", s.handleRenderEvents)
 	s.mux.HandleFunc("GET /api/render/{id}/output", s.handleRenderOutput)

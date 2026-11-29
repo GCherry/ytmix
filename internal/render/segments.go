@@ -53,10 +53,13 @@ const (
 
 // Layer0Spec configures the Mix-wide Layer 0 backdrop for Engine Option A segmented rendering.
 type Layer0Spec struct {
-	Mode       Layer0Mode
-	BGPath     string
-	BGKind     BackgroundKind
-	Visualizer VisualizerConfig
+	Mode           Layer0Mode
+	BGPath         string
+	BGKind         BackgroundKind
+	Visualizer     VisualizerConfig
+	BeatReactive   bool
+	TrackBPM       float64
+	MotionSubtlety int
 }
 
 // TrackSegmentSpec describes one Track's time slot and visual layer configuration.
@@ -69,6 +72,9 @@ type TrackSegmentSpec struct {
 	LayerMode      TrackLayerMode
 	SegmentASSPath string
 	OverlayTitles  bool
+	BeatReactive   bool
+	TrackBPM       float64
+	MotionSubtlety int
 }
 
 // SegmentedRenderOptions configures Engine Option A per-Track segment rendering and concat muxing.
@@ -191,6 +197,7 @@ type segmentedFPSItem struct {
 	OverlayTitles bool
 	LayerMode     TrackLayerMode
 	MediaKind     BackgroundKind
+	BeatReactive  bool
 }
 
 func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defaultOverlayTitles bool, items []segmentedFPSItem) int {
@@ -199,13 +206,16 @@ func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defa
 	if l0VizPreset == "" {
 		l0VizPreset = DefaultVisualizerPreset
 	}
-	l0IsVideo := l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo
+	l0IsVideo := (l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo) || layer0.BeatReactive
 	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
 
 	anyTitles := defaultOverlayTitles
 	for _, item := range items {
 		if item.OverlayTitles {
 			anyTitles = true
+		}
+		if item.BeatReactive {
+			return 30
 		}
 		layerMode, err := ValidateTrackLayerMode(item.LayerMode)
 		if err != nil {
@@ -245,7 +255,7 @@ func ResolveAutoTrackLayerMode(isEmbeddedID3 bool, width, height int) TrackLayer
 }
 
 // ResolveSegmentedFPS chooses the uniform frame rate across all segments in a segmented Mix:
-// 30 fps if any segment effectively renders a video loop or audio-reactive Auto Visualizer,
+// 30 fps if any segment effectively renders a video loop, beat-reactive motion, or audio-reactive Auto Visualizer,
 // 10 fps if all segments are static/black and any has Title Overlays enabled, or 2 fps otherwise.
 func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
 	l0BGKind := resolveMediaKind(opts.Layer0.BGPath, opts.Layer0.BGKind)
@@ -255,6 +265,7 @@ func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
 			OverlayTitles: seg.OverlayTitles,
 			LayerMode:     seg.LayerMode,
 			MediaKind:     resolveMediaKind(seg.MediaPath, seg.MediaKind),
+			BeatReactive:  seg.BeatReactive,
 		}
 	}
 	return resolveUniformSegmentedFPS(opts.Layer0, l0BGKind, false, items)
@@ -351,6 +362,11 @@ func buildSegmentFadeToBlackFilters(fadeToBlack time.Duration, segStart, slotDur
 
 func buildSegmentPostFilters(seg TrackSegmentSpec, transition TrackTransition, fadeToBlack time.Duration, totalMixDuration float64, alreadyGBRP bool) []string {
 	var filters []string
+	if seg.BeatReactive && seg.TrackBPM > 0 {
+		if pulse := BuildBeatPulseFilter(seg.TrackBPM, seg.MotionSubtlety); pulse != "" {
+			filters = append(filters, pulse)
+		}
+	}
 	if seg.OverlayTitles {
 		filters = append(filters, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(seg.SegmentASSPath)))
 	}
