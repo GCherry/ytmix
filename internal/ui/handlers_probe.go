@@ -595,6 +595,16 @@ func (s *Server) handleSessionTrackMediaMultipart(w http.ResponseWriter, r *http
 	next.filePath = uploadedPath
 	next.mediaKind = uploadedKind
 	next.mediaName = uploadedName
+	next.mediaFPS = 0
+	next.mediaWidth = 0
+	next.mediaHeight = 0
+	if uploadedKind == render.BackgroundKindVideo && s.cfg.Runner != nil {
+		if meta, probeErr := probe.ProbeBackgroundVisual(r.Context(), uploadedPath, s.cfg.Runner); probeErr == nil {
+			next.mediaFPS = meta.FPS
+			next.mediaWidth = meta.Width
+			next.mediaHeight = meta.Height
+		}
+	}
 	next.layerMode = layerMode
 	next.layerPinned = rawLayerMode != ""
 	next.explicitEmpty = layerMode == render.LayerBackdrop

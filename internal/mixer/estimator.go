@@ -312,7 +312,6 @@ type etaTracker struct {
 	est             render.MixEstimate
 	mixDuration     float64
 	audioStart      time.Time
-	mergeStart      time.Time
 	renderStart     time.Time
 	muxStart        time.Time
 	lastSubstage    string

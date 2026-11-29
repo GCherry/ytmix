@@ -717,3 +717,125 @@ func TestEstimateAndRenderSegmentedAndBlackModes(t *testing.T) {
 		t.Fatalf("expected complete SSE for non-segmented render, got:\n%s", offSSE.String())
 	}
 }
+
+func TestHandleEstimateForwardsSegmentVideoMetadataAndMultipartReset(t *testing.T) {
+	ws := t.TempDir()
+	probeMeta := `{"streams":[{"codec_type":"video","width":3840,"height":2160,"r_frame_rate":"60/1"}]}`
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: ws,
+		LookPath:     okLookPath,
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" && len(args) > 0 && strings.HasSuffix(args[len(args)-1], ".mp4") {
+				return []byte(probeMeta), nil
+			}
+			return []byte(`{"format":{"duration":"180.0","tags":{}},"streams":[]}`), nil
+		},
+		GOOS:           "linux",
+		MaxUploadBytes: 5 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	probeReq, _ := newMultipartProbeRequest(
+		t,
+		map[string][]byte{"01_First.mp3": []byte("a"), "02_Second.mp3": []byte("b")},
+		[]string{"01_First.mp3", "02_Second.mp3"},
+	)
+	probeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("probe failed: %d %s", probeRec.Code, probeRec.Body.String())
+	}
+	var probed probeResponse
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probed); err != nil {
+		t.Fatal(err)
+	}
+	t1ID, t2ID := probed.Tracks[0].ID, probed.Tracks[1].ID
+
+	uploadMedia := func(filename, layerMode string, content []byte) {
+		t.Helper()
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		if layerMode != "" {
+			if err := mw.WriteField("layerMode", layerMode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		part, err := mw.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(content); err != nil {
+			t.Fatal(err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/sessions/"+probed.SessionID+"/tracks/"+t1ID+"/media", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.RemoteAddr = "127.0.0.1:50000"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upload %s failed: %d %s", filename, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1. Multipart upload of 4K 60fps video populates mediaFPS/mediaWidth/mediaHeight and informs /api/estimate.
+	uploadMedia("hero_4k60.mp4", "fullscreen", []byte("fake-mp4-video"))
+	_, vidMedia, _, _, err := srv.store.getSessionTrackMedia(probed.SessionID, t1ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vidMedia.mediaFPS != 60 || vidMedia.mediaWidth != 3840 || vidMedia.mediaHeight != 2160 {
+		t.Fatalf("expected probed 4K 60fps metadata on uploaded video, got %+v", vidMedia)
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"sessionId":  probed.SessionID,
+		"trackIds":   []string{t1ID, t2ID},
+		"layer0Mode": "black",
+		"segmented":  true,
+	})
+	est4KReq := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(reqBody))
+	est4KReq.Header.Set("Content-Type", "application/json")
+	est4KReq.RemoteAddr = "127.0.0.1:50000"
+	est4KRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(est4KRec, est4KReq)
+	if est4KRec.Code != http.StatusOK {
+		t.Fatalf("/api/estimate (4K60) failed: %d %s", est4KRec.Code, est4KRec.Body.String())
+	}
+	var estWith4K60 render.MixEstimate
+	if err := json.Unmarshal(est4KRec.Body.Bytes(), &estWith4K60); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Overwriting Track 1 with a multipart image clears stale video FPS/dimensions and drops the estimate.
+	uploadMedia("cover.png", "card", makeTestPNGBytes(t, 32, 32))
+	_, imgMedia, _, _, err := srv.store.getSessionTrackMedia(probed.SessionID, t1ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imgMedia.mediaFPS != 0 || imgMedia.mediaWidth != 0 || imgMedia.mediaHeight != 0 {
+		t.Fatalf("expected multipart image upload to reset stale video metrics, got %+v", imgMedia)
+	}
+
+	estImgReq := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(reqBody))
+	estImgReq.Header.Set("Content-Type", "application/json")
+	estImgReq.RemoteAddr = "127.0.0.1:50000"
+	estImgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(estImgRec, estImgReq)
+	if estImgRec.Code != http.StatusOK {
+		t.Fatalf("/api/estimate (image) failed: %d %s", estImgRec.Code, estImgRec.Body.String())
+	}
+	var estAfterReset render.MixEstimate
+	if err := json.Unmarshal(estImgRec.Body.Bytes(), &estAfterReset); err != nil {
+		t.Fatal(err)
+	}
+	if estWith4K60.PointSec <= estAfterReset.PointSec {
+		t.Fatalf("expected 4K 60fps segment estimate (%.2f) > reset image estimate (%.2f)", estWith4K60.PointSec, estAfterReset.PointSec)
+	}
+}

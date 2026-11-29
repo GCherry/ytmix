@@ -1664,9 +1664,6 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 	var onMergeProgress func(audio.MergeProgress)
 	if sink != nil && audioStream != nil {
 		onMergeProgress = func(p audio.MergeProgress) {
-			if tracker.mergeStart.IsZero() {
-				tracker.mergeStart = time.Now()
-			}
 			mergeFrac := 0.0
 			if est.MixDurationSec > 0 && p.OutTimeSec > 0 {
 				mergeFrac = clamp01(p.OutTimeSec / est.MixDurationSec)
