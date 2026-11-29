@@ -1,0 +1,206 @@
+package mixer
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/GCherry/ytmix/internal/audio"
+	"github.com/GCherry/ytmix/internal/probe"
+	"github.com/GCherry/ytmix/internal/render"
+)
+
+func TestCalibrationV1ToV2MigrationAndSegmentedRecording(t *testing.T) {
+	tmp := t.TempDir()
+	calPath := filepath.Join(tmp, "calibration.json")
+
+	v1Payload, err := json.Marshal(map[string]any{
+		"version": 1,
+		"entries": map[string]render.CalibrationEntry{
+			"audio|loudnorm":                    {Speed: 40.0, Samples: 3},
+			"Path A|norm_loop|1080p":            {Speed: 8.0, Samples: 2},
+			"Path B|h264_nvenc|1080p":           {Speed: 14.0, Samples: 2},
+			"Path C|libx264|2fps":               {Speed: 90.0, Samples: 2},
+			"Path D|black-2fps|1080p":           {Speed: 150.0, Samples: 2},
+			"Path D|h264_nvenc|1080p":           {Speed: 15.0, Samples: 5}, // obsolete v1 filtergraph bucket
+			"Path D|libx264|4k":                 {Speed: 4.0, Samples: 3},  // obsolete v1 filtergraph bucket
+			"Path D|libx264|1080p|bars|glow=on": {Speed: 22.0, Samples: 2}, // already granular
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal v1 payload: %v", err)
+	}
+	if err := os.WriteFile(calPath, v1Payload, 0600); err != nil {
+		t.Fatalf("write v1 file: %v", err)
+	}
+
+	loaded := LoadCalibration(calPath)
+	if _, ok := loaded["Path D|h264_nvenc|1080p"]; ok {
+		t.Fatal("expected obsolete v1 Path D|h264_nvenc|1080p bucket to be dropped on load")
+	}
+	if _, ok := loaded["Path D|libx264|4k"]; ok {
+		t.Fatal("expected obsolete v1 Path D|libx264|4k bucket to be dropped on load")
+	}
+	for _, keep := range []string{
+		"audio|loudnorm",
+		"Path A|norm_loop|1080p",
+		"Path B|h264_nvenc|1080p",
+		"Path C|libx264|2fps",
+		"Path D|black-2fps|1080p",
+		"Path D|libx264|1080p|bars|glow=on",
+	} {
+		if _, ok := loaded[keep]; !ok {
+			t.Fatalf("expected %q to survive v1->v2 migration", keep)
+		}
+	}
+
+	// Verify segmented calibration recording & preset-isolated Path D recording.
+	layer0 := render.Layer0Spec{
+		Mode: render.Layer0Visualizer,
+		Visualizer: render.VisualizerConfig{
+			Preset:     "night-fog",
+			Resolution: render.Resolution1080p,
+			Glow:       true,
+		},
+	}
+	estSeg := render.MixEstimate{
+		Path:         render.PathD,
+		EncoderName:  "h264_nvenc",
+		VideoWorkSec: 400,
+	}
+	recordCalibrationResults(
+		calPath,
+		loaded,
+		Config{Segmented: true},
+		estSeg,
+		600,
+		0,
+		2.0,
+		&etaTracker{renderWallSec: 20.0},
+		layer0,
+		30,
+	)
+	segKey := render.SegmentedCalibrationKey("h264_nvenc", render.SegmentedCalibrationBucket(layer0, 30))
+	if got := loaded[segKey].Speed; math.Abs(got-20.0) > 1e-6 {
+		t.Fatalf("segmented speed = %v, want 20.0", got)
+	}
+
+	// Verify SaveCalibration writes version 2.
+	rawSaved, err := os.ReadFile(calPath)
+	if err != nil {
+		t.Fatalf("read saved calibration: %v", err)
+	}
+	var disk calibrationDisk
+	if err := json.Unmarshal(rawSaved, &disk); err != nil {
+		t.Fatalf("unmarshal saved calibration: %v", err)
+	}
+	if disk.Version != 2 {
+		t.Fatalf("saved schema version = %d, want 2", disk.Version)
+	}
+}
+
+func TestETATrackerStep2AndStep5Convergence(t *testing.T) {
+	t.Run("Step 2 normalize projects from observed track throughput", func(t *testing.T) {
+		tr := &etaTracker{
+			est: render.MixEstimate{
+				NormalizeSec: 20.0,
+				MergeSec:     10.0,
+				VideoSec:     60.0,
+				PointSec:     90.0,
+			},
+			mixDuration: 600,
+			audioStart:  time.Now().Add(-20 * time.Second),
+		}
+		tracks := []Track{
+			{Duration: 300},
+			{Duration: 300},
+		}
+		// 1 of 2 tracks (300s of 600s) took 20s (15x), so remaining normalize is ~20s + 10s merge + 60s video = ~90s.
+		// Contrast with 1 track taking 40s (7.5x): remaining normalize ~40s + 10s + 60s = ~110s.
+		trSlow := *tr
+		trSlow.audioStart = time.Now().Add(-40 * time.Second)
+		remFast := tr.updateNormalize(1, 2, tracks, time.Now())
+		remSlow := trSlow.updateNormalize(1, 2, tracks, time.Now())
+		if remSlow <= remFast+15.0 {
+			t.Fatalf("expected slower observed normalize throughput to increase remaining ETA (fast=%.1fs, slow=%.1fs)", remFast, remSlow)
+		}
+	})
+
+	t.Run("Step 2 merge uses -progress speed and adds VideoSec", func(t *testing.T) {
+		tr := &etaTracker{
+			est: render.MixEstimate{
+				MergeSec:       12.0,
+				VideoSec:       45.0,
+				MixDurationSec: 600.0,
+			},
+			mixDuration: 600.0,
+		}
+		// At 60s out of 600s at 10x speed -> remaining merge = 540/10 = 54s, plus 45s video = 99s.
+		rem := tr.updateMerge(audio.MergeProgress{OutTimeSec: 60.0, Speed: "10.0x"})
+		if math.Abs(rem-99.0) > 1.5 {
+			t.Fatalf("merge ETA = %.2fs, want ~99.0s", rem)
+		}
+		remDone := tr.updateMerge(audio.MergeProgress{OutTimeSec: 600.0, Speed: "10.0x", Done: true})
+		if math.Abs(remDone-45.0) > 0.1 {
+			t.Fatalf("merge Done ETA = %.2fs, want 45.0s (VideoSec)", remDone)
+		}
+	})
+
+	t.Run("Step 5 single-pass converges quickly without double-EMA lag", func(t *testing.T) {
+		tr := &etaTracker{
+			est:           render.MixEstimate{VideoSec: 40.0}, // wrong 15x prior on 600s mix
+			mixDuration:   600.0,
+			renderStart:   time.Now().Add(-20 * time.Second),
+			substageStart: time.Now().Add(-20 * time.Second),
+		}
+		// After just 4s of output at real 5.0x cumulative speed -> (600-4)/5 = 119.2s (rampFloor=3.0s -> 100% live).
+		rem := tr.update(render.ProgressUpdate{Substage: "render", OutTimeSec: 4.0, Speed: "5.0x"})
+		if math.Abs(rem-119.2) > 1.0 {
+			t.Fatalf("single-pass ETA after 4s = %.2fs, want ~119.2s (not anchored to 40s prior)", rem)
+		}
+	})
+
+	t.Run("Step 5 segmented adapts live ETA from actual wall time and weighted progress", func(t *testing.T) {
+		tr := &etaTracker{
+			est:         render.MixEstimate{VideoSec: 60.0},
+			mixDuration: 600.0,
+			renderStart: time.Now().Add(-30 * time.Second),
+		}
+		// 25% done in 30s elapsed -> total ~120s, remaining ~90s (NOT static 60*(1-0.25)=45s).
+		rem := tr.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.25})
+		if math.Abs(rem-90.0) > 2.0 {
+			t.Fatalf("segmented live ETA = %.2fs, want ~90.0s", rem)
+		}
+	})
+}
+
+func TestEstimateTracksSharedEntrypoint(t *testing.T) {
+	est, err := EstimateTracks(context.Background(), EstimateRequest{
+		Config: Config{
+			Crossfade:            1.0,
+			Normalize:            true,
+			OverlayTitles:        true,
+			Visualizer:           "bars",
+			VisualizerTheme:      "studio-mint",
+			VisualizerResolution: render.Resolution1080p,
+			VisualizerGlow:       true,
+		},
+		Tracks: []Track{
+			{Duration: 180, DisplayTitle: "One"},
+			{Duration: 240, DisplayTitle: "Two"},
+		},
+		BGMeta:             &probe.BackgroundMeta{},
+		EncoderName:        "h264_nvenc",
+		SkipFileValidation: true,
+	})
+	if err != nil {
+		t.Fatalf("EstimateTracks failed: %v", err)
+	}
+	if est.Path != render.PathD || est.EncoderName != "h264_nvenc" || est.PointSec <= 0 {
+		t.Fatalf("unexpected EstimateTracks result: %+v", est)
+	}
+}

@@ -1541,375 +1541,6 @@ func toChapterTracks(tracks []Track) []subtitle.ChapterTrack {
 	return out
 }
 
-func buildEstimateContext(
-	ctx context.Context,
-	cfg Config,
-	tracks []Track,
-	bgMeta *probe.BackgroundMeta,
-	artProbed bool,
-	runner CommandRunner,
-) (render.MixEstimate, *render.EncoderInfo, string, map[string]render.CalibrationEntry, error) {
-	var totalAudioSec float64
-	for _, tr := range tracks {
-		totalAudioSec += tr.Duration
-	}
-	mixDurSec := totalAudioSec
-	if len(tracks) > 0 {
-		sched := subtitle.BuildChapterSchedule(toChapterTracks(tracks), cfg.Crossfade)
-		mixDurSec = sched.TotalDuration
-	}
-
-	vizCfg := cfg.VisualizerConfig()
-	calPathFn := calibrationPathFn
-	calPath, _ := calPathFn()
-	cal := LoadCalibration(calPath)
-
-	if isSegmentedConfig(cfg) {
-		layer0, segs, segInputs, _, err := resolveTrackSegmentsWithMeta(ctx, cfg, tracks, "", artProbed, runner)
-		if err != nil {
-			return render.MixEstimate{}, nil, "", nil, err
-		}
-
-		pathKind := render.PathD
-		if layer0.Mode == render.Layer0Media {
-			if p, err := render.SelectPath(layer0.BGPath, cfg.OverlayTitles); err == nil {
-				pathKind = p
-			}
-		}
-
-		var resolvedBG probe.BackgroundMeta
-		if bgMeta != nil {
-			resolvedBG = *bgMeta
-		} else if runner != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo {
-			if probed, err := probe.ProbeBackgroundVisual(ctx, layer0.BGPath, runner); err == nil {
-				resolvedBG = probed
-			}
-		}
-
-		uniformFPS := render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
-			Layer0:   layer0,
-			Segments: segs,
-		})
-		var encPtr *render.EncoderInfo
-		encName := "libx264"
-		if uniformFPS > 10 && runner != nil {
-			if layer0.Mode == render.Layer0Visualizer && layer0.Visualizer.Preset != "black" {
-				enc := render.DetectPathDEncoder(ctx, runtime.GOOS, layer0.Visualizer.Resolution, runner)
-				encPtr = &enc
-				encName = enc.Name
-			} else {
-				enc := render.DetectEncoder(ctx, runtime.GOOS, runner)
-				encPtr = &enc
-				encName = enc.Name
-			}
-		}
-
-		est := render.EstimateMix(render.EstimateInput{
-			Path:           pathKind,
-			EncoderName:    encName,
-			MixDurationSec: mixDurSec,
-			TotalAudioSec:  totalAudioSec,
-			TrackCount:     len(tracks),
-			Normalize:      cfg.Normalize,
-			Crossfade:      cfg.Crossfade,
-			OverlayTitles:  cfg.OverlayTitles,
-			Visualizer:     layer0.Visualizer,
-			CPUCores:       runtime.NumCPU(),
-			BG: render.BackgroundEstimateInput{
-				DurationSec: resolvedBG.DurationSec,
-				FPS:         resolvedBG.FPS,
-				Width:       resolvedBG.Width,
-				Height:      resolvedBG.Height,
-				CodecName:   resolvedBG.CodecName,
-				PixFmt:      resolvedBG.PixFmt,
-			},
-			Segmented: true,
-			Layer0:    layer0,
-			Segments:  segInputs,
-		}, cal)
-		return est, encPtr, calPath, cal, nil
-	}
-
-	pathKind, err := render.SelectPath(cfg.BG, cfg.OverlayTitles)
-	if err != nil {
-		pathKind = render.PathD
-	}
-
-	var resolvedBG probe.BackgroundMeta
-	if bgMeta != nil {
-		resolvedBG = *bgMeta
-	} else if runner != nil && strings.TrimSpace(cfg.BG) != "" && (pathKind == render.PathA || pathKind == render.PathB) {
-		if probed, err := probe.ProbeBackgroundVisual(ctx, cfg.BG, runner); err == nil {
-			resolvedBG = probed
-		}
-	}
-
-	var encPtr *render.EncoderInfo
-	encName := "libx264"
-	switch pathKind {
-	case render.PathB:
-		if runner != nil {
-			enc := render.DetectEncoder(ctx, runtime.GOOS, runner)
-			encPtr = &enc
-			encName = enc.Name
-		}
-	case render.PathD:
-		preset := strings.ToLower(strings.TrimSpace(vizCfg.Preset))
-		if preset == "" {
-			preset = render.DefaultVisualizerPreset
-		}
-		if preset != "black" && runner != nil {
-			enc := render.DetectPathDEncoder(ctx, runtime.GOOS, vizCfg.Resolution, runner)
-			encPtr = &enc
-			encName = enc.Name
-		}
-	}
-
-	est := render.EstimateMix(render.EstimateInput{
-		Path:           pathKind,
-		EncoderName:    encName,
-		MixDurationSec: mixDurSec,
-		TotalAudioSec:  totalAudioSec,
-		TrackCount:     len(tracks),
-		Normalize:      cfg.Normalize,
-		Crossfade:      cfg.Crossfade,
-		OverlayTitles:  cfg.OverlayTitles,
-		Visualizer:     vizCfg,
-		CPUCores:       runtime.NumCPU(),
-		BG: render.BackgroundEstimateInput{
-			DurationSec: resolvedBG.DurationSec,
-			FPS:         resolvedBG.FPS,
-			Width:       resolvedBG.Width,
-			Height:      resolvedBG.Height,
-			CodecName:   resolvedBG.CodecName,
-			PixFmt:      resolvedBG.PixFmt,
-		},
-	}, cal)
-
-	return est, encPtr, calPath, cal, nil
-}
-
-// EstimateConfig computes a pre-render wall-time estimate for cfg and tracks without mutating files.
-func EstimateConfig(
-	ctx context.Context,
-	cfg Config,
-	tracks []Track,
-	bgMeta *probe.BackgroundMeta,
-	lookPath func(string) (string, error),
-	runner CommandRunner,
-) (render.MixEstimate, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	preparedCfg, pathKind, err := PreflightConfig(cfg, lookPath, false)
-	if err != nil {
-		return render.MixEstimate{}, err
-	}
-	if pathKind == render.PathD && runner != nil {
-		if err := ValidateVisualizerFilters(ctx, preparedCfg, runner, nil); err != nil {
-			return render.MixEstimate{}, err
-		}
-	}
-	if len(tracks) < 1 {
-		return render.MixEstimate{}, errors.New("at least one .mp3 Track is required")
-	}
-
-	resolvedBG := bgMeta
-	if resolvedBG == nil && runner != nil && strings.TrimSpace(preparedCfg.BG) != "" {
-		if probed, err := probe.ProbeBackgroundVisual(ctx, preparedCfg.BG, runner); err == nil {
-			resolvedBG = &probed
-		}
-	}
-
-	est, _, _, _, err := buildEstimateContext(ctx, preparedCfg, tracks, resolvedBG, false, runner)
-	if err != nil {
-		return render.MixEstimate{}, err
-	}
-	return est, nil
-}
-
-var calibrationPathFn = DefaultCalibrationPath
-
-type etaTracker struct {
-	est             render.MixEstimate
-	mixDuration     float64
-	renderStart     time.Time
-	muxStart        time.Time
-	lastSubstage    string
-	substageStart   time.Time
-	emaSpeed        float64
-	normLoopWallSec float64
-	muxWallSec      float64
-	renderWallSec   float64
-}
-
-func (t *etaTracker) update(u render.ProgressUpdate) float64 {
-	now := time.Now()
-	if u.Substage != t.lastSubstage {
-		if t.lastSubstage == "" && !t.renderStart.IsZero() {
-			t.substageStart = t.renderStart
-		} else if u.Substage == "mux" && !t.muxStart.IsZero() {
-			t.substageStart = t.muxStart
-		} else {
-			t.substageStart = now
-		}
-		t.lastSubstage = u.Substage
-		t.emaSpeed = 0
-	}
-	elapsedSub := now.Sub(t.substageStart).Seconds()
-	switch u.Substage {
-	case "norm_loop":
-		t.normLoopWallSec = elapsedSub
-		if u.Done {
-			t.muxStart = now
-		}
-	case "mux":
-		if !t.muxStart.IsZero() {
-			elapsedSub = now.Sub(t.muxStart).Seconds()
-		}
-		t.muxWallSec = elapsedSub
-	case "render":
-		t.renderWallSec = elapsedSub
-	}
-
-	if sp, ok := render.ParseFFmpegSpeed(u.Speed); ok {
-		if t.emaSpeed <= 0 {
-			t.emaSpeed = sp
-		} else {
-			t.emaSpeed = 0.25*sp + 0.75*t.emaSpeed
-		}
-	}
-
-	targetDur := t.mixDuration
-	preSubDur := t.est.VideoSec
-	switch u.Substage {
-	case "norm_loop":
-		if t.est.LoopDurationSec > 0 {
-			targetDur = t.est.LoopDurationSec
-		} else {
-			targetDur = 0
-		}
-		preSubDur = t.est.PathANormSec
-	case "mux":
-		preSubDur = t.est.PathAMuxSec
-	}
-
-	subFrac := 0.0
-	if targetDur > 0 && u.OutTimeSec > 0 {
-		subFrac = u.OutTimeSec / targetDur
-		if subFrac > 1 {
-			subFrac = 1
-		}
-	} else if u.Done {
-		subFrac = 1
-	}
-	preRem := math.Max(0, preSubDur*(1.0-subFrac))
-
-	rem := preRem
-	if t.emaSpeed > 0 && targetDur > 0 {
-		liveRem := math.Max(0, (targetDur-u.OutTimeSec)/t.emaSpeed)
-		rampFloor := math.Max(5.0, 0.05*targetDur)
-		blend := math.Min(1.0, u.OutTimeSec/rampFloor)
-		rem = (1.0-blend)*preRem + blend*liveRem
-	}
-	if u.Substage == "norm_loop" {
-		rem += t.est.PathAMuxSec
-	}
-	if u.Done && u.Substage != "norm_loop" {
-		rem = 0
-	}
-	return rem
-}
-
-func recordCalibrationResults(
-	calPath string,
-	cal map[string]render.CalibrationEntry,
-	cfg Config,
-	est render.MixEstimate,
-	mixDur float64,
-	normElapsed float64,
-	mergeElapsed float64,
-	tracker *etaTracker,
-) {
-	if calPath == "" || cal == nil || mixDur < minCalibratedMixSec {
-		return
-	}
-	now := time.Now().UTC()
-	changed := false
-	if cfg.Normalize && normElapsed > 0.2 {
-		audioWork := est.TotalAudioSec
-		if audioWork <= 0 {
-			audioWork = mixDur
-		}
-		if RecordObservedSpeed(cal, render.AudioCalibrationKey("loudnorm"), audioWork/normElapsed, mixDur, now) {
-			changed = true
-		}
-	}
-	if mergeElapsed > 0.2 {
-		mergeKey := "concat"
-		if cfg.Crossfade > 0 {
-			mergeKey = "acrossfade"
-		}
-		if RecordObservedSpeed(cal, render.AudioCalibrationKey(mergeKey), mixDur/mergeElapsed, mixDur, now) {
-			changed = true
-		}
-	}
-
-	if !cfg.Segmented {
-		videoWork := est.VideoWorkSec
-		if videoWork <= 0 {
-			videoWork = mixDur
-		}
-
-		switch est.Path {
-		case render.PathA:
-			if est.PathANormWorkSec > 0 && tracker.normLoopWallSec > 0.05 {
-				if RecordObservedSpeed(cal, render.CalibrationKey(render.PathA, "norm_loop", render.Resolution1080p), est.PathANormWorkSec/tracker.normLoopWallSec, mixDur, now) {
-					changed = true
-				}
-			}
-			if tracker.muxWallSec > 0.05 {
-				if RecordObservedSpeed(cal, render.CalibrationKey(render.PathA, "mux", render.Resolution1080p), mixDur/tracker.muxWallSec, mixDur, now) {
-					changed = true
-				}
-			}
-		case render.PathB:
-			if tracker.renderWallSec > 0.2 {
-				if RecordObservedSpeed(cal, render.CalibrationKey(render.PathB, est.EncoderName, render.Resolution1080p), videoWork/tracker.renderWallSec, mixDur, now) {
-					changed = true
-				}
-			}
-		case render.PathC:
-			if tracker.renderWallSec > 0.2 {
-				tag := "2fps"
-				if cfg.OverlayTitles {
-					tag = "10fps"
-				}
-				if RecordObservedSpeed(cal, render.CalibrationKey(render.PathC, "libx264", tag), videoWork/tracker.renderWallSec, mixDur, now) {
-					changed = true
-				}
-			}
-		case render.PathD:
-			if tracker.renderWallSec > 0.2 {
-				encKey := est.EncoderName
-				if strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black") {
-					encKey = "black-2fps"
-					if cfg.OverlayTitles {
-						encKey = "black-10fps"
-					}
-				}
-				if RecordObservedSpeed(cal, render.CalibrationKey(render.PathD, encKey, cfg.VisualizerResolution), videoWork/tracker.renderWallSec, mixDur, now) {
-					changed = true
-				}
-			}
-		}
-	}
-
-	if changed {
-		_ = SaveCalibration(calPath, cal)
-	}
-}
-
 // Run executes the full 5-step ytmix Mix pipeline from cfg.AudioDir.
 func Run(ctx context.Context, cfg Config, sink TelemetrySink, lookPath func(string) (string, error), runner CommandRunner, streamRunner StreamRunner) error {
 	ctx, cfg, start, err := prepareRun(ctx, cfg, lookPath, runner)
@@ -1988,22 +1619,31 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		Estimate:          &estCopy,
 	})
 	audioStart := time.Now()
+	tracker := &etaTracker{
+		est:         est,
+		mixDuration: est.MixDurationSec,
+		audioStart:  audioStart,
+	}
 	var normDoneAt time.Time
 	var onNormProgress func(completed, total int)
+	normShare := 0.5
+	if est.AudioSec > 0 {
+		normShare = est.NormalizeSec / est.AudioSec
+	}
+	if !cfg.Normalize {
+		normShare = 0
+	}
 	if cfg.Normalize {
 		onNormProgress = func(completed, total int) {
+			now := time.Now()
 			if completed == total {
-				normDoneAt = time.Now()
+				normDoneAt = now
 			}
 			if sink == nil || total <= 0 {
 				return
 			}
-			normShare := 0.5
-			if est.AudioSec > 0 {
-				normShare = est.NormalizeSec / est.AudioSec
-			}
 			pct := min(bounds.step2Start+int(math.Round(float64(bounds.audioSpan)*normShare*(float64(completed)/float64(total)))), bounds.step3Start-1)
-			rem := math.Max(0, est.PointSec-time.Since(start).Seconds())
+			rem := tracker.updateNormalize(completed, total, tracks, now)
 			emitTelemetry(sink, TelemetryEvent{
 				Kind:              EventProgress,
 				Step:              2,
@@ -2017,7 +1657,41 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		}
 	}
 
-	mergedAudioPath, updatedTracks, err := audio.ProcessAndMergeWithProgress(ctx, tracks, tempDir, cfg.Normalize, cfg.Crossfade, runner, onNormProgress)
+	var audioStream audio.StreamRunner
+	if streamRunner != nil {
+		audioStream = audio.StreamRunner(streamRunner)
+	}
+	var onMergeProgress func(audio.MergeProgress)
+	if sink != nil && audioStream != nil {
+		onMergeProgress = func(p audio.MergeProgress) {
+			if tracker.mergeStart.IsZero() {
+				tracker.mergeStart = time.Now()
+			}
+			mergeFrac := 0.0
+			if est.MixDurationSec > 0 && p.OutTimeSec > 0 {
+				mergeFrac = clamp01(p.OutTimeSec / est.MixDurationSec)
+			} else if p.Done {
+				mergeFrac = 1.0
+			}
+			overallAudioFrac := normShare + (1.0-normShare)*mergeFrac
+			pct := min(bounds.step2Start+int(math.Round(float64(bounds.audioSpan)*overallAudioFrac)), bounds.step3Start-1)
+			rem := tracker.updateMerge(p)
+			emitTelemetry(sink, TelemetryEvent{
+				Kind:              EventProgress,
+				Step:              2,
+				TotalSteps:        5,
+				Progress:          pct,
+				Substage:          "merge_audio",
+				OutTimeSec:        p.OutTimeSec,
+				TotalDurationSec:  est.MixDurationSec,
+				Speed:             p.Speed,
+				RemainingSec:      rem,
+				EstimatedTotalSec: est.PointSec,
+			})
+		}
+	}
+
+	mergedAudioPath, updatedTracks, err := audio.ProcessAndMergeWithStream(ctx, tracks, tempDir, cfg.Normalize, cfg.Crossfade, runner, audioStream, onNormProgress, onMergeProgress)
 	if err != nil {
 		return err
 	}
@@ -2084,24 +1758,15 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		renderStream = render.StreamRunner(streamRunner)
 	}
 	renderStart := time.Now()
-	tracker := &etaTracker{
-		est:           est,
-		mixDuration:   sched.TotalDuration,
-		renderStart:   renderStart,
-		substageStart: renderStart,
-	}
+	tracker.mixDuration = sched.TotalDuration
+	tracker.renderStart = renderStart
+	tracker.substageStart = renderStart
 	var onRenderProgress render.ProgressFunc
 	if sink != nil || sched.TotalDuration >= minCalibratedMixSec {
 		onRenderProgress = func(u render.ProgressUpdate) {
 			var rem float64
 			if cfg.Segmented {
-				frac := u.Fraction
-				if frac < 0 {
-					frac = 0
-				} else if frac > 1 {
-					frac = 1
-				}
-				rem = math.Max(0, est.VideoSec*(1.0-frac))
+				rem = tracker.updateSegmented(u)
 			} else {
 				rem = tracker.update(u)
 			}
@@ -2133,7 +1798,12 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 	}
 
 	var renderLabel string
+	var uniformFPS int
 	if cfg.Segmented {
+		uniformFPS = render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
+			Layer0:   layer0,
+			Segments: segments,
+		})
 		if err := render.RenderSegmented(ctx, render.SegmentedRenderOptions{
 			Layer0:          layer0,
 			Segments:        segments,
@@ -2151,6 +1821,7 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		}); err != nil {
 			return err
 		}
+		tracker.renderWallSec = time.Since(renderStart).Seconds()
 		renderLabel = "Segmented (Option A)"
 	} else {
 		pathKind, err := render.RenderWithOptions(ctx, render.RenderOptions{
@@ -2183,7 +1854,7 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		renderLabel = string(pathKind)
 	}
 	if calPath != "" && sched.TotalDuration >= minCalibratedMixSec {
-		recordCalibrationResults(calPath, cal, cfg, est, sched.TotalDuration, normElapsed, mergeElapsed, tracker)
+		recordCalibrationResults(calPath, cal, cfg, est, sched.TotalDuration, normElapsed, mergeElapsed, tracker, layer0, uniformFPS)
 	}
 
 	doneMsg := fmt.Sprintf("Done! Rendered %s via %s in %s (audio duration %.2fs, chapters: %s).",

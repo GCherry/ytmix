@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -42,6 +43,65 @@ func CalibrationKey(pathKind Path, encoderName, bucket string) string {
 		b = Resolution1080p
 	}
 	return fmt.Sprintf("%s|%s|%s", pathKind, enc, b)
+}
+
+// PathDCalibrationKey builds a preset- and glow-isolated calibration key for Path D Auto Visualizer
+// so distinct Pure-Go presets do not poison each other's throughput EMA.
+func PathDCalibrationKey(encoderName, preset string, glow bool, resolution string) string {
+	enc := strings.TrimSpace(encoderName)
+	if enc == "" {
+		enc = "libx264"
+	}
+	res := normalizeResolution(resolution)
+	p := strings.ToLower(strings.TrimSpace(preset))
+	if p == "" {
+		p = DefaultVisualizerPreset
+	}
+	if p == "black" || strings.HasPrefix(enc, "black-") {
+		return CalibrationKey(PathD, enc, res)
+	}
+	glowTag := "glow=off"
+	if glow {
+		glowTag = "glow=on"
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s", PathD, enc, res, p, glowTag)
+}
+
+// SegmentedCalibrationKey builds a canonical calibration key for Engine Option A segmented renders.
+func SegmentedCalibrationKey(encoderName, bucket string) string {
+	enc := strings.TrimSpace(encoderName)
+	if enc == "" {
+		enc = "libx264"
+	}
+	b := strings.TrimSpace(bucket)
+	if b == "" {
+		b = Resolution1080p
+	}
+	return fmt.Sprintf("Segmented|%s|%s", enc, b)
+}
+
+// SegmentedCalibrationBucket returns the canonical calibration bucket string for a segmented Mix.
+func SegmentedCalibrationBucket(layer0 Layer0Spec, uniformFPS int) string {
+	l0Mode := normalizeLayer0Mode(layer0.Mode)
+	res := normalizeResolution(layer0.Visualizer.Resolution)
+	switch {
+	case uniformFPS <= 2:
+		return "still-2fps"
+	case uniformFPS <= 10:
+		return "still-10fps"
+	case l0Mode == Layer0Visualizer && !strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black"):
+		p := strings.ToLower(strings.TrimSpace(layer0.Visualizer.Preset))
+		if p == "" {
+			p = DefaultVisualizerPreset
+		}
+		glowTag := "glow=off"
+		if layer0.Visualizer.Glow {
+			glowTag = "glow=on"
+		}
+		return fmt.Sprintf("viz-%s-%s-%s", res, p, glowTag)
+	default:
+		return "video-" + res
+	}
 }
 
 // AudioCalibrationKey returns the canonical lookup key for Step 2 audio substages.
@@ -142,6 +202,21 @@ func lookupCalibratedSpeed(cal map[string]CalibrationEntry, key string, fallback
 	return fallback, false
 }
 
+func lookupFirstCalibratedSpeed(cal map[string]CalibrationEntry, keys []string, fallback float64) (speed float64, calibrated bool) {
+	for _, k := range keys {
+		if cal == nil || strings.TrimSpace(k) == "" {
+			continue
+		}
+		if entry, ok := cal[k]; ok && entry.Speed >= 0.1 && entry.Speed <= 5000 && entry.Samples > 0 {
+			if entry.Samples >= 2 {
+				return entry.Speed, true
+			}
+			return 0.5*entry.Speed + 0.5*fallback, false
+		}
+	}
+	return fallback, false
+}
+
 func clampSpeed(v, minV, maxV float64) float64 {
 	if v < minV {
 		return minV
@@ -170,17 +245,31 @@ func visualizerComplexity(cfg VisualizerConfig) float64 {
 	}
 	mult := 1.0
 	switch preset {
-	case "ember", "night-fog", "lunar-halo":
-		mult = 1.25
-	case "cqt":
-		mult = 0.85
-	case "spectrogram", "3dscope", "radial":
-		mult = 0.95
+	case "night-line", "histogram", "vu", "phase":
+		mult = 0.88
+	case "ember", "night-fog", "lunar-halo", "radial":
+		mult = 1.20
 	}
-	if cfg.Glow && preset != "black" && preset != "ember" && preset != "night-fog" && preset != "lunar-halo" && preset != "night-line" {
-		mult *= 1.15
+	if cfg.Glow && preset != "black" {
+		mult *= 1.12
 	}
 	return mult
+}
+
+func pathBPriorSpeed(enc string, fCPU float64) float64 {
+	if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
+		// Decode + libass subtitles= remain CPU-bound even with hardware encode.
+		return clampSpeed(15.0*fCPU, 5.0, 32.0)
+	}
+	return clampSpeed(12.0*fCPU, 3.0, 32.0)
+}
+
+func pathDPriorSpeed(enc string, fCPU float64) float64 {
+	if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
+		// Pure-Go frame generation + rgba->yuv420p swscale + subtitles= scale with CPU cores.
+		return clampSpeed(13.5*fCPU, 4.5, 28.0)
+	}
+	return clampSpeed(11.0*fCPU, 3.0, 30.0)
 }
 
 func resolveSegmentedEstimateFPS(in EstimateInput) int {
@@ -193,6 +282,13 @@ func resolveSegmentedEstimateFPS(in EstimateInput) int {
 		}
 	}
 	return resolveUniformSegmentedFPS(in.Layer0, in.Layer0.BGKind, in.OverlayTitles, items)
+}
+
+func estimateWorkerCount(cpuCores int) int {
+	if cpuCores <= 0 {
+		cpuCores = 4
+	}
+	return min(max(cpuCores/2, 1), 4)
 }
 
 func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, cal map[string]CalibrationEntry) (videoSec, videoWorkSec float64, calibrated bool) {
@@ -219,8 +315,16 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 	l0IsVideo := l0Mode == Layer0Media && in.Layer0.BGKind == BackgroundKindVideo
 	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
 
+	segCalKey := SegmentedCalibrationKey(enc, SegmentedCalibrationBucket(in.Layer0, uniformFPS))
+
+	type segJob struct {
+		estSec float64
+		work   float64
+	}
+	jobs := make([]segJob, 0, len(segments))
 	var totalSegDur float64
 	allCalibrated := true
+
 	for _, seg := range segments {
 		dur := math.Max(0, seg.SlotDurationSec)
 		if dur == 0 {
@@ -245,55 +349,99 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 
 		switch {
 		case segUsesReactiveViz:
-			priorD := clampSpeed(13.0*fCPU, 3.0, 35.0)
-			if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
-				priorD = 15.0
-			}
+			priorD := pathDPriorSpeed(enc, fCPU)
 			segWork = dur * resolutionMultiplier(res) * visualizerComplexity(vizCfg) * cardCompositeMult
-			segSpeed, segCal = lookupCalibratedSpeed(cal, CalibrationKey(PathD, enc, res), priorD)
+			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
+				segCalKey,
+				PathDCalibrationKey(enc, l0VizPreset, vizCfg.Glow, res),
+			}, priorD)
 
 		case segUsesVideo:
-			priorB := clampSpeed(12.0*fCPU, 3.0, 32.0)
-			if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
-				priorB = 14.0
-			}
+			priorB := pathBPriorSpeed(enc, fCPU)
 			fpsScale := float64(uniformFPS) / 30.0
 			if seg.MediaFPS > 30.0 {
 				fpsScale = seg.MediaFPS / 30.0
 			}
-			segWork = dur * fpsScale * cardCompositeMult
-			segSpeed, segCal = lookupCalibratedSpeed(cal, CalibrationKey(PathB, enc, res), priorB)
+			resMult := 1.0
+			if seg.MediaWidth*seg.MediaHeight >= 3840*2160 {
+				resMult = 1.35
+			}
+			segWork = dur * fpsScale * resMult * cardCompositeMult
+			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
+				segCalKey,
+				CalibrationKey(PathB, enc, res),
+			}, priorB)
 
 		case uniformFPS == 30:
 			// Static image or black encoded at uniform 30fps because another segment uses video/visualizer.
 			prior30 := clampSpeed(30.0*fCPU, 8.0, 80.0)
 			if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
-				prior30 = 32.0
+				prior30 = clampSpeed(34.0*fCPU, 10.0, 80.0)
 			}
 			segWork = dur * resolutionMultiplier(res) * cardCompositeMult
-			segSpeed, segCal = lookupCalibratedSpeed(cal, CalibrationKey(PathB, enc, res), prior30)
+			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
+				segCalKey,
+				CalibrationKey(PathB, enc, res),
+			}, prior30)
 
 		case uniformFPS == 10:
 			priorC := clampSpeed(36.0*fCPU, 10.0, 90.0)
 			segWork = dur * math.Sqrt(resolutionMultiplier(res)) * cardCompositeMult
-			segSpeed, segCal = lookupCalibratedSpeed(cal, CalibrationKey(PathC, "libx264", "10fps"), priorC)
+			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
+				segCalKey,
+				CalibrationKey(PathC, "libx264", "10fps"),
+			}, priorC)
 
 		default:
 			priorC := clampSpeed(95.0*fCPU, 25.0, 220.0)
 			segWork = dur * math.Sqrt(resolutionMultiplier(res)) * cardCompositeMult
-			segSpeed, segCal = lookupCalibratedSpeed(cal, CalibrationKey(PathC, "libx264", "2fps"), priorC)
+			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
+				segCalKey,
+				CalibrationKey(PathC, "libx264", "2fps"),
+			}, priorC)
 		}
 
-		videoWorkSec += segWork
-		videoSec += 0.08 + segWork/segSpeed
+		jobs = append(jobs, segJob{
+			estSec: 0.08 + segWork/segSpeed,
+			work:   segWork,
+		})
 		if !segCal {
 			allCalibrated = false
 		}
 	}
 
-	if totalSegDur <= 0 {
+	if totalSegDur <= 0 || len(jobs) == 0 {
 		allCalibrated = false
+	} else {
+		// Greedy Longest-Processing-Time (LPT) scheduling across active parallel FFmpeg workers
+		// plus a mild contention factor (1 + 0.12*(activeWorkers-1)) for shared CPU/memory bandwidth.
+		workers := min(estimateWorkerCount(in.CPUCores), len(jobs))
+		sort.Slice(jobs, func(i, j int) bool {
+			return jobs[i].estSec > jobs[j].estSec
+		})
+		workerTimes := make([]float64, workers)
+		workerWorks := make([]float64, workers)
+		for _, j := range jobs {
+			minIdx := 0
+			for w := 1; w < workers; w++ {
+				if workerTimes[w] < workerTimes[minIdx] {
+					minIdx = w
+				}
+			}
+			workerTimes[minIdx] += j.estSec
+			workerWorks[minIdx] += j.work
+		}
+		maxIdx := 0
+		for w := 1; w < workers; w++ {
+			if workerTimes[w] > workerTimes[maxIdx] {
+				maxIdx = w
+			}
+		}
+		contention := 1.0 + 0.12*float64(workers-1)
+		videoSec = workerTimes[maxIdx] * contention
+		videoWorkSec = workerWorks[maxIdx] * contention
 	}
+
 	// Stream-copy concat mux with merged_audio.m4a.
 	concatSpeed, _ := lookupCalibratedSpeed(cal, CalibrationKey(PathA, "mux", Resolution1080p), 500.0)
 	videoSec += 0.15 + max(mixDur, totalSegDur)/concatSpeed
@@ -377,10 +525,7 @@ func EstimateMix(in EstimateInput, cal map[string]CalibrationEntry) MixEstimate 
 			videoWorkSec = mixDur
 			videoCalibrated = calNorm && calMux && !unknownLoopDur
 		case PathB:
-			priorB := clampSpeed(12.0*fCPU, 3.0, 32.0)
-			if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
-				priorB = 14.0
-			}
+			priorB := pathBPriorSpeed(enc, fCPU)
 			videoWorkSec = mixDur * (loopFPS / 30.0)
 			speedB, calB := lookupCalibratedSpeed(cal, CalibrationKey(PathB, enc, Resolution1080p), priorB)
 			videoSec = 0.30 + videoWorkSec/speedB
@@ -414,12 +559,9 @@ func EstimateMix(in EstimateInput, cal map[string]CalibrationEntry) MixEstimate 
 				videoSec = 0.25 + videoWorkSec/speedBlack
 				videoCalibrated = calBlack
 			} else {
-				priorD := clampSpeed(13.0*fCPU, 3.0, 35.0)
-				if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
-					priorD = 15.0
-				}
+				priorD := pathDPriorSpeed(enc, fCPU)
 				videoWorkSec = mixDur * resolutionMultiplier(res) * visualizerComplexity(in.Visualizer)
-				speedD, calD := lookupCalibratedSpeed(cal, CalibrationKey(PathD, enc, res), priorD)
+				speedD, calD := lookupCalibratedSpeed(cal, PathDCalibrationKey(enc, preset, in.Visualizer.Glow, res), priorD)
 				videoSec = 0.35 + videoWorkSec/speedD
 				videoCalibrated = calD
 			}

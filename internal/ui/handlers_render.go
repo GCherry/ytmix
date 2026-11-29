@@ -617,6 +617,22 @@ func buildEstimateSegments(
 			}
 		}
 
+		var segFPS float64
+		var segW, segH int
+		switch {
+		case resolved.isID3:
+			segW = tr.EmbeddedArtWidth
+			segH = tr.EmbeddedArtHeight
+		case resolved.effSource == "sidecar" || (resolved.effSource == "inherit" && tm.defaultMediaSource == "sidecar"):
+			segFPS = tm.sidecarFPS
+			segW = tm.sidecarWidth
+			segH = tm.sidecarHeight
+		case resolved.effSource == "local" || resolved.effSource == "upload":
+			segFPS = tm.mediaFPS
+			segW = tm.mediaWidth
+			segH = tm.mediaHeight
+		}
+
 		segs[i] = render.TrackSegmentSpec{
 			Index:         i,
 			StartSec:      sched.Starts[i],
@@ -631,6 +647,9 @@ func buildEstimateSegments(
 			LayerMode:       layerMode,
 			MediaKind:       resolved.mediaKind,
 			OverlayTitles:   overlayTitles,
+			MediaFPS:        segFPS,
+			MediaWidth:      segW,
+			MediaHeight:     segH,
 		}
 	}
 

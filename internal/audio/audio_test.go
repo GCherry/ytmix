@@ -288,3 +288,47 @@ func TestAudioNormalizationAndMerge(t *testing.T) {
 		}
 	})
 }
+
+func TestProcessAndMergeWithStream(t *testing.T) {
+	tempDir := t.TempDir()
+	tracks := []probe.Track{
+		{Path: filepath.Join(tempDir, "1.mp3"), FileName: "1.mp3", Duration: 30.0},
+		{Path: filepath.Join(tempDir, "2.mp3"), FileName: "2.mp3", Duration: 30.0},
+	}
+
+	var gotArgs []string
+	var updates []MergeProgress
+	streamRunner := func(_ context.Context, onLine func(string), _ string, args ...string) error {
+		gotArgs = append([]string(nil), args...)
+		onLine("out_time_us=15000000")
+		onLine("speed=12.5x")
+		onLine("progress=continue")
+		onLine("out_time=00:00:58.000000")
+		onLine("speed=14.0x")
+		onLine("progress=end")
+		return nil
+	}
+
+	_, _, err := ProcessAndMergeWithStream(
+		context.Background(),
+		tracks,
+		tempDir,
+		false,
+		2.0,
+		nil,
+		streamRunner,
+		nil,
+		func(p MergeProgress) {
+			updates = append(updates, p)
+		},
+	)
+	if err != nil {
+		t.Fatalf("ProcessAndMergeWithStream failed: %v", err)
+	}
+	if len(gotArgs) < 2 || gotArgs[0] != "-progress" || gotArgs[1] != "pipe:1" {
+		t.Fatalf("expected -progress pipe:1 prefix, got %v", gotArgs)
+	}
+	if len(updates) != 2 || updates[0].OutTimeSec != 15.0 || updates[0].Done || !updates[1].Done || updates[1].OutTimeSec != 58.0 {
+		t.Fatalf("unexpected MergeProgress updates: %+v", updates)
+	}
+}

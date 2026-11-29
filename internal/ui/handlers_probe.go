@@ -14,13 +14,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
-	"github.com/GCherry/ytmix/internal/subtitle"
 )
 
 type trackDTO struct {
@@ -414,6 +412,16 @@ func (s *Server) handleSessionTrackMediaUpload(w http.ResponseWriter, r *http.Re
 		next.filePath = safePath
 		next.mediaKind = kind
 		next.mediaName = filepath.Base(safePath)
+		next.mediaFPS = 0
+		next.mediaWidth = 0
+		next.mediaHeight = 0
+		if kind == render.BackgroundKindVideo && s.cfg.Runner != nil {
+			if meta, err := probe.ProbeBackgroundVisual(r.Context(), safePath, s.cfg.Runner); err == nil {
+				next.mediaFPS = meta.FPS
+				next.mediaWidth = meta.Width
+				next.mediaHeight = meta.Height
+			}
+		}
 		next.layerMode = layerMode
 		next.layerPinned = parsedMode != ""
 		next.explicitEmpty = layerMode == render.LayerBackdrop
@@ -1088,12 +1096,68 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		} else if uniformFPS <= 10 {
 			encName = "libx264"
 		}
-		est := estimateSegmentedMixForTracks(pathKind, encName, req.Crossfade, req.Normalize, req.OverlayTitles, layer0, tracks, bgMeta, segInputs)
+		if s.cfg.Runner != nil {
+			for i := range segInputs {
+				if segInputs[i].MediaKind == render.BackgroundKindVideo && segInputs[i].MediaFPS == 0 && segs[i].MediaPath != "" {
+					if probed, probeErr := probe.ProbeBackgroundVisual(r.Context(), segs[i].MediaPath, s.cfg.Runner); probeErr == nil {
+						segInputs[i].MediaFPS = probed.FPS
+						segInputs[i].MediaWidth = probed.Width
+						segInputs[i].MediaHeight = probed.Height
+					}
+				}
+			}
+		}
+		est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
+			Config: mixer.Config{
+				BG:                   layer0.BGPath,
+				Crossfade:            req.Crossfade,
+				Normalize:            req.Normalize,
+				OverlayTitles:        req.OverlayTitles,
+				Visualizer:           layer0.Visualizer.Preset,
+				VisualizerTheme:      layer0.Visualizer.Theme,
+				VisualizerResolution: layer0.Visualizer.Resolution,
+				VisualizerGlow:       layer0.Visualizer.Glow,
+			},
+			Tracks:             tracks,
+			Path:               pathKind,
+			BGMeta:             &bgMeta,
+			EncoderName:        encName,
+			Segmented:          true,
+			Layer0:             &layer0,
+			Segments:           segInputs,
+			SkipFileValidation: true,
+			Runner:             s.cfg.Runner,
+		})
+		if estErr != nil {
+			writeError(w, http.StatusBadRequest, estErr.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, est)
 		return
 	}
 
-	est := estimateMixForTracks(pathKind, encName, req.Crossfade, req.Normalize, req.OverlayTitles, vizCfg, tracks, bgMeta)
+	est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
+		Config: mixer.Config{
+			BG:                   rawBGPath,
+			Crossfade:            req.Crossfade,
+			Normalize:            req.Normalize,
+			OverlayTitles:        req.OverlayTitles,
+			Visualizer:           vizCfg.Preset,
+			VisualizerTheme:      vizCfg.Theme,
+			VisualizerResolution: vizCfg.Resolution,
+			VisualizerGlow:       vizCfg.Glow,
+		},
+		Tracks:             tracks,
+		Path:               pathKind,
+		BGMeta:             &bgMeta,
+		EncoderName:        encName,
+		SkipFileValidation: true,
+		Runner:             s.cfg.Runner,
+	})
+	if estErr != nil {
+		writeError(w, http.StatusBadRequest, estErr.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, est)
 }
 
@@ -1140,87 +1204,6 @@ func sanitizeBGMeta(dto *bgMetaDTO, pathKind render.Path) probe.BackgroundMeta {
 		}
 	}
 	return out
-}
-
-func estimateMixWithTracks(
-	pathKind render.Path,
-	encName string,
-	crossfade float64,
-	normalize bool,
-	overlayTitles bool,
-	vizCfg render.VisualizerConfig,
-	tracks []mixer.Track,
-	bgMeta probe.BackgroundMeta,
-	segmented bool,
-	layer0 render.Layer0Spec,
-	segInputs []render.SegmentEstimateInput,
-) render.MixEstimate {
-	var totalAudioSec float64
-	chapters := make([]subtitle.ChapterTrack, len(tracks))
-	for i, tr := range tracks {
-		totalAudioSec += tr.Duration
-		chapters[i] = subtitle.ChapterTrack{
-			Title:    tr.DisplayTitle,
-			Duration: tr.Duration,
-		}
-	}
-	mixDurSec := totalAudioSec
-	if len(tracks) > 0 {
-		sched := subtitle.BuildChapterSchedule(chapters, crossfade)
-		mixDurSec = sched.TotalDuration
-	}
-	calPath, _ := mixer.DefaultCalibrationPath()
-	cal := mixer.LoadCalibration(calPath)
-	return render.EstimateMix(render.EstimateInput{
-		Path:           pathKind,
-		EncoderName:    encName,
-		MixDurationSec: mixDurSec,
-		TotalAudioSec:  totalAudioSec,
-		TrackCount:     len(tracks),
-		Normalize:      normalize,
-		Crossfade:      crossfade,
-		OverlayTitles:  overlayTitles,
-		Visualizer:     vizCfg,
-		CPUCores:       runtime.NumCPU(),
-		BG: render.BackgroundEstimateInput{
-			DurationSec: bgMeta.DurationSec,
-			FPS:         bgMeta.FPS,
-			Width:       bgMeta.Width,
-			Height:      bgMeta.Height,
-			CodecName:   bgMeta.CodecName,
-			PixFmt:      bgMeta.PixFmt,
-		},
-		Segmented: segmented,
-		Layer0:    layer0,
-		Segments:  segInputs,
-	}, cal)
-}
-
-func estimateMixForTracks(
-	pathKind render.Path,
-	encName string,
-	crossfade float64,
-	normalize bool,
-	overlayTitles bool,
-	vizCfg render.VisualizerConfig,
-	tracks []mixer.Track,
-	bgMeta probe.BackgroundMeta,
-) render.MixEstimate {
-	return estimateMixWithTracks(pathKind, encName, crossfade, normalize, overlayTitles, vizCfg, tracks, bgMeta, false, render.Layer0Spec{}, nil)
-}
-
-func estimateSegmentedMixForTracks(
-	pathKind render.Path,
-	encName string,
-	crossfade float64,
-	normalize bool,
-	overlayTitles bool,
-	layer0 render.Layer0Spec,
-	tracks []mixer.Track,
-	bgMeta probe.BackgroundMeta,
-	segInputs []render.SegmentEstimateInput,
-) render.MixEstimate {
-	return estimateMixWithTracks(pathKind, encName, crossfade, normalize, overlayTitles, layer0.Visualizer, tracks, bgMeta, true, layer0, segInputs)
 }
 
 func (s *Server) saveSession(source, tempDir string, tracks []mixer.Track) (string, error) {

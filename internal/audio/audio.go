@@ -156,13 +156,39 @@ func NormalizeTracksWithProgress(ctx context.Context, tracks []probe.Track, temp
 	return normalized, nil
 }
 
+// MergeProgress reports streaming FFmpeg progress during Step 2 audio merging.
+type MergeProgress struct {
+	OutTimeSec float64
+	Speed      string
+	Done       bool
+}
+
+// StreamRunner executes an external binary and streams each stdout line to onStdoutLine.
+type StreamRunner func(ctx context.Context, onStdoutLine func(string), name string, args ...string) error
+
 // ProcessAndMerge optionally normalizes Tracks and merges them into tempDir/merged_audio.m4a.
 func ProcessAndMerge(ctx context.Context, tracks []probe.Track, tempDir string, normalize bool, crossfade float64, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) (string, []probe.Track, error) {
-	return ProcessAndMergeWithProgress(ctx, tracks, tempDir, normalize, crossfade, runner, nil)
+	return ProcessAndMergeWithStream(ctx, tracks, tempDir, normalize, crossfade, runner, nil, nil, nil)
 }
 
 // ProcessAndMergeWithProgress optionally normalizes Tracks (reporting progress per Track) and merges them into tempDir/merged_audio.m4a.
 func ProcessAndMergeWithProgress(ctx context.Context, tracks []probe.Track, tempDir string, normalize bool, crossfade float64, runner func(ctx context.Context, name string, args ...string) ([]byte, error), onNormalizeProgress func(completed, total int)) (string, []probe.Track, error) {
+	return ProcessAndMergeWithStream(ctx, tracks, tempDir, normalize, crossfade, runner, nil, onNormalizeProgress, nil)
+}
+
+// ProcessAndMergeWithStream optionally normalizes Tracks (reporting per-Track progress) and merges them
+// into tempDir/merged_audio.m4a, streaming FFmpeg -progress pipe:1 updates when streamRunner is provided.
+func ProcessAndMergeWithStream(
+	ctx context.Context,
+	tracks []probe.Track,
+	tempDir string,
+	normalize bool,
+	crossfade float64,
+	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
+	streamRunner StreamRunner,
+	onNormalizeProgress func(completed, total int),
+	onMergeProgress func(MergeProgress),
+) (string, []probe.Track, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -172,13 +198,16 @@ func ProcessAndMergeWithProgress(ctx context.Context, tracks []probe.Track, temp
 	if len(tracks) == 0 {
 		return "", nil, fmt.Errorf("cannot merge 0 Tracks")
 	}
-	if runner == nil {
+	if runner == nil && streamRunner == nil {
 		return "", nil, errors.New("ffmpeg runner is nil")
 	}
 
 	working := make([]probe.Track, len(tracks))
 	copy(working, tracks)
 	if normalize {
+		if runner == nil {
+			return "", nil, errors.New("ffmpeg runner is nil")
+		}
 		var err error
 		working, err = NormalizeTracksWithProgress(ctx, working, tempDir, runner, onNormalizeProgress)
 		if err != nil {
@@ -207,9 +236,7 @@ func ProcessAndMergeWithProgress(ctx context.Context, tracks []probe.Track, temp
 		if err := os.WriteFile(concatPath, []byte(BuildConcatList(concatPaths)), 0600); err != nil {
 			return "", nil, fmt.Errorf("write concat_list.txt: %w", err)
 		}
-		if _, err := runner(
-			ctx,
-			"ffmpeg",
+		args := []string{
 			"-y",
 			"-hide_banner",
 			"-loglevel", "error",
@@ -220,7 +247,8 @@ func ProcessAndMergeWithProgress(ctx context.Context, tracks []probe.Track, temp
 			"-b:a", "320k",
 			"-ar", "48000",
 			mergedPath,
-		); err != nil {
+		}
+		if err := runAudioMerge(ctx, args, runner, streamRunner, onMergeProgress); err != nil {
 			return "", nil, fmt.Errorf("concat merge audio: %w", err)
 		}
 		return mergedPath, working, nil
@@ -239,8 +267,85 @@ func ProcessAndMergeWithProgress(ctx context.Context, tracks []probe.Track, temp
 		"-ar", "48000",
 		mergedPath,
 	)
-	if _, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if err := runAudioMerge(ctx, args, runner, streamRunner, onMergeProgress); err != nil {
 		return "", nil, fmt.Errorf("acrossfade merge audio: %w", err)
 	}
 	return mergedPath, working, nil
+}
+
+func runAudioMerge(
+	ctx context.Context,
+	args []string,
+	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
+	streamRunner StreamRunner,
+	onProgress func(MergeProgress),
+) error {
+	if streamRunner != nil && onProgress != nil {
+		progressArgs := make([]string, 0, len(args)+2)
+		progressArgs = append(progressArgs, "-progress", "pipe:1")
+		progressArgs = append(progressArgs, args...)
+		var cur MergeProgress
+		return streamRunner(ctx, func(line string) {
+			if parseAudioProgressLine(line, &cur) {
+				onProgress(cur)
+			}
+		}, "ffmpeg", progressArgs...)
+	}
+	if runner == nil {
+		return errors.New("ffmpeg runner is nil")
+	}
+	_, err := runner(ctx, "ffmpeg", args...)
+	return err
+}
+
+func parseAudioProgressLine(line string, sample *MergeProgress) bool {
+	if sample == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(line)
+	k, v, ok := strings.Cut(trimmed, "=")
+	if !ok {
+		return false
+	}
+	key := strings.TrimSpace(k)
+	val := strings.TrimSpace(v)
+	switch key {
+	case "out_time_us":
+		if us, err := strconv.ParseInt(val, 10, 64); err == nil && us >= 0 {
+			sample.OutTimeSec = float64(us) / 1_000_000.0
+		}
+		return false
+	case "out_time_ms":
+		if us, err := strconv.ParseInt(val, 10, 64); err == nil && us >= 0 && sample.OutTimeSec == 0 {
+			sample.OutTimeSec = float64(us) / 1_000_000.0
+		}
+		return false
+	case "out_time":
+		if sec, ok := parseAudioHHMMSS(val); ok && sec >= 0 {
+			sample.OutTimeSec = sec
+		}
+		return false
+	case "speed":
+		sample.Speed = val
+		return false
+	case "progress":
+		sample.Done = val == "end"
+		return true
+	default:
+		return false
+	}
+}
+
+func parseAudioHHMMSS(raw string) (float64, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	h, err1 := strconv.ParseFloat(parts[0], 64)
+	m, err2 := strconv.ParseFloat(parts[1], 64)
+	s, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || s < 0 {
+		return 0, false
+	}
+	return h*3600 + m*60 + s, true
 }
