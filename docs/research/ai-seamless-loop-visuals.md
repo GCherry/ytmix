@@ -180,13 +180,15 @@ After reviewing two interactive prototype iterations (v1 dedicated 4th tab layou
 
 ---
 
-## 8. Decisions Locked & Remaining Open Questions Before `real-work` Planning
+## 8. Locked Decisions & Handoff to `real-work` Plan
 
-### Locked Decisions
+All research deliverables and post-research product decisions for Issue [#66](https://github.com/GCherry/ytmix/issues/66) are now locked:
+
 - [x] **UI / UX Layout:** **Option 3 — Inside `01 Tracks & Sequence` (Bottom Dock, no 4th tab)**, preserving `Fullscreen` / centered `Art Card` / `L0 Only` framing and a collapsible `Fine-tune` drawer.
-- [x] **Primary Workflow:** Subtle **static image-to-animated loop** (with locked start == end frame) and **reference video upload**, with optional **Beat Sync** matched to the Track's tempo/beat.
+- [x] **Primary Workflow:** Subtle **static image-to-animated loop** (with locked start == end frame) and **reference video upload**, with optional **Beat Sync** matched to the `Track`'s tempo/beat.
+- [x] **Wave 1 Provider Scope (Direct API vs. Aggregator):** Ship **Local `$0.00` Beat-Motion + Reference Video Seam Repair + Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`)** in Wave 1; add **`fal.ai` (`FAL_KEY`)** multi-model aggregator in Wave 2.
+- [x] **Target Scope (Visual Layers):** **Both** — per-`Track` `Track Visual` loops inside `01 Tracks & Sequence` (Bottom Dock) **and** an `Animate Loop` option for Layer 0 `Mix Backdrop` inside `02 Background Visual`.
+- [x] **Default Beat-Sync Behavior:** **`Follow Track Beat` defaults to On** whenever BPM detection confidence is high (with a one-click toggle to turn it off per `Track`).
 
-### Remaining Open Questions
-1. **Phase 1 Provider Scope:** Ship **Local `\$0.00` Subtle Beat-Motion + Reference Video Seam Repair + Bottom Dock UI + Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`)** first, or also include **`fal.ai` (`FAL_KEY`)** in Wave 1?
-2. **Default Beat-Sync Behavior:** Should **`Follow Track Beat`** default to **On** whenever a Track's BPM is detected cleanly, or remain opt-in per Track?
-3. **Layer 0 `Mix Backdrop` Scope:** Start with per-`Track` `Track Visual` loops inside `01 Tracks & Sequence` (Bottom Dock), or also add an `Animate Loop` option inside `02 Background Visual` (Layer 0) in Phase 1?
+**Implementation Plan:** [`docs/plans/ai-seamless-loop-visuals.md`](../plans/ai-seamless-loop-visuals.md)
+
