@@ -156,25 +156,37 @@ When the user enables **Beat-Reactive Pulse** on a Track (either layered on top 
 
 | Phase | Scope | Cost / Auth Required | Deliverable |
 |---|---|---|---|
-| **Phase 1 (Fastest Path Now)** | **Antigravity + `ytmix mcp` Loop Recipe + Local Beat-Motion & Seam-Repair in `ytmix`** | **\$0** for Local Beat-Motion + uploaded reference video looping; **Google AI Pro \$10/mo credits** (or `fal.ai` MCP) via Antigravity for AI clips | 1. Pure-Go BPM detection + FFmpeg `xfade` seam-repair & BPM-locked retiming  \n2. Local zero-cost Static-to-Subtle-Animated + Beat-Sync mode  \n3. Dedicated `Loop Studio` tab in `ytmix ui` for uploading reference image/video, live beat-sync preview, and attaching loops to Tracks or Mix Backdrop |
+| **Phase 1 (Fastest Path Now)** | **Antigravity + `ytmix mcp` Loop Recipe + Local Beat-Motion & Seam-Repair in `ytmix`** | **\$0** for Local Beat-Motion + uploaded reference video looping; **Google AI Pro \$10/mo credits** (or `fal.ai` MCP) via Antigravity for AI clips | 1. Pure-Go BPM detection + FFmpeg `xfade` seam-repair & BPM-locked retiming  \n2. Local zero-cost Static-to-Subtle-Animated + Beat-Sync mode  \n3. **Selected UX (Option 3):** Bottom Track Visual & Loop Dock inside `01 Tracks & Sequence` (no 4th tab) with `Fullscreen` / `Art Card` / `L0 Only` framing, reference image/video upload, subtle animation + Beat Sync, and collapsible `Fine-tune` controls |
 | **Phase 2 (Built-in BYOK Providers)** | **Pure-Go `internal/loopgen` + Cache + Async Job Polling** | User's `GEMINI_API_KEY` (AI Pro credits) and/or `FAL_KEY` | 1. Direct `GeminiOmniProvider` + `FalQueueProvider` (`net/http`)  \n2. Content-addressed loop cache + pre-flight cost calculator  \n3. Async SSE progress updates in `ytmix ui`, CLI `--generate-loops` flag, and `ytmix mcp` `generate_track_loop` tool |
 | **Phase 3 (Advanced Multimodal & Batch)** | **Audio-Guided AI & Batch Mix Generation** | `FAL_KEY` (Seedance 2.5 / Hailuo 3.0) | Native Track audio-excerpt upload for AI rhythm guidance, multi-take comparison gallery, and whole-Mix batch queue with spend cap enforcement |
 
 ---
 
-## 7. Dedicated Tab UI/UX Prototype Options
+## 7. UI/UX Prototype Selection (Locked: Option 3 — Inside `01 Tracks & Sequence` Bottom Dock)
 
-To explore how this fits naturally into `ytmix ui` (`Editorial Mix Studio`), an interactive HTML prototype accompanies this research with **3 selectable UI layout options**, all featuring a **dedicated tab**, **real local Reference Image / Video upload**, **subtle static-to-animated controls**, and a **live Web Audio + Canvas beat-sync simulator**:
+After reviewing two interactive prototype iterations (v1 dedicated 4th tab layouts vs. v2 simplified layouts integrated directly into `01 Tracks & Sequence`), the user selected **Option 3 — Inside `01 Tracks & Sequence` (Bottom Dock)**:
 
-- **Option A — Dedicated `04 Loop Studio` Top-Level Tab (Track-Matched Workbench):** Adds a 3rd primary tab next to `01 Tracks & Sequence` and `02+03 Visuals & Overlays`, paired with the shared sticky 16:9 Stage Preview. Best for crafting one polished loop at a time for either the Mix Backdrop or a selected Track.
-- **Option B — `04 Loop Lab` Split Reference + 3-Take Comparison Gallery:** Focuses on rapid visual iteration — side-by-side Reference Image + Reference Video dropzones, a Beat-Grid Seam Timeline, and a 3-Take comparison strip (Local \$0 vs. Gemini Omni 1.2 Flash vs. fal.ai H3 Max / Kling V3) to audition and pick the cleanest non-janky take.
-- **Option C — `04 Animate & Sync` Whole-Mix Track Batch Table:** Built for multi-Track Mixes — lists every Track with its detected BPM, per-Track Reference Image/Video drop slot, Motion & Beat-Sync preset, cache status badge, and a single Batch Pre-Flight Cost Bar before rendering all missing loops at once.
+- **Zero new top-level tabs:** Keeps `ytmix ui`'s existing two-tab structure (`01 Tracks & Sequence` and `02+03 Visuals & Overlays`) clean and familiar.
+- **Slim, fixed-height Track table:** Rows never jump or expand inline; each Track row retains its existing `Fullscreen` | `Art Card` | `L0 Only` framing pills, displays a subtle `Loop` badge + BPM/sync status subtitle, and selects into the inspector dock on click.
+- **Calm Bottom Track Visual & Loop Dock:** Appears directly underneath the Track table for the selected Track with:
+  1. **Mode & Framing row:** `Static File` | `Animate Loop` switcher + `Fullscreen` | `Art Card` | `L0 Only` framing controls (synchronized live with the sticky 16:9 Stage Preview, including centered `Art Card` over `#000` or Layer 0 `Mix Backdrop`).
+  2. **Reference Asset dropzone:** Upload/drop a static image (`.png`/`.jpg`/`.webp`) or reference video (`.mp4`/`.mov`), defaulting to the Track's embedded cover art/sidecar when present.
+  3. **Subtle Animation & Beat Sync row:** Subtle animation style chips + 1-line motion prompt, a single **`Follow Track Beat`** toggle showing the Track's detected BPM and bar-snapped loop length (e.g., `84 BPM · 8 beats = 5.71s`), and the primary **`Generate Loop`** button with pre-flight cost.
+  4. **Collapsible `▸ Fine-tune motion, loop seam & AI engine` drawer:** Keeps advanced settings (Motion Subtlety slider, manual 3–10s Loop Length, BYOK/Local Engine selector, `Lock Start == End Frame`, `Auto Seam Polish (0.4s xfade)`) accessible without cluttering the primary workspace.
+
+### Rejected / Deferred Prototype Variants
+- **Option 1 (`04 Loop Studio` dedicated tab):** Adds tab switching between Track ordering/framing and loop creation.
+- **Option 2 (`Media ▾` inline expanding drawer):** Pushes Track rows down inside the table and feels tighter than the bottom dock.
 
 ---
 
-## 8. Open Questions to Decide Before Writing the `real-work` Plan
+## 8. Decisions Locked & Remaining Open Questions Before `real-work` Planning
 
-1. **Which UI Tab Option feels best?** Option A (Focused `04 Loop Studio` Workbench), Option B (`04 Loop Lab` Multi-Take Comparison), Option C (`04 Animate & Sync` Whole-Mix Batch Table), or a hybrid (e.g., Option A's Track selector + Option B's Take Strip)?
-2. **Phase 1 Starting Point:** Ship **Local Zero-Cost Subtle Animation + Beat-Sync + Reference Video Loop Repair + Dedicated Tab** first alongside **Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`)**, or include **`fal.ai` (`FAL_KEY`)** in the first implementation wave too?
-3. **Default Beat-Sync Behavior:** Should **Tempo-Locked Loop + Subtle Beat Pulse** default to **On** whenever a Track's BPM is detected cleanly, or remain opt-in per Track?
-4. **Target Scope:** Confirm support for **both** Mix-wide `Background Visual` (Layer 0) and per-`Track` `Track Visual` (Layer 1) targets inside the new tab.
+### Locked Decisions
+- [x] **UI / UX Layout:** **Option 3 — Inside `01 Tracks & Sequence` (Bottom Dock, no 4th tab)**, preserving `Fullscreen` / centered `Art Card` / `L0 Only` framing and a collapsible `Fine-tune` drawer.
+- [x] **Primary Workflow:** Subtle **static image-to-animated loop** (with locked start == end frame) and **reference video upload**, with optional **Beat Sync** matched to the Track's tempo/beat.
+
+### Remaining Open Questions
+1. **Phase 1 Provider Scope:** Ship **Local `\$0.00` Subtle Beat-Motion + Reference Video Seam Repair + Bottom Dock UI + Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`)** first, or also include **`fal.ai` (`FAL_KEY`)** in Wave 1?
+2. **Default Beat-Sync Behavior:** Should **`Follow Track Beat`** default to **On** whenever a Track's BPM is detected cleanly, or remain opt-in per Track?
+3. **Layer 0 `Mix Backdrop` Scope:** Start with per-`Track` `Track Visual` loops inside `01 Tracks & Sequence` (Bottom Dock), or also add an `Animate Loop` option inside `02 Background Visual` (Layer 0) in Phase 1?
