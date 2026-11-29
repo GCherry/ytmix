@@ -212,46 +212,80 @@ func parseLoopGeneratePayload(r *http.Request, maxUploadBytes int64) (loopReques
 	ct := r.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(ct)
 	if mediaType == "multipart/form-data" {
-		r.Body = http.MaxBytesReader(nil, r.Body, maxUploadBytes)
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			return loopRequestDTO{}, nil, "", fmt.Errorf("parse multipart loop request: %w", err)
+		mr, err := r.MultipartReader()
+		if err != nil {
+			return loopRequestDTO{}, nil, "", fmt.Errorf("read multipart loop request: %w", err)
 		}
 		var dto loopRequestDTO
-		if rawMeta := strings.TrimSpace(r.FormValue("options")); rawMeta != "" {
-			if err := json.Unmarshal([]byte(rawMeta), &dto); err != nil {
-				return loopRequestDTO{}, nil, "", fmt.Errorf("invalid options JSON: %w", err)
+		var fileData []byte
+		var fileName string
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
 			}
-		} else {
-			dto.ProviderID = r.FormValue("providerId")
-			dto.ModelID = r.FormValue("modelId")
-			dto.Prompt = r.FormValue("prompt")
-			dto.MotionPreset = r.FormValue("motionPreset")
-			dto.Resolution = r.FormValue("resolution")
-			dto.LayerMode = r.FormValue("layerMode")
-			dto.FollowTrackBeat = strings.EqualFold(r.FormValue("followTrackBeat"), "true")
-			if v, err := strconv.Atoi(r.FormValue("motionSubtlety")); err == nil {
-				dto.MotionSubtlety = v
+			if err != nil {
+				return loopRequestDTO{}, nil, "", fmt.Errorf("read multipart part: %w", err)
 			}
-			if v, err := strconv.ParseFloat(r.FormValue("durationSec"), 64); err == nil {
-				dto.DurationSec = v
-			}
-			if v, err := strconv.ParseFloat(r.FormValue("trackBpm"), 64); err == nil {
-				dto.TrackBPM = v
+			name := part.FormName()
+			switch name {
+			case "options":
+				raw, readErr := io.ReadAll(io.LimitReader(part, 256<<10))
+				_ = part.Close()
+				if readErr != nil {
+					return loopRequestDTO{}, nil, "", readErr
+				}
+				if len(strings.TrimSpace(string(raw))) > 0 {
+					if err := json.Unmarshal(raw, &dto); err != nil {
+						return loopRequestDTO{}, nil, "", fmt.Errorf("invalid options JSON: %w", err)
+					}
+				}
+			case "file":
+				data, readErr := io.ReadAll(io.LimitReader(part, maxUploadBytes+1))
+				_ = part.Close()
+				if readErr != nil {
+					return loopRequestDTO{}, nil, "", readErr
+				}
+				if int64(len(data)) > maxUploadBytes {
+					return loopRequestDTO{}, nil, "", fmt.Errorf("uploaded reference media exceeds %d bytes", maxUploadBytes)
+				}
+				fileData = data
+				fileName = sanitizeBaseName(part.FileName(), "ref.png")
+			default:
+				valBytes, _ := io.ReadAll(io.LimitReader(part, 16<<10))
+				_ = part.Close()
+				val := strings.TrimSpace(string(valBytes))
+				switch name {
+				case "providerId":
+					dto.ProviderID = val
+				case "modelId":
+					dto.ModelID = val
+				case "prompt":
+					dto.Prompt = val
+				case "motionPreset":
+					dto.MotionPreset = val
+				case "resolution":
+					dto.Resolution = val
+				case "layerMode":
+					dto.LayerMode = val
+				case "followTrackBeat":
+					dto.FollowTrackBeat = strings.EqualFold(val, "true")
+				case "motionSubtlety":
+					if v, convErr := strconv.Atoi(val); convErr == nil {
+						dto.MotionSubtlety = v
+					}
+				case "durationSec":
+					if v, convErr := strconv.ParseFloat(val, 64); convErr == nil {
+						dto.DurationSec = v
+					}
+				case "trackBpm":
+					if v, convErr := strconv.ParseFloat(val, 64); convErr == nil {
+						dto.TrackBPM = v
+					}
+				}
 			}
 		}
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			if errors.Is(err, http.ErrMissingFile) {
-				return dto, nil, "", nil
-			}
-			return loopRequestDTO{}, nil, "", err
-		}
-		defer func() { _ = file.Close() }()
-		data, err := io.ReadAll(io.LimitReader(file, maxUploadBytes))
-		if err != nil {
-			return loopRequestDTO{}, nil, "", err
-		}
-		return dto, data, sanitizeBaseName(header.Filename, "ref.png"), nil
+		return dto, fileData, fileName, nil
 	}
 
 	var dto loopRequestDTO
@@ -490,14 +524,21 @@ func (s *Server) executeLoopGeneration(ctx context.Context, dto loopRequestDTO, 
 	}
 	defer os.RemoveAll(stageDir)
 
-	ext := strings.ToLower(filepath.Ext(srcName))
-	if ext == "" {
+	ext, ok := render.CanonicalBackgroundExt(filepath.Ext(srcName))
+	if !ok {
 		ext = ".png"
 	}
-	stagedSrc := filepath.Join(stageDir, "source"+ext)
-	if err := os.WriteFile(stagedSrc, srcBytes, 0o600); err != nil {
+	stageRoot, err := os.OpenRoot(stageDir)
+	if err != nil {
+		return "", loopgen.GenerateResult{}, fmt.Errorf("open loop staging dir: %w", err)
+	}
+	defer func() { _ = stageRoot.Close() }()
+
+	stagedName := "source" + ext
+	if err := stageRoot.WriteFile(stagedName, srcBytes, 0o600); err != nil {
 		return "", loopgen.GenerateResult{}, fmt.Errorf("stage loop source: %w", err)
 	}
+	stagedSrc := filepath.Join(stageDir, stagedName)
 	stagedOut := filepath.Join(stageDir, "normalized_loop.mp4")
 
 	var res loopgen.GenerateResult

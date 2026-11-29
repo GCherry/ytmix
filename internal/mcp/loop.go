@@ -81,9 +81,9 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 		},
 		Annotations: &ToolAnnotations{
 			Title:          "Estimate Track Loop Cost",
-			ReadOnlyHint:   BoolPtr(true),
-			IdempotentHint: BoolPtr(true),
-			OpenWorldHint:  BoolPtr(false),
+			ReadOnlyHint:   new(true),
+			IdempotentHint: new(true),
+			OpenWorldHint:  new(false),
 		},
 	}, func(_ context.Context, raw json.RawMessage) (CallToolResult, error) {
 		var in estimateTrackLoopInput
@@ -165,10 +165,10 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 		},
 		Annotations: &ToolAnnotations{
 			Title:           "Generate Seamless Track Loop",
-			ReadOnlyHint:    BoolPtr(false),
-			DestructiveHint: BoolPtr(false),
-			IdempotentHint:  BoolPtr(true),
-			OpenWorldHint:   BoolPtr(true),
+			ReadOnlyHint:    new(false),
+			DestructiveHint: new(false),
+			IdempotentHint:  new(true),
+			OpenWorldHint:   new(true),
 		},
 	}, func(ctx context.Context, raw json.RawMessage) (CallToolResult, error) {
 		var in generateTrackLoopInput

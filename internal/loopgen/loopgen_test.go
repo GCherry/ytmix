@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,8 +66,10 @@ func TestCredentialsPrecedencePermissionsAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		t.Fatalf("expected 0600 permissions, got %o", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+			t.Fatalf("expected 0600 permissions, got %o", perm)
+		}
 	}
 
 	t.Setenv("YTMIX_GEMINI_API_KEY", "")
