@@ -1,6 +1,6 @@
 # AI Seamless Looping Track Visuals & Beat-Synced Motion
 
-**Origin:** Nov 29, 2026 — Issue [#66](https://github.com/GCherry/ytmix/issues/66) and research report [`docs/research/ai-seamless-loop-visuals.md`](../../research/ai-seamless-loop-visuals.md)
+**Origin:** Nov 29, 2026 — Issue [#66](https://github.com/GCherry/ytmix/issues/66) and research report [`docs/research/ai-seamless-loop-visuals.md`](../research/ai-seamless-loop-visuals.md)
 
 Implement seamless 3–10s animated looping visuals for both per-`Track` `Track Visual`s (Layer 1) and Mix-wide `Background Visual` / `Mix Backdrop` (Layer 0), combining zero-cost local Beat-Synced motion + FFmpeg `xfade` seam repair with BYOK Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`) in Wave 1 and `fal.ai` (`FAL_KEY`) in Wave 2, surfaced in `ytmix ui` via Option 3 (Bottom Dock inside `01 Tracks & Sequence` + `Animate Loop` inside `02 Background Visual`), CLI, and `ytmix mcp`.
 
@@ -16,13 +16,15 @@ file per the real-work skill (Section 3).
 
 **Branch:** `feature/ai-seamless-loop-visuals` off `main` (`fc19f5c`).
 
-**Domain docs:** [`GLOSSARY.md`](../../../GLOSSARY.md), [`docs/adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md`](../../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [`docs/adr/0002-embedded-http-ui-and-sse-telemetry.md`](../../adr/0002-embedded-http-ui-and-sse-telemetry.md), [`docs/adr/0004-per-track-media-segment-concat.md`](../../adr/0004-per-track-media-segment-concat.md), [`docs/research/ai-seamless-loop-visuals.md`](../../research/ai-seamless-loop-visuals.md).
+**Domain docs:** [`GLOSSARY.md`](../../GLOSSARY.md), [`docs/adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md`](../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [`docs/adr/0002-embedded-http-ui-and-sse-telemetry.md`](../adr/0002-embedded-http-ui-and-sse-telemetry.md), [`docs/adr/0004-per-track-media-segment-concat.md`](../adr/0004-per-track-media-segment-concat.md), [`docs/research/ai-seamless-loop-visuals.md`](../research/ai-seamless-loop-visuals.md).
 
 **Related skills:** `tdd` (unit & FFmpeg integration tests), `code-review` (pre-merge Standards + Spec review), `diagnosing-bugs` (FFmpeg filtergraph or provider HTTP failures).
 
 ## Open Questions
 
-_(All Wave 0–4 questions resolved or bounded cleanly by unit-tested provider adapters.)_
+| # | Question | Status / Options |
+|---|---|---|
+| Q1 | Non-square image fit inside fixed square Art Card | Pending user pick before Wave 5 implementation: **A (Recommended):** Cover (center-crop to fill square edge-to-edge, zero bars; square images uncropped) vs. **B:** Contain (fit inside square with dark studio mat). |
 
 ### Resolved
 
@@ -188,6 +190,36 @@ Status: Complete
 #### Phase Summary
 
 Completed `FalQueueProvider` (including `video_url` & Tier 3 audio-excerpt slicing) and wired multi-model selection across CLI, `ytmix ui`, and `ytmix mcp`.
+
+## Wave 5: Art Card Square Framing, Local Beat-Motion Production Wiring & Prototype Pulsing Glow
+
+Status: Not Started
+**Triggered by:** User triage on `feature/ai-seamless-loop-visuals` (`5afbdf4`) — Nov 29, 2026
+
+### Context / Triaged Root Causes (verified at `5afbdf4`)
+
+1. **Master Bug (`GenerateLocalBeatMotionLoop` dead code in production):** `cmd/ytmix/main.go:599` and `internal/ui/server.go:124-125` set `Runner = mixer.ExecCommandRunner` (non-nil); `internal/ui/handlers_loop.go:684` and `internal/mcp/loop.go:186` pass it to `mixer.GenerateLoop`; `internal/mixer/loop.go:291` (`if opts.Runner == nil`) and `internal/render/loop.go:390` (`if opts.Runner == nil || opts.FramePipeRunner != nil`) both miss, falling through to `BuildLocalAnimateLoopArgs` (`zoompan`), which ignores `EffectStyle` (`warm-glow`, `rain-mist`, `ambient-drift`, `micro-parallax`) and forces `1920x1080` with `#0b0c0e` pillarboxes.
+2. **Secondary Bug (Style re-generation fallback):** `internal/ui/handlers_loop.go:382-440` overwrites `sessionTrackMedia.filePath` with `loop_<trackId>.mp4` (`mediaKind: video`), so re-generating without re-uploading feeds the video into `mixer/loop.go:264` → `render.NormalizeLoop`, ignoring `EffectStyle` and cropping to `1920x1080`. Also `loopState.refFile` (`internal/ui/assets/app.js:3464`) is global rather than per-track, and `setStageMediaSlot` (`app.js:1465-1468`) does not call `vidEl.load()` / `vidEl.play()`.
+3. **Art Card Square Geometry & Scaling Quality:** `.stage-l1-card` (`internal/ui/assets/styles.css:1856-1877`) uses `aspect-ratio: auto; height: 58%` instead of fixed `1 / 1` (`height: 64%`); `internal/render/segments.go:526-531` and `internal/render/viz_pipe.go:251-257` use a 16:9 box (`width*62/100` × `height*62/100`) without `:flags=lanczos`; `internal/render/loop_local.go:477-495` (`blitArtwork`) uses nearest-neighbor sampling (`int(sx+0.5)`) and `scaleCoverRGBA` (`loop_local.go:160-229`) uses 2×2 bilinear instead of Lanczos3.
+4. **Prototype Pulsating Image + Border Glow:** `loop_local.go:330-331` beat zoom amplitude is ~0.25% at 40% subtlety vs. prototype's crisp `scale = 1.01 + pulse*0.024 + sin(rad)*0.008*subtlety` + warm inner radial bloom + pulsing outer border halo (`rgba(232,190,90, 0.14 + env*0.24)`, `shadowBlur: 32 + env*14`). Stage `.stage-l1-card` has a static black shadow and `segments.go` uses flat `pad=iw+16:ih+16:8:8:color=0x111316@0.85`.
+
+### Tasks
+
+- [ ] Add `FramePipeRunner render.FramePipeRunner` to `mixer.LoopOptions`, `ui.Config`, and `mcp.LoopDeps` (defaulting to `render.ExecFramePipeRunner` in production) and route `local` static-image generation through `GenerateLocalBeatMotionLoop` whenever `FramePipeRunner != nil || Runner == nil`.
+- [ ] Preserve `originalSourcePath` on `sessionTrackMedia` (`internal/ui/jobs.go`, `internal/ui/handlers_loop.go`) so regenerating with a new `EffectStyle` always starts from the static image; key `loopState.refFiles` per `track.id` and call `vidEl.load(); vidEl.play().catch(() => {})` in `setStageMediaSlot` (`internal/ui/assets/app.js`).
+- [ ] Make Art Card a fixed centered square across `loop_local.go` (square `1080x1080` output), `styles.css` (`.stage-l1-card { height: 64%; aspect-ratio: 1 / 1; overflow: hidden; }`), `segments.go`, and `viz_pipe.go` (`cardSize := evenDim(height * 64 / 100)` with `:flags=lanczos`), honoring Q1 for non-square inputs.
+- [ ] Upgrade `loop_local.go` scaling quality: Lanczos3 static resize + bilinear/bicubic sub-pixel `blitArtwork` (replacing nearest-neighbor).
+- [ ] Match prototype's beat-synced pulsating image (`+2.4%` downbeat pop + inner bloom) and pulsing style-colored outer border glow in `loop_local.go`, Stage Preview (`app.js`/`styles.css`), and final segmented FFmpeg render (`segments.go`/`viz_pipe.go`), making all 4 styles (`warm-glow`, `rain-mist`, `ambient-drift`, `micro-parallax`) unmistakably distinct.
+- [ ] Add integration tests in `internal/ui/handlers_loop_test.go` and `internal/render/loop_local_test.go` verifying distinct rendered frames per style, square Art Card dimensions, and re-generation from preserved static source; verify with real `ffmpeg`/`ffprobe` check.
+
+#### Verification Plan
+
+- `gofmt -l .`
+- `go vet ./...`
+- `golangci-lint run`
+- `go test ./...`
+- `node --check internal/ui/assets/app.js`
+- Real `ffmpeg`/`ffprobe` verification of square Art Card dimensions and 4-style pixel-diff output.
 
 ## Final Recap
 
