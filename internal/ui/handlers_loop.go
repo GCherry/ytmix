@@ -23,6 +23,7 @@ type loopRequestDTO struct {
 	ModelID           string  `json:"modelId"`
 	Prompt            string  `json:"prompt"`
 	MotionPreset      string  `json:"motionPreset"`
+	EffectStyle       string  `json:"effectStyle"`
 	MotionSubtlety    int     `json:"motionSubtlety"`
 	DurationSec       float64 `json:"durationSec"`
 	Resolution        string  `json:"resolution"`
@@ -259,6 +260,8 @@ func parseLoopGeneratePayload(w http.ResponseWriter, r *http.Request, maxUploadB
 					dto.Prompt = val
 				case "motionPreset":
 					dto.MotionPreset = val
+				case "effectStyle":
+					dto.EffectStyle = val
 				case "resolution":
 					dto.Resolution = val
 				case "layerMode":
@@ -413,14 +416,19 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		if effBPM <= 0 {
 			effBPM = res.DetectedBPM
 		}
+		mediaW := res.Width
+		mediaH := res.Height
+		if mediaW <= 0 || mediaH <= 0 {
+			mediaW, mediaH = 1920, 1080
+		}
 		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, sessionTrackMedia{
 			source:         "upload",
 			filePath:       destPath,
 			mediaKind:      render.BackgroundKindVideo,
 			mediaName:      destName,
 			mediaFPS:       render.DefaultLoopFPS,
-			mediaWidth:     1920,
-			mediaHeight:    1080,
+			mediaWidth:     mediaW,
+			mediaHeight:    mediaH,
 			layerMode:      layerMode,
 			layerPinned:    true,
 			beatReactive:   dto.FollowTrackBeat,
@@ -653,6 +661,8 @@ func (s *Server) runMixerLoopGenerate(
 		ModelID:           dto.ModelID,
 		Prompt:            dto.Prompt,
 		MotionPreset:      dto.MotionPreset,
+		EffectStyle:       dto.EffectStyle,
+		LayerMode:         dto.LayerMode,
 		MotionSubtlety:    dto.MotionSubtlety,
 		DurationSec:       dto.DurationSec,
 		Resolution:        dto.Resolution,

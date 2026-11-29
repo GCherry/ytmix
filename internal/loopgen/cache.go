@@ -74,6 +74,8 @@ func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) str
 	writeField("model", strings.TrimSpace(req.ModelID))
 	writeField("prompt", strings.TrimSpace(req.Prompt))
 	writeField("preset", string(NormalizeMotionPreset(req.MotionPreset, req.MotionSubtlety)))
+	writeField("effect_style", strings.ToLower(strings.TrimSpace(req.EffectStyle)))
+	writeField("layer_mode", strings.ToLower(strings.TrimSpace(req.LayerMode)))
 	writeField("subtlety", fmt.Sprintf("%d", req.MotionSubtlety))
 	writeField("duration", fmt.Sprintf("%.2f", ClampDurationSec(req.DurationSec)))
 	writeField("resolution", NormalizeResolution(req.Resolution))

@@ -36,6 +36,16 @@ func TestCacheDeterminismAndRoundTrip(t *testing.T) {
 	if k1 != k2 || k1 == k3 {
 		t.Fatalf("unexpected cache keys: k1=%s k2=%s k3=%s", k1, k2, k3)
 	}
+	reqStyle := req
+	reqStyle.EffectStyle = "rain-mist"
+	if ComputeCacheKey(reqStyle, []byte("img-a"), nil) == k1 {
+		t.Fatal("expected EffectStyle change to produce a distinct cache key")
+	}
+	reqCard := req
+	reqCard.LayerMode = "card"
+	if ComputeCacheKey(reqCard, []byte("img-a"), nil) == k1 {
+		t.Fatal("expected LayerMode change to produce a distinct cache key")
+	}
 
 	if _, _, ok := cache.Lookup(k1); ok {
 		t.Fatalf("expected cache miss before Store")

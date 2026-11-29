@@ -237,4 +237,22 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 	if lp, _, err := localSrv.store.getSessionBackdropLoop(localSess); err != nil || lp == "" {
 		t.Fatalf("expected session backdrop loop registered after generation, got path=%q err=%v", lp, err)
 	}
+
+	// 4. Local track loop with custom BPM, Warm Glow effectStyle, and Art Card framing.
+	body4, ct4 := makeMultipart(t, `{"providerId":"local","effectStyle":"warm-glow","motionSubtlety":65,"followTrackBeat":true,"trackBpm":92,"layerMode":"card"}`)
+	req4 := httptest.NewRequest(http.MethodPost, "/api/sessions/"+localSess+"/tracks/t1/loop/generate", body4)
+	req4.RemoteAddr = "127.0.0.1:44321"
+	req4.Header.Set("Content-Type", ct4)
+	rr4 := httptest.NewRecorder()
+	localSrv.Handler().ServeHTTP(rr4, req4)
+	if rr4.Code != http.StatusOK {
+		t.Fatalf("expected 200 for local track loop with custom BPM, got %d (%s)", rr4.Code, rr4.Body.String())
+	}
+	var trackResp loopGenerateResponseDTO
+	if err := json.Unmarshal(rr4.Body.Bytes(), &trackResp); err != nil {
+		t.Fatalf("decode track loop response: %v", err)
+	}
+	if trackResp.TrackBPM != 92 || trackResp.LayerMode != "card" || !trackResp.BeatReactive {
+		t.Fatalf("unexpected track loop response: %+v", trackResp)
+	}
 }

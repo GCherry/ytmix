@@ -46,6 +46,8 @@ type GenerateRequest struct {
 	RefAudioBytes     []byte       `json:"-"`
 	Prompt            string       `json:"prompt"`
 	MotionPreset      MotionPreset `json:"motionPreset"`
+	EffectStyle       string       `json:"effectStyle,omitempty"`
+	LayerMode         string       `json:"layerMode,omitempty"`
 	MotionSubtlety    int          `json:"motionSubtlety"` // 0..100
 	DurationSec       float64      `json:"durationSec"`    // 3..10s
 	Resolution        string       `json:"resolution"`     // "720p" or "1080p"

@@ -3451,11 +3451,19 @@
     const dock = $("track-loop-dock");
     if (!dock) return;
 
+    const styleDescriptions = {
+      "warm-glow": "Pulsing warm outer halo + beat-synced inner glow dots",
+      "rain-mist": "Seamless diagonal rain streaks + cool beat-reactive mist",
+      "ambient-drift": "Floating mint dust motes + soft outer halo pulse",
+      "micro-parallax": "Clean minimal breathe + subtle micro-parallax (no dots)",
+    };
+
     const loopState = {
       mode: "static",
-      preset: "gentle",
+      effectStyle: "warm-glow",
       refFile: null,
       bpmCache: Object.create(null),
+      bpmOverrides: Object.create(null),
       selectedTrackId: null,
       lastTrackEstimateKey: "",
       lastTrackEstimateUsd: 0,
@@ -3469,10 +3477,83 @@
       return { providerId: parts[0] || "local", modelId: parts[1] || "" };
     };
 
+    const snapLoopDurationForBPM = (bpm) => {
+      if (!bpm || bpm < 30 || bpm > 260) return { beats: 0, dur: 6.0 };
+      const beatSec = 60 / bpm;
+      const candidates = [8, 4, 16, 12, 6];
+      for (let i = 0; i < candidates.length; i += 1) {
+        const d = candidates[i] * beatSec;
+        if (d >= 3.0 && d <= 10.0) {
+          return { beats: candidates[i], dur: Math.round(d * 100) / 100 };
+        }
+      }
+      const clamped = Math.max(3.0, Math.min(10.0, Math.round(8 * beatSec * 100) / 100));
+      return { beats: Math.max(2, Math.round(clamped / beatSec)), dur: clamped };
+    };
+
     const getActiveTrack = () => {
       if (!state.tracks || state.tracks.length === 0) return null;
       const idx = Math.max(0, Math.min(state.selectedTrackIdx || 0, state.tracks.length - 1));
       return state.tracks[idx] || null;
+    };
+
+    const effectiveTrackBPM = (tr) => {
+      if (!tr) return 0;
+      const ov = loopState.bpmOverrides[tr.id];
+      if (typeof ov === "number" && ov >= 40 && ov <= 220) return ov;
+      const cached = loopState.bpmCache[tr.id];
+      if (cached && Number(cached.bpm) > 0) return Number(cached.bpm);
+      return Number(tr.trackBpm) || 0;
+    };
+
+    const syncPromptVisibility = () => {
+      const eng = parseEngine($("track-loop-engine").value);
+      const promptEl = $("track-loop-prompt");
+      const descEl = $("track-loop-style-desc");
+      const isLocal = eng.providerId === "local";
+      if (promptEl) promptEl.hidden = isLocal;
+      if (descEl) descEl.hidden = !isLocal;
+    };
+
+    const applyTrackBPMDisplay = (tr) => {
+      const badge = $("track-loop-bpm-badge");
+      const bpmInput = $("track-loop-bpm-input");
+      const resetBtn = $("track-loop-bpm-reset");
+      const beatToggle = $("track-loop-beat-toggle");
+      if (!tr) {
+        if (bpmInput) bpmInput.value = "";
+        if (resetBtn) resetBtn.hidden = true;
+        if (badge) badge.textContent = "Select a Track";
+        return;
+      }
+      const ov = loopState.bpmOverrides[tr.id];
+      const detected = loopState.bpmCache[tr.id];
+      const hasOverride = typeof ov === "number" && ov >= 40 && ov <= 220;
+      if (resetBtn) resetBtn.hidden = !hasOverride;
+
+      if (hasOverride) {
+        if (bpmInput && document.activeElement !== bpmInput) bpmInput.value = String(Math.round(ov));
+        const snapped = snapLoopDurationForBPM(ov);
+        if (badge) badge.textContent = `${snapped.beats} beats = ${snapped.dur}s (custom)`;
+        if (beatToggle && beatToggle.checked) {
+          $("track-loop-duration").value = String(snapped.dur);
+        }
+        return;
+      }
+
+      if (detected) {
+        const rounded = detected.bpm > 0 ? Math.round(detected.bpm) : "";
+        if (bpmInput && document.activeElement !== bpmInput) bpmInput.value = rounded ? String(rounded) : "";
+        if (badge) {
+          badge.textContent = detected.highConfidence
+            ? `${detected.snappedBeats} beats = ${detected.snappedDurationSec}s`
+            : "Ambient (edit BPM to lock)";
+        }
+        if (beatToggle) beatToggle.checked = !!detected.highConfidence;
+        if (detected.highConfidence && detected.snappedDurationSec >= 3) {
+          $("track-loop-duration").value = String(detected.snappedDurationSec);
+        }
+      }
     };
 
     const waitForLoopJobSSE = (eventsUrl, statusEl) => new Promise((resolve, reject) => {
@@ -3569,15 +3650,8 @@
     const ensureTrackBPM = async (tr) => {
       if (!tr || !state.sessionId) return;
       const badge = $("track-loop-bpm-badge");
-      if (loopState.bpmCache[tr.id]) {
-        const b = loopState.bpmCache[tr.id];
-        badge.textContent = b.highConfidence
-          ? `${Math.round(b.bpm)} BPM · ${b.snappedBeats} beats = ${b.snappedDurationSec}s`
-          : "Free-run (ambient)";
-        $("track-loop-beat-toggle").checked = !!b.highConfidence;
-        if (b.highConfidence && b.snappedDurationSec >= 3) {
-          $("track-loop-duration").value = String(b.snappedDurationSec);
-        }
+      if (loopState.bpmOverrides[tr.id] || loopState.bpmCache[tr.id]) {
+        applyTrackBPMDisplay(tr);
         return;
       }
       badge.textContent = "Detecting BPM…";
@@ -3586,21 +3660,15 @@
           method: "POST",
         });
         if (!resp.ok) {
-          badge.textContent = "Free-run";
+          badge.textContent = "Enter BPM or free-run";
           return;
         }
         const b = await resp.json();
         loopState.bpmCache[tr.id] = b;
-        badge.textContent = b.highConfidence
-          ? `${Math.round(b.bpm)} BPM · ${b.snappedBeats} beats = ${b.snappedDurationSec}s`
-          : "Free-run (ambient)";
-        $("track-loop-beat-toggle").checked = !!b.highConfidence;
-        if (b.highConfidence && b.snappedDurationSec >= 3) {
-          $("track-loop-duration").value = String(b.snappedDurationSec);
-        }
+        applyTrackBPMDisplay(tr);
         refreshTrackEstimate(true);
       } catch (_) {
-        badge.textContent = "Free-run";
+        badge.textContent = "Enter BPM or free-run";
       }
     };
 
@@ -3620,10 +3688,12 @@
       const label = $("loop-dock-track-label");
       const btn = $("track-loop-generate-btn");
       syncDockFraming(tr);
+      syncPromptVisibility();
       if (!tr) {
         label.textContent = "Select a Track above";
         btn.disabled = true;
         loopState.selectedTrackId = null;
+        applyTrackBPMDisplay(null);
         return;
       }
       label.textContent = `Track ${state.selectedTrackIdx + 1}: ${tr.displayTitle || tr.fileName || tr.id}`;
@@ -3672,9 +3742,44 @@
 
     dock.querySelectorAll(".loop-preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        loopState.preset = btn.dataset.preset || "gentle";
+        loopState.effectStyle = btn.dataset.style || "warm-glow";
         dock.querySelectorAll(".loop-preset-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
+        const descEl = $("track-loop-style-desc");
+        if (descEl) {
+          descEl.textContent = styleDescriptions[loopState.effectStyle] || styleDescriptions["warm-glow"];
+        }
       });
+    });
+
+    const bpmInput = $("track-loop-bpm-input");
+    if (bpmInput) {
+      bpmInput.addEventListener("input", () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        const val = parseFloat(bpmInput.value);
+        if (!Number.isFinite(val) || val < 40 || val > 220) return;
+        loopState.bpmOverrides[tr.id] = val;
+        $("track-loop-beat-toggle").checked = true;
+        applyTrackBPMDisplay(tr);
+        refreshTrackEstimate(true);
+      });
+    }
+
+    const bpmReset = $("track-loop-bpm-reset");
+    if (bpmReset) {
+      bpmReset.addEventListener("click", () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        delete loopState.bpmOverrides[tr.id];
+        applyTrackBPMDisplay(tr);
+        refreshTrackEstimate(true);
+      });
+    }
+
+    $("track-loop-beat-toggle").addEventListener("change", () => {
+      const tr = getActiveTrack();
+      if (tr) applyTrackBPMDisplay(tr);
+      refreshTrackEstimate(true);
     });
 
     $("track-loop-file-input").addEventListener("change", (e) => {
@@ -3686,7 +3791,10 @@
     $("track-loop-subtlety").addEventListener("input", () => {
       $("track-loop-subtlety-val").textContent = `${$("track-loop-subtlety").value}%`;
     });
-    $("track-loop-engine").addEventListener("change", () => refreshTrackEstimate(true));
+    $("track-loop-engine").addEventListener("change", () => {
+      syncPromptVisibility();
+      refreshTrackEstimate(true);
+    });
     $("track-loop-duration").addEventListener("change", () => refreshTrackEstimate(true));
 
     $("track-loop-generate-btn").addEventListener("click", async () => {
@@ -3695,7 +3803,7 @@
       const statusEl = $("track-loop-status");
       const btn = $("track-loop-generate-btn");
       const eng = parseEngine($("track-loop-engine").value);
-      const bpmInfo = loopState.bpmCache[tr.id] || {};
+      const activeBPM = effectiveTrackBPM(tr);
       await refreshTrackEstimate(false);
       let confirmCostUsd = 0;
       if (eng.providerId !== "local" && loopState.lastTrackEstimateUsd > 0) {
@@ -3708,14 +3816,14 @@
         providerId: eng.providerId,
         modelId: eng.modelId,
         prompt: $("track-loop-prompt").value.trim(),
-        motionPreset: loopState.preset,
-        motionSubtlety: parseInt($("track-loop-subtlety").value, 10) || 40,
+        effectStyle: loopState.effectStyle,
+        motionSubtlety: parseInt($("track-loop-subtlety").value, 10) || 45,
         durationSec: parseFloat($("track-loop-duration").value) || 6.0,
         resolution: "1080p",
         lockStartEndFrame: $("track-loop-lock-frames").checked,
         autoSeamPolish: $("track-loop-seam-polish").checked,
         followTrackBeat: $("track-loop-beat-toggle").checked,
-        trackBpm: bpmInfo.bpm || 0,
+        trackBpm: activeBPM,
         layerMode: effectiveTrackLayerMode(tr) === "card" ? "card" : "fullscreen",
         confirmCostUsd,
       };
@@ -3744,12 +3852,12 @@
         tr.explicitEmpty = false;
         tr.isLoop = true;
         tr.beatReactive = Boolean(data.beatReactive);
-        tr.trackBpm = Number(data.trackBpm || bpmInfo.bpm || 0);
+        tr.trackBpm = Number(data.trackBpm || activeBPM || 0);
         state.perTrackEnabled = true;
 
         statusEl.textContent = data.fromCache
-          ? `Loaded cached ${data.durationSec}s loop ($0.00).`
-          : `Attached ${data.durationSec}s seamless loop (${data.providerId}).`;
+          ? `Loaded cached ${data.durationSec}s ${loopState.effectStyle} loop ($0.00).`
+          : `Attached ${data.durationSec}s ${loopState.effectStyle} loop (${data.providerId}).`;
         renderAll();
       } catch (err) {
         statusEl.textContent = `Loop error: ${err.message}`;
@@ -3777,6 +3885,7 @@
           return;
         }
         const eng = parseEngine($("backdrop-loop-engine").value);
+        const bgStyle = ($("backdrop-loop-style") && $("backdrop-loop-style").value) || "warm-glow";
         await refreshBackdropEstimate(false);
         let confirmCostUsd = 0;
         if (eng.providerId !== "local" && loopState.lastBackdropEstimateUsd > 0) {
@@ -3792,9 +3901,11 @@
           fd.append("options", JSON.stringify({
             providerId: eng.providerId,
             modelId: eng.modelId,
+            effectStyle: bgStyle,
             prompt: $("backdrop-loop-prompt").value.trim(),
             durationSec: 6.0,
             resolution: "1080p",
+            layerMode: "fullscreen",
             confirmCostUsd,
           }));
           fd.append("file", file);
@@ -3812,7 +3923,7 @@
           state.backdropLoopActive = true;
           statusEl.textContent = data.fromCache
             ? `Layer 0 Mix Backdrop loop loaded from cache (${data.durationSec}s · $0.00).`
-            : `Layer 0 Mix Backdrop loop active (${data.durationSec}s · ${data.providerId}).`;
+            : `Layer 0 Mix Backdrop loop active (${data.durationSec}s · ${bgStyle}).`;
           renderAll();
         } catch (err) {
           statusEl.textContent = `Backdrop loop error: ${err.message}`;

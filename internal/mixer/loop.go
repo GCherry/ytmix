@@ -20,6 +20,8 @@ type LoopRequest struct {
 	ModelID           string
 	Prompt            string
 	MotionPreset      string
+	EffectStyle       string
+	LayerMode         string
 	MotionSubtlety    int
 	DurationSec       float64
 	Resolution        string
@@ -52,6 +54,8 @@ type LoopResult struct {
 	ProviderID     string
 	ModelID        string
 	DurationSec    float64
+	Width          int
+	Height         int
 	CostUSD        float64
 	CacheKey       string
 	FromCache      bool
@@ -188,6 +192,8 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		ModelID:           strings.TrimSpace(req.ModelID),
 		Prompt:            req.Prompt,
 		MotionPreset:      loopgen.NormalizeMotionPreset(loopgen.MotionPreset(req.MotionPreset), req.MotionSubtlety),
+		EffectStyle:       string(render.NormalizeLocalLoopStyle(req.EffectStyle)),
+		LayerMode:         strings.ToLower(strings.TrimSpace(req.LayerMode)),
 		MotionSubtlety:    req.MotionSubtlety,
 		DurationSec:       dur,
 		Resolution:        loopgen.NormalizeResolution(req.Resolution),
@@ -248,6 +254,8 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 	stagedOut := filepath.Join(stageDir, "normalized_loop.mp4")
 
 	var genRes loopgen.GenerateResult
+	outW, outH := 1920, 1080
+	preserveAspect := strings.EqualFold(strings.TrimSpace(req.LayerMode), string(render.LayerArtCard))
 	switch provID {
 	case loopgen.LocalProviderID:
 		if onProgress != nil {
@@ -268,16 +276,25 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 				return LoopResult{}, err
 			}
 		} else {
-			if err := render.GenerateLocalAnimatedLoop(ctx, render.LocalAnimateLoopOptions{
+			localOpts := render.LocalAnimateLoopOptions{
 				InputPath:       stagedSrc,
 				OutputPath:      stagedOut,
 				DurationSec:     dur,
+				EffectStyle:     render.NormalizeLocalLoopStyle(req.EffectStyle),
 				MotionSubtlety:  req.MotionSubtlety,
+				PreserveAspect:  preserveAspect,
 				FollowTrackBeat: followBeat,
 				TrackBPM:        bpm,
 				GOOS:            opts.GOOS,
-				Runner:          runner,
-			}); err != nil {
+				Runner:          opts.Runner,
+			}
+			if opts.Runner == nil {
+				w, h, beatErr := render.GenerateLocalBeatMotionLoop(ctx, localOpts)
+				if beatErr != nil {
+					return LoopResult{}, beatErr
+				}
+				outW, outH = w, h
+			} else if err := render.GenerateLocalAnimatedLoop(ctx, localOpts); err != nil {
 				return LoopResult{}, err
 			}
 		}
@@ -346,6 +363,8 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		ProviderID:     genRes.ProviderID,
 		ModelID:        genRes.ModelID,
 		DurationSec:    genRes.DurationSec,
+		Width:          outW,
+		Height:         outH,
 		CostUSD:        genRes.CostUSD,
 		CacheKey:       cacheKey,
 		FromCache:      false,

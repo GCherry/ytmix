@@ -54,13 +54,16 @@ type LocalAnimateLoopOptions struct {
 	Height          int
 	FPS             int
 	DurationSec     float64
-	MotionSubtlety  int     // 0..100 (clamped; default 40)
-	FollowTrackBeat bool    // snaps breathing cycle to musical beats when TrackBPM > 0
-	TrackBPM        float64 // detected BPM of matched Track
+	EffectStyle     LocalLoopStyle // warm-glow (default), rain-mist, ambient-drift, micro-parallax
+	MotionSubtlety  int            // 0..100 (clamped; default 40)
+	PreserveAspect  bool           // preserve source image aspect ratio (Art Card framing)
+	FollowTrackBeat bool           // snaps breathing & glow cycle to musical beats when TrackBPM > 0
+	TrackBPM        float64        // detected or user-overridden BPM of matched Track
 	EncoderArgs     []string
 	GOOS            string
 	Encoder         *EncoderInfo
 	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
+	FramePipeRunner FramePipeRunner
 }
 
 // BuildLoopNormalizeArgs builds pure FFmpeg CLI arguments that normalize an AI-generated or
@@ -323,10 +326,10 @@ func BuildLocalAnimateLoopArgs(opts LocalAnimateLoopOptions) ([]string, error) {
 		totalFrames = fps
 	}
 
-	// Optical zoom amplitude (0.010 .. 0.045) and micro-pan drift (4 .. 22 px) — strictly periodic over totalFrames.
-	zoomAmp := 0.010 + 0.035*normSub
-	driftX := 4.0 + 18.0*normSub
-	driftY := 3.0 + 12.0*normSub
+	// Optical zoom amplitude (0.004 .. 0.018) and micro-pan drift (2 .. 10 px) — strictly periodic over totalFrames.
+	zoomAmp := 0.004 + 0.014*normSub
+	driftX := 2.0 + 8.0*normSub
+	driftY := 1.5 + 6.0*normSub
 
 	// If FollowTrackBeat is active with a valid BPM, add a subtle secondary harmonic aligned to musical beats.
 	cycles := 1.0
@@ -338,17 +341,21 @@ func BuildLocalAnimateLoopArgs(opts LocalAnimateLoopOptions) ([]string, error) {
 		}
 	}
 
-	// Oversize source slightly so zoompan never introduces border artifacts.
-	workW := evenDim(int(math.Round(float64(width) * 1.10)))
-	workH := evenDim(int(math.Round(float64(height) * 1.10)))
+	// Slight 2% overscan (not 10%) so zoompan never introduces border artifacts or crops the subject.
+	workW := evenDim(int(math.Round(float64(width) * 1.02)))
+	workH := evenDim(int(math.Round(float64(height) * 1.02)))
 
 	zoomExpr := fmt.Sprintf("1+%.4f*(0.5-0.5*cos(2*PI*%.0f*on/%d))", zoomAmp, cycles, totalFrames)
 	xExpr := fmt.Sprintf("iw/2-(iw/zoom/2)+%.2f*sin(2*PI*on/%d)", driftX, totalFrames)
 	yExpr := fmt.Sprintf("ih/2-(ih/zoom/2)+%.2f*cos(2*PI*on/%d)", driftY, totalFrames)
 
+	scaleFilter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", workW, workH, workW, workH)
+	if opts.PreserveAspect {
+		scaleFilter = fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=0x0b0c0e", workW, workH, workW, workH)
+	}
+
 	vf := strings.Join([]string{
-		fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase", workW, workH),
-		fmt.Sprintf("crop=%d:%d", workW, workH),
+		scaleFilter,
 		fmt.Sprintf("zoompan=z='%s':x='%s':y='%s':d=%d:s=%dx%d:fps=%d", zoomExpr, xExpr, yExpr, totalFrames, width, height, fps),
 		"setsar=1",
 		"format=yuv420p",
@@ -374,18 +381,20 @@ func BuildLocalAnimateLoopArgs(opts LocalAnimateLoopOptions) ([]string, error) {
 }
 
 // GenerateLocalAnimatedLoop executes FFmpeg to render a zero-cost seamless animated loop from a static image.
+// In production (when no mock command Runner is injected), it uses the pure-Go beat-synced RGBA renderer
+// (GenerateLocalBeatMotionLoop) for aspect-preserving framing and real pulsing outer/inner glow effects.
 func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runner := opts.Runner
-	if runner == nil {
-		runner = defaultCommandRunner
+	if opts.Runner == nil || opts.FramePipeRunner != nil {
+		_, _, err := GenerateLocalBeatMotionLoop(ctx, opts)
+		return err
 	}
 	if len(opts.EncoderArgs) == 0 {
 		enc := opts.Encoder
 		if enc == nil {
-			detected := DetectEncoder(ctx, opts.GOOS, runner)
+			detected := DetectEncoder(ctx, opts.GOOS, opts.Runner)
 			enc = &detected
 		}
 		opts.EncoderArgs = enc.Args
@@ -394,7 +403,7 @@ func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions
 	if err != nil {
 		return err
 	}
-	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := opts.Runner(ctx, "ffmpeg", args...); err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
 			return fmt.Errorf("generate local animated loop failed: %w: %s", err, detail)
