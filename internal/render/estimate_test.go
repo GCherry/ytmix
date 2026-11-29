@@ -358,6 +358,41 @@ func TestEstimateMix(t *testing.T) {
 		if estSkewed.VideoSec <= est4Equal.VideoSec*1.8 {
 			t.Fatalf("expected skewed 900s+3x100s (%v) >> balanced 4x300s (%v)", estSkewed.VideoSec, est4Equal.VideoSec)
 		}
+
+		// Layer0Media video backdrop inherits in.BG 4K/60fps weight on backdrop segments and keeps bucket at 1080p.
+		l0Video := Layer0Spec{
+			Mode:       Layer0Media,
+			BGKind:     BackgroundKindVideo,
+			Visualizer: VisualizerConfig{Resolution: Resolution4K}, // should be ignored for Layer0Media
+		}
+		if gotBucket := SegmentedCalibrationBucket(l0Video, 30); gotBucket != "video-1080p" {
+			t.Fatalf("SegmentedCalibrationBucket(Layer0Media) = %q, want video-1080p", gotBucket)
+		}
+		estL0HD := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 30, Width: 1920, Height: 1080},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 300, LayerMode: LayerBackdrop}},
+		}, nil)
+		estL04K60 := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 60, Width: 3840, Height: 2160},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 300, LayerMode: LayerBackdrop}},
+		}, nil)
+		if estL04K60.VideoSec <= estL0HD.VideoSec*2.0 {
+			t.Fatalf("expected 4K 60fps Layer0 video backdrop (%v) > 2x 1080p 30fps (%v)", estL04K60.VideoSec, estL0HD.VideoSec)
+		}
 	})
 
 	t.Run("Segmented estimation sums per-segment render estimates and respects uniform FPS", func(t *testing.T) {

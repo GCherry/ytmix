@@ -164,16 +164,29 @@ func TestETATrackerStep2AndStep5Convergence(t *testing.T) {
 		}
 	})
 
-	t.Run("Step 5 segmented adapts live ETA from actual wall time and weighted progress", func(t *testing.T) {
+	t.Run("Step 5 segmented adapts live ETA across segment and concat phases", func(t *testing.T) {
 		tr := &etaTracker{
-			est:         render.MixEstimate{VideoSec: 60.0},
+			est:         render.MixEstimate{VideoSec: 60.0, MixDurationSec: 600.0},
 			mixDuration: 600.0,
 			renderStart: time.Now().Add(-30 * time.Second),
 		}
-		// 25% done in 30s elapsed -> total ~120s, remaining ~90s (NOT static 60*(1-0.25)=45s).
-		rem := tr.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.25})
-		if math.Abs(rem-90.0) > 2.0 {
-			t.Fatalf("segmented live ETA = %.2fs, want ~90.0s", rem)
+		// Fraction=0.46 is 50% of the 0.92 segment phase in 30s elapsed -> ~30s seg remaining + ~1.35s concat = ~31.35s.
+		remMid := tr.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.46})
+		if math.Abs(remMid-31.35) > 2.0 {
+			t.Fatalf("segmented mid-phase ETA = %.2fs, want ~31.35s", remMid)
+		}
+		// At the end of segment rendering (Fraction=0.92), remaining time should be ~concat (~1.35s), NOT 8% of elapsed.
+		remEndSeg := tr.updateSegmented(render.ProgressUpdate{Substage: "segment_0003", Fraction: 0.92})
+		if remEndSeg > 3.0 {
+			t.Fatalf("segmented end-of-segments ETA = %.2fs, want ~1.35s (concat only)", remEndSeg)
+		}
+		// During concat substage with speed=300x and 300s/600s done -> 1.0s remaining.
+		remConcat := tr.updateSegmented(render.ProgressUpdate{Substage: "concat", Fraction: 0.96, OutTimeSec: 300.0, Speed: "300.0x"})
+		if math.Abs(remConcat-1.0) > 0.2 {
+			t.Fatalf("segmented concat ETA = %.2fs, want ~1.0s", remConcat)
+		}
+		if remDone := tr.updateSegmented(render.ProgressUpdate{Substage: "concat", Fraction: 1.0, Done: true}); remDone != 0 {
+			t.Fatalf("segmented concat done ETA = %.2fs, want 0", remDone)
 		}
 	})
 }

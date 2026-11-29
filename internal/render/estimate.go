@@ -83,7 +83,10 @@ func SegmentedCalibrationKey(encoderName, bucket string) string {
 // SegmentedCalibrationBucket returns the canonical calibration bucket string for a segmented Mix.
 func SegmentedCalibrationBucket(layer0 Layer0Spec, uniformFPS int) string {
 	l0Mode := normalizeLayer0Mode(layer0.Mode)
-	res := normalizeResolution(layer0.Visualizer.Resolution)
+	res := Resolution1080p
+	if l0Mode == Layer0Visualizer || l0Mode == Layer0Black {
+		res = normalizeResolution(layer0.Visualizer.Resolution)
+	}
 	switch {
 	case uniformFPS <= 2:
 		return "still-2fps"
@@ -358,12 +361,22 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 
 		case segUsesVideo:
 			priorB := pathBPriorSpeed(enc, fCPU)
+			srcFPS := seg.MediaFPS
+			srcPixels := seg.MediaWidth * seg.MediaHeight
+			if usesLayer0 && l0IsVideo {
+				if in.BG.FPS > srcFPS {
+					srcFPS = in.BG.FPS
+				}
+				if bgPixels := in.BG.Width * in.BG.Height; bgPixels > srcPixels {
+					srcPixels = bgPixels
+				}
+			}
 			fpsScale := float64(uniformFPS) / 30.0
-			if seg.MediaFPS > 30.0 {
-				fpsScale = seg.MediaFPS / 30.0
+			if srcFPS > 30.0 {
+				fpsScale = srcFPS / 30.0
 			}
 			resMult := 1.0
-			if seg.MediaWidth*seg.MediaHeight >= 3840*2160 {
+			if srcPixels >= 3840*2160 {
 				resMult = 1.35
 			}
 			segWork = dur * fpsScale * resMult * cardCompositeMult

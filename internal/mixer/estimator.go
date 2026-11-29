@@ -326,18 +326,15 @@ func (t *etaTracker) updateNormalize(completed, total int, tracks []Track, now t
 	if total <= 0 {
 		return math.Max(0, t.est.PointSec)
 	}
-	var completedAudioSec, totalAudioSec float64
-	for i, tr := range tracks {
+	var totalAudioSec float64
+	for _, tr := range tracks {
 		totalAudioSec += tr.Duration
-		if i < completed {
-			completedAudioSec += tr.Duration
-		}
 	}
+	frac := clamp01(float64(completed) / float64(total))
 	if totalAudioSec <= 0 {
-		frac := float64(completed) / float64(total)
 		return math.Max(0, t.est.NormalizeSec*(1.0-frac)+t.est.MergeSec+t.est.VideoSec)
 	}
-	frac := clamp01(completedAudioSec / totalAudioSec)
+	completedAudioSec := totalAudioSec * frac
 	preNormRem := math.Max(0, t.est.NormalizeSec*(1.0-frac))
 	remNorm := preNormRem
 
@@ -456,22 +453,38 @@ func (t *etaTracker) update(u render.ProgressUpdate) float64 {
 }
 
 func (t *etaTracker) updateSegmented(u render.ProgressUpdate) float64 {
+	const segStageMaxFrac = 0.92
 	now := time.Now()
 	frac := clamp01(u.Fraction)
-	preRem := math.Max(0, t.est.VideoSec*(1.0-frac))
-	if u.Done && u.Substage == "concat" {
-		return 0
+	targetDur := t.mixDuration
+	if targetDur <= 0 {
+		targetDur = t.est.MixDurationSec
 	}
+	estConcatSec := 0.15 + targetDur/500.0
+	if u.Substage == "concat" {
+		if u.Done {
+			return 0
+		}
+		if sp, ok := render.ParseFFmpegSpeed(u.Speed); ok && targetDur > 0 {
+			return math.Max(0, (targetDur-u.OutTimeSec)/sp)
+		}
+		concatFrac := clamp01((frac - segStageMaxFrac) / (1.0 - segStageMaxFrac))
+		return math.Max(0, estConcatSec*(1.0-concatFrac))
+	}
+
+	segFrac := clamp01(frac / segStageMaxFrac)
+	preSegSec := math.Max(0, t.est.VideoSec-estConcatSec)
+	preRem := preSegSec*(1.0-segFrac) + estConcatSec
 	if t.renderStart.IsZero() {
 		return preRem
 	}
 	elapsed := now.Sub(t.renderStart).Seconds()
 	t.renderWallSec = elapsed
-	if frac < 0.02 || elapsed <= 0.3 {
+	if segFrac < 0.02 || elapsed <= 0.3 {
 		return preRem
 	}
-	liveRem := math.Max(0, elapsed*(1.0-frac)/frac)
-	blend := clamp01((frac - 0.02) / 0.06)
+	liveRem := math.Max(0, elapsed*(1.0-segFrac)/segFrac) + estConcatSec
+	blend := clamp01((segFrac - 0.02) / 0.06)
 	return (1.0-blend)*preRem + blend*liveRem
 }
 

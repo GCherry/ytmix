@@ -284,10 +284,11 @@ func runAudioMerge(
 		progressArgs := make([]string, 0, len(args)+2)
 		progressArgs = append(progressArgs, "-progress", "pipe:1")
 		progressArgs = append(progressArgs, args...)
-		var cur MergeProgress
+		var state audioProgressParser
 		return streamRunner(ctx, func(line string) {
-			if parseAudioProgressLine(line, &cur) {
-				onProgress(cur)
+			if parseAudioProgressLine(line, &state) {
+				onProgress(state.sample)
+				state.hasOutTimeUS = false
 			}
 		}, "ffmpeg", progressArgs...)
 	}
@@ -298,8 +299,13 @@ func runAudioMerge(
 	return err
 }
 
-func parseAudioProgressLine(line string, sample *MergeProgress) bool {
-	if sample == nil {
+type audioProgressParser struct {
+	sample       MergeProgress
+	hasOutTimeUS bool
+}
+
+func parseAudioProgressLine(line string, state *audioProgressParser) bool {
+	if state == nil {
 		return false
 	}
 	trimmed := strings.TrimSpace(line)
@@ -312,24 +318,25 @@ func parseAudioProgressLine(line string, sample *MergeProgress) bool {
 	switch key {
 	case "out_time_us":
 		if us, err := strconv.ParseInt(val, 10, 64); err == nil && us >= 0 {
-			sample.OutTimeSec = float64(us) / 1_000_000.0
+			state.sample.OutTimeSec = float64(us) / 1_000_000.0
+			state.hasOutTimeUS = true
 		}
 		return false
 	case "out_time_ms":
-		if us, err := strconv.ParseInt(val, 10, 64); err == nil && us >= 0 && sample.OutTimeSec == 0 {
-			sample.OutTimeSec = float64(us) / 1_000_000.0
+		if us, err := strconv.ParseInt(val, 10, 64); err == nil && us >= 0 && !state.hasOutTimeUS {
+			state.sample.OutTimeSec = float64(us) / 1_000_000.0
 		}
 		return false
 	case "out_time":
 		if sec, ok := parseAudioHHMMSS(val); ok && sec >= 0 {
-			sample.OutTimeSec = sec
+			state.sample.OutTimeSec = sec
 		}
 		return false
 	case "speed":
-		sample.Speed = val
+		state.sample.Speed = val
 		return false
 	case "progress":
-		sample.Done = val == "end"
+		state.sample.Done = val == "end"
 		return true
 	default:
 		return false
