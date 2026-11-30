@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/subtitle"
 )
@@ -616,4 +617,79 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			t.Errorf("expected bt709 color_space on ID3/sidecar output, got %q", media.Streams[0].ColorSpace)
 		}
 	})
+}
+
+func TestE2ESegmentedAnimatedLoopAndBeatReactive(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed on PATH")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed on PATH")
+	}
+
+	ctx := context.Background()
+	workDir := t.TempDir()
+	audioDir := filepath.Join(workDir, "tracks")
+	if err := os.MkdirAll(audioDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	layer0PNG := filepath.Join(workDir, "backdrop.png")
+	sidecarPNG := filepath.Join(audioDir, "01_Beat_Pulse.png")
+	track1 := filepath.Join(audioDir, "01_Beat_Pulse.mp3")
+	track2 := filepath.Join(audioDir, "02_Backdrop_Loop.mp3")
+
+	// Generate synthetic 120 BPM percussive click-ish track + static PNGs for Layer 0 and Track 1.
+	synthCmds := [][]string{
+		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x111827:s=1280x720:d=1", "-frames:v", "1", layer0PNG},
+		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x0f766e:s=1280x720:d=1", "-frames:v", "1", sidecarPNG},
+		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "aevalsrc='0.7*sin(2*PI*110*t)*exp(-25*mod(t,0.5))':s=48000:d=4", "-c:a", "libmp3lame", "-b:a", "192k", track1},
+		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "aevalsrc='0.7*sin(2*PI*130*t)*exp(-25*mod(t,0.5))':s=48000:d=4", "-c:a", "libmp3lame", "-b:a", "192k", track2},
+	}
+	for _, args := range synthCmds {
+		if out, err := ExecCommandRunner(ctx, "ffmpeg", args...); err != nil {
+			t.Fatalf("generate animated-loop E2E asset (%v): %v (%s)", args, err, string(out))
+		}
+	}
+
+	tracks, err := ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+	if err != nil {
+		t.Fatalf("ProbeTracksWithArt: %v", err)
+	}
+	sched := subtitle.BuildChapterSchedule(toChapterTracks(tracks), 0)
+
+	cfg := Config{
+		AudioDir:         audioDir,
+		BG:               layer0PNG,
+		Out:              filepath.Join(workDir, "animated_beat_mix.mp4"),
+		Timestamps:       filepath.Join(workDir, "animated_beat_timestamps.txt"),
+		OverlayTitles:    true,
+		TrackMedia:       "auto",
+		TrackMediaLayout: "auto",
+		AnimateLoops:     true,
+		BeatReactive:     true,
+		MotionSubtlety:   45,
+		LoopProvider:     "local",
+		LoopDuration:     3.0,
+		LoopCacheDir:     filepath.Join(workDir, "loop_cache"),
+	}
+
+	var stdout bytes.Buffer
+	if err := Run(ctx, cfg, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
+		t.Fatalf("Run(--animate-loops --beat-reactive) failed: %v\nstdout:\n%s", err, stdout.String())
+	}
+
+	media := assertOutputMP4WithDimensionsAndTimestamps(t, cfg.Out, cfg.Timestamps, 1920, 1080, sched.TotalDuration, sched.Content)
+	// Confirm uniform 30 fps across the concatenated beat-reactive + animated-loop segments (ADR-0004).
+	fpsOut, err := ExecCommandRunner(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=nw=1:nk=1", cfg.Out)
+	if err != nil {
+		t.Fatalf("ffprobe avg_frame_rate: %v", err)
+	}
+	gotFPS := probe.ParseFrameRate(strings.TrimSpace(string(fpsOut)))
+	if math.Abs(gotFPS-30.0) > 0.5 {
+		t.Fatalf("expected uniform 30 fps for animated/beat-reactive segmented Mix, got %.2f (%q)", gotFPS, strings.TrimSpace(string(fpsOut)))
+	}
+	if media.Streams[0].CodecType == "video" && media.Streams[0].ColorSpace != "bt709" {
+		t.Errorf("expected bt709 color_space, got %q", media.Streams[0].ColorSpace)
+	}
 }

@@ -59,3 +59,7 @@ _Avoid_: Track image, clip cover, per-song background
 **Art Card**:
 A visual-only Layer 1 framing mode that centers a Track Visual as a framed card over the active Mix Backdrop without duplicating text, leaving burned-in Title Overlays as the single text source.
 _Avoid_: Album widget, info card, lower-third card
+
+**Seamless Loop**:
+A normalized video-only (`-an`), `1920x1080`, `30 fps`, `yuv420p`, BT.709, `-video_track_timescale 90000` H.264 `.mp4` clip (`3–10s`) generated locally at `$0.00` (periodic Beat-Motion or `xfade` seam repair) or via BYOK cloud providers (`gemini`/`fal`), cached content-addressed on disk for reuse as a Layer 1 Track Visual or Layer 0 Mix Backdrop.
+_Avoid_: GIF loop, cinemagraph clip, AI video asset

@@ -139,6 +139,101 @@
                 </tbody>
               </table>
             </div>
+
+            <div class="well loop-dock" id="track-loop-dock">
+              <div class="loop-dock-head">
+                <div class="loop-dock-title-wrap">
+                  <span class="badge-soft mono">Track Visual &amp; Loop Dock</span>
+                  <span class="mono loop-dock-track-label" id="loop-dock-track-label">Select a Track above</span>
+                </div>
+                <div class="loop-dock-controls-inline">
+                  <div class="mode-pills" id="loop-dock-framing" role="group" aria-label="Track Visual Framing">
+                    <button type="button" class="mode-pill" data-layer-mode="fullscreen">Fullscreen</button>
+                    <button type="button" class="mode-pill" data-layer-mode="card">Art Card</button>
+                    <button type="button" class="mode-pill" data-layer-mode="backdrop">L0 Only</button>
+                  </div>
+                  <div class="mode-pills loop-mode-pills" role="tablist" aria-label="Track Visual Mode">
+                    <button type="button" class="mode-pill loop-mode-pill is-active" id="loop-mode-static" role="tab" aria-selected="true">Static File</button>
+                    <button type="button" class="mode-pill loop-mode-pill" id="loop-mode-animate" role="tab" aria-selected="false">Animate Loop</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="loop-dock-body" id="loop-dock-animate-body" hidden>
+                <div class="loop-dock-row">
+                  <label class="btn btn-secondary btn-sm loop-upload-btn" for="track-loop-file-input">
+                    <input id="track-loop-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden>
+                    <span>Reference Image / Video…</span>
+                  </label>
+                  <span class="field-hint mono" id="track-loop-ref-name">Defaults to Track cover art / sidecar</span>
+                </div>
+
+                <div class="loop-dock-row loop-style-row">
+                  <div class="loop-preset-chips" role="group" aria-label="Beat-Motion Visual Style">
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn is-active" data-style="warm-glow">Warm Glow</button>
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="rain-mist">Rain &amp; Mist</button>
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="ambient-drift">Ambient Drift</button>
+                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="micro-parallax">Micro Parallax</button>
+                  </div>
+                  <span class="field-hint mono" id="track-loop-style-desc">Pulsing warm outer halo + beat-synced inner glow dots</span>
+                  <input id="track-loop-prompt" type="text" class="input" placeholder="AI motion note" hidden>
+                </div>
+
+                <div class="loop-dock-row loop-dock-action-row">
+                  <div class="loop-beat-controls">
+                    <label class="toggle-row">
+                      <input type="checkbox" id="track-loop-beat-toggle" checked>
+                      <span>Follow Track Beat</span>
+                    </label>
+                    <label class="loop-bpm-editor mono" for="track-loop-bpm-input" title="Edit or set a custom BPM for this Track">
+                      <input type="number" id="track-loop-bpm-input" class="input input-compact mono tabular-nums loop-bpm-input" min="40" max="220" step="1" placeholder="BPM">
+                      <span>BPM</span>
+                    </label>
+                    <button type="button" class="icon-btn loop-bpm-reset" id="track-loop-bpm-reset" title="Reset to detected BPM" aria-label="Reset to detected BPM" hidden>&#8634;</button>
+                    <span class="badge-soft mono" id="track-loop-bpm-badge">Detecting BPM…</span>
+                  </div>
+                  <div class="loop-dock-generate-wrap">
+                    <span class="mono field-hint" id="track-loop-cost-badge">$0.00</span>
+                    <button type="button" class="btn btn-mint btn-sm" id="track-loop-generate-btn" disabled>Generate Loop</button>
+                  </div>
+                </div>
+
+                <details class="loop-finetune">
+                  <summary class="mono">Fine-tune motion, loop seam &amp; engine</summary>
+                  <div class="loop-finetune-grid">
+                    <label class="loop-finetune-field">
+                      <span class="loop-finetune-label mono">Engine</span>
+                      <select id="track-loop-engine" class="select select-compact">
+                        <option value="local" selected>Local Beat-Motion ($0.00)</option>
+                        <option value="gemini|gemini-omni-1.2-flash" disabled>Google Gemini Omni 1.2 Flash (Coming soon)</option>
+                        <option value="fal|fal-ai/minimax-h3-max" disabled>fal.ai MiniMax H3 Max (Coming soon)</option>
+                        <option value="fal|fal-ai/kling-video/v3" disabled>fal.ai Kling V3 (Coming soon)</option>
+                        <option value="fal|fal-ai/seedance-2.5" disabled>fal.ai Seedance 2.5 (Coming soon)</option>
+                      </select>
+                    </label>
+                    <label class="loop-finetune-field">
+                      <span class="loop-finetune-label mono"><span>Effect Intensity</span><span id="track-loop-subtlety-val" class="tabular-nums">45%</span></span>
+                      <input type="range" id="track-loop-subtlety" class="slider" min="10" max="100" step="5" value="45">
+                    </label>
+                    <label class="loop-finetune-field">
+                      <span class="loop-finetune-label mono">Duration (3–10s)</span>
+                      <input type="number" id="track-loop-duration" class="input input-compact mono tabular-nums" min="3" max="10" step="0.1" value="6.0">
+                    </label>
+                    <div class="loop-finetune-checks">
+                      <label class="toggle-row">
+                        <input type="checkbox" id="track-loop-lock-frames" checked>
+                        <span>Lock Start == End Frame</span>
+                      </label>
+                      <label class="toggle-row">
+                        <input type="checkbox" id="track-loop-seam-polish" checked>
+                        <span>Auto Seam Polish (0.4s xfade)</span>
+                      </label>
+                    </div>
+                  </div>
+                </details>
+                <p class="field-hint mono" id="track-loop-status"></p>
+              </div>
+            </div>
           </section>
         </div>
 
@@ -175,6 +270,31 @@
                   <span class="dropzone-title" id="bg-upload-label">Drop Background Visual or browse</span>
                   <span class="dropzone-hint mono">.jpg .png .webp (Path C) · .mp4 .mov .gif (Path A / B)</span>
                 </label>
+
+                <details class="well loop-dock loop-dock-backdrop" id="backdrop-loop-dock">
+                  <summary class="mono">Animate Loop for Layer 0 Mix Backdrop (3–10s Seamless Loop)</summary>
+                  <div class="loop-dock-body">
+                    <div class="loop-dock-row">
+                      <select id="backdrop-loop-style" class="select select-compact">
+                        <option value="warm-glow" selected>Warm Glow</option>
+                        <option value="rain-mist">Rain &amp; Mist</option>
+                        <option value="ambient-drift">Ambient Drift</option>
+                        <option value="micro-parallax">Micro Parallax</option>
+                      </select>
+                      <select id="backdrop-loop-engine" class="select select-compact">
+                        <option value="local" selected>Local Beat-Motion ($0.00)</option>
+                        <option value="gemini|gemini-omni-1.2-flash" disabled>Gemini Omni 1.2 Flash (Coming soon)</option>
+                        <option value="fal|fal-ai/minimax-h3-max" disabled>fal.ai MiniMax H3 Max (Coming soon)</option>
+                      </select>
+                      <input id="backdrop-loop-prompt" type="text" class="input" placeholder="AI motion note" hidden>
+                    </div>
+                    <div class="loop-dock-row loop-dock-action-row">
+                      <span class="mono field-hint" id="backdrop-loop-cost-badge">$0.00 (uses uploaded Background Visual)</span>
+                      <button type="button" class="btn btn-mint btn-sm" id="backdrop-loop-generate-btn">Animate Backdrop Loop</button>
+                    </div>
+                    <p class="field-hint mono" id="backdrop-loop-status"></p>
+                  </div>
+                </details>
               </div>
 
               <div id="bg-local-pane" class="source-pane" hidden>

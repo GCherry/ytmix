@@ -17,7 +17,12 @@ Instructions for coding agents working in `ytmix`.
 Prerequisite: `go` (`1.27+`), `ffmpeg`, and `ffprobe` must be available on `PATH`. Install `golangci-lint` (`v2.15+`, matching `.github/workflows/ci.yml`) on `PATH` to run CI-parity linting locally.
 
 ```powershell
-# Build binary
+# Build binary on Windows (stops any running ytmix.exe processes—such as background `ytmix.exe mcp` or `ytmix.exe ui`—that lock ytmix.exe, then builds)
+scripts\build.cmd
+# Or build and launch immediately:
+scripts\build.cmd ui
+
+# Or directly when no ytmix.exe process is running:
 go build -o ytmix.exe ./cmd/ytmix
 
 # Format, static checks, lint & unit tests
@@ -27,17 +32,20 @@ golangci-lint run
 go test ./...
 ```
 
+*(On macOS/Linux: `./scripts/build.sh` or `go build -o ytmix ./cmd/ytmix`.)*
+
 - **End-to-end verification:** Whenever you implement or modify the rendering/audio/subtitle pipeline, run the synthetic `ffmpeg`/`ffprobe` verification suite defined in Section 5 of [`docs/specs/ytmix_technical_specification.md`](docs/specs/ytmix_technical_specification.md) across all three rendering paths (Path A: looping video copy, Path B: looping video with overlays + normalize, Path C: static image with overlays), assert streams/resolution/duration/`timestamps.txt` via `ffprobe`, and remove `test_assets/` and generated test outputs afterward.
 
 ## Architecture & Go Conventions
 
 1. **Directory Boundaries & Acyclic Dependencies**:
    - `cmd/ytmix/main.go`: CLI flag parsing, signal handling (`context.Context`), and top-level execution ONLY. No business logic or FFmpeg filter strings in `main`.
-   - `internal/mixer`: Orchestrates the workflow, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, and `internal/render`.
+   - `internal/mixer`: Orchestrates the Mix workflow and seamless loop estimation/generation/caching, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, `internal/render`, and `internal/loopgen`.
    - `internal/probe`: Owns `Track` / `NamedTrackFile`, `.mp3` validation, bounded-parallel `ffprobe` Track/Background Visual probing, and `Display Title` resolution. Leaf package (no internal imports).
    - `internal/audio`: Pure functions for building FFmpeg audio filtergraphs (`acrossfade`, `loudnorm`) and concat lists, plus bounded-parallel normalization and merge execution over `[]probe.Track`. Imports `internal/probe` only.
    - `internal/subtitle`: Generates YouTube chapter timestamps and `.ass` subtitle files from cohesive `ChapterTrack` / `TitleCue` inputs. Leaf package (no internal imports).
-   - `internal/render`: Constructs and executes the final `ffmpeg` command. Leaf package (no internal imports).
+   - `internal/render`: Constructs and executes FFmpeg commands, pure-Go BPM estimation, local seamless loop animation/normalization, and Path D / segmented rendering. Leaf package (no internal imports).
+   - `internal/loopgen`: Pure-Go stdlib BYOK loop provider clients (Google Gemini Interactions API `gemini-omni-1.2-flash`, `fal.ai` Queue API), `os.OpenRoot`-confined LRU content-addressed cache, and `0600` credential resolution/redaction. Leaf package (no internal imports).
 
 2. **Anti-Bloat Rules (Strict)**:
    - Do NOT create a `pkg/`, `utils/`, `common/`, or `helpers/` package. Put functions in the domain package that uses them.
