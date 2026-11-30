@@ -82,8 +82,8 @@ func deterministicLoopParticles(count int) []loopParticle {
 }
 
 // resolveLocalLoopDimensions computes even output dimensions for local loop generation.
-// When preserveAspect is true (Art Card mode), the source image's natural aspect ratio is
-// preserved inside maxW x maxH so square/portrait artwork is never cropped to 16:9.
+// When preserveAspect is true (Art Card mode), it returns a fixed centered square
+// (default 1080x1080) so square and non-square artwork use consistent Cover framing.
 func resolveLocalLoopDimensions(srcW, srcH, reqW, reqH int, preserveAspect bool) (int, int) {
 	maxW := reqW
 	maxH := reqH
@@ -93,20 +93,18 @@ func resolveLocalLoopDimensions(srcW, srcH, reqW, reqH int, preserveAspect bool)
 	if maxH <= 0 {
 		maxH = 1080
 	}
-	if !preserveAspect || srcW <= 0 || srcH <= 0 {
+	if !preserveAspect {
 		return evenDim(maxW), evenDim(maxH)
 	}
-	// Cap square/vertical Art Cards at 1080px tall (or reqH) while keeping natural aspect ratio.
-	scale := math.Min(float64(maxW)/float64(srcW), float64(maxH)/float64(srcH))
-	outW := evenDim(int(math.Round(float64(srcW) * scale)))
-	outH := evenDim(int(math.Round(float64(srcH) * scale)))
-	if outW < 64 {
-		outW = 64
+	side := maxW
+	if maxH < side {
+		side = maxH
 	}
-	if outH < 64 {
-		outH = 64
+	side = evenDim(side)
+	if side < 64 {
+		side = 64
 	}
-	return outW, outH
+	return side, side
 }
 
 // decodeStaticImageRGBA loads a static image from disk into *image.RGBA using Go stdlib decoders
@@ -155,8 +153,64 @@ func imageToRGBA(src image.Image) *image.RGBA {
 	return dst
 }
 
-// scaleCoverRGBA scales src into dstW x dstH using bilinear interpolation with cover framing
-// (preserves aspect ratio without distortion; minimal crop only when aspect ratios differ).
+type resampleTap struct {
+	start   int
+	weights []float64
+}
+
+func lanczos3Kernel(x float64) float64 {
+	ax := math.Abs(x)
+	if ax == 0 {
+		return 1.0
+	}
+	const a = 3.0
+	if ax >= a {
+		return 0.0
+	}
+	pix := math.Pi * ax
+	return (a * math.Sin(pix) * math.Sin(pix/a)) / (pix * pix)
+}
+
+func buildLanczosTaps(srcLen, dstLen int, off, invScale float64) []resampleTap {
+	filterScale := 1.0
+	if invScale > 1.0 {
+		// Anti-aliased downsampling widens the kernel support proportionally.
+		filterScale = 1.0 / invScale
+	}
+	support := 3.0 / filterScale
+	taps := make([]resampleTap, dstLen)
+	for i := 0; i < dstLen; i++ {
+		center := off + (float64(i)+0.5)*invScale - 0.5
+		left := int(math.Floor(center - support))
+		right := int(math.Ceil(center + support))
+		if left < 0 {
+			left = 0
+		}
+		if right >= srcLen {
+			right = srcLen - 1
+		}
+		weights := make([]float64, right-left+1)
+		var sum float64
+		for j := left; j <= right; j++ {
+			w := lanczos3Kernel((float64(j) - center) * filterScale)
+			weights[j-left] = w
+			sum += w
+		}
+		if sum != 0 {
+			invSum := 1.0 / sum
+			for k := range weights {
+				weights[k] *= invSum
+			}
+		} else {
+			weights[0] = 1.0
+		}
+		taps[i] = resampleTap{start: left, weights: weights}
+	}
+	return taps
+}
+
+// scaleCoverRGBA scales src into dstW x dstH using separable 2-pass Lanczos3 interpolation
+// with Cover framing (center-crops only when aspect ratios differ; zero bars).
 func scaleCoverRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	srcW := src.Bounds().Dx()
@@ -168,60 +222,53 @@ func scaleCoverRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
 	invScale := 1.0 / scale
 	offX := (float64(srcW) - float64(dstW)*invScale) * 0.5
 	offY := (float64(srcH) - float64(dstH)*invScale) * 0.5
+
+	xTaps := buildLanczosTaps(srcW, dstW, offX, invScale)
+	yTaps := buildLanczosTaps(srcH, dstH, offY, invScale)
+
+	// Horizontal pass into float32 RGB buffer (dstW * srcH * 3) to avoid intermediate rounding loss.
+	tmp := make([]float32, dstW*srcH*3)
 	srcPix := src.Pix
 	srcStride := src.Stride
+	for y := 0; y < srcH; y++ {
+		sRow := y * srcStride
+		tRow := y * dstW * 3
+		for x := 0; x < dstW; x++ {
+			tap := xTaps[x]
+			var r, g, b float64
+			for k, w := range tap.weights {
+				off := sRow + (tap.start+k)*4
+				r += float64(srcPix[off]) * w
+				g += float64(srcPix[off+1]) * w
+				b += float64(srcPix[off+2]) * w
+			}
+			tOff := tRow + x*3
+			tmp[tOff] = float32(r)
+			tmp[tOff+1] = float32(g)
+			tmp[tOff+2] = float32(b)
+		}
+	}
+
+	// Vertical pass from tmp into dst RGBA.
 	dstPix := dst.Pix
 	dstStride := dst.Stride
-	maxSX := srcW - 1
-	maxSY := srcH - 1
-
+	tmpStride := dstW * 3
 	for y := 0; y < dstH; y++ {
-		sy := offY + (float64(y)+0.5)*invScale - 0.5
-		if sy < 0 {
-			sy = 0
-		}
-		if sy > float64(maxSY) {
-			sy = float64(maxSY)
-		}
-		y0 := int(sy)
-		y1 := y0 + 1
-		if y1 > maxSY {
-			y1 = maxSY
-		}
-		fy := sy - float64(y0)
-		row0 := y0 * srcStride
-		row1 := y1 * srcStride
+		tap := yTaps[y]
 		dRow := y * dstStride
-
 		for x := 0; x < dstW; x++ {
-			sx := offX + (float64(x)+0.5)*invScale - 0.5
-			if sx < 0 {
-				sx = 0
+			var r, g, b float64
+			xOff := x * 3
+			for k, w := range tap.weights {
+				tOff := (tap.start+k)*tmpStride + xOff
+				r += float64(tmp[tOff]) * w
+				g += float64(tmp[tOff+1]) * w
+				b += float64(tmp[tOff+2]) * w
 			}
-			if sx > float64(maxSX) {
-				sx = float64(maxSX)
-			}
-			x0 := int(sx)
-			x1 := x0 + 1
-			if x1 > maxSX {
-				x1 = maxSX
-			}
-			fx := sx - float64(x0)
-
-			o00 := row0 + x0*4
-			o10 := row0 + x1*4
-			o01 := row1 + x0*4
-			o11 := row1 + x1*4
-
-			w00 := (1 - fx) * (1 - fy)
-			w10 := fx * (1 - fy)
-			w01 := (1 - fx) * fy
-			w11 := fx * fy
-
 			dOff := dRow + x*4
-			dstPix[dOff] = clampByte(float64(srcPix[o00])*w00 + float64(srcPix[o10])*w10 + float64(srcPix[o01])*w01 + float64(srcPix[o11])*w11)
-			dstPix[dOff+1] = clampByte(float64(srcPix[o00+1])*w00 + float64(srcPix[o10+1])*w10 + float64(srcPix[o01+1])*w01 + float64(srcPix[o11+1])*w11)
-			dstPix[dOff+2] = clampByte(float64(srcPix[o00+2])*w00 + float64(srcPix[o10+2])*w10 + float64(srcPix[o01+2])*w01 + float64(srcPix[o11+2])*w11)
+			dstPix[dOff] = clampByte(r)
+			dstPix[dOff+1] = clampByte(g)
+			dstPix[dOff+2] = clampByte(b)
 			dstPix[dOff+3] = 255
 		}
 	}
@@ -326,12 +373,14 @@ func (r *localLoopRenderer) RenderFrame(frameIdx, totalFrames int) []byte {
 		r.drawOuterCardGlow(pulse)
 	}
 
-	// 3. Blit artwork with gentle, zero-overzoom optical breathe (0.3% .. 1.8% max!) + micro-sway.
-	breatheMax := 0.003 + 0.015*r.subtlety
-	scale := 1.0 + breatheMax*(0.45*pulse+0.55*(0.5-0.5*math.Cos(rad)))
+	// 3. Blit artwork with prototype-matched beat-synced downbeat pop (+2.4%) + subtle optical sway.
+	scale := 1.01 + pulse*0.024 + math.Sin(rad)*0.008*r.subtlety
+	if scale < 1.0 {
+		scale = 1.0
+	}
 	panAmp := 1.0 + 4.5*r.subtlety
 	if r.style == LoopStyleMicroParallax {
-		panAmp = 2.0 + 8.0*r.subtlety
+		panAmp = 3.0 + 10.0*r.subtlety
 	}
 	panX := math.Sin(rad) * panAmp
 	panY := math.Cos(rad) * (panAmp * 0.65)
@@ -366,15 +415,15 @@ func (r *localLoopRenderer) styleGlowColor() color.RGBA {
 	case LoopStyleMicroParallax:
 		return color.RGBA{R: 220, G: 228, B: 240, A: 255}
 	default: // LoopStyleWarmGlow
-		return color.RGBA{R: 255, G: 198, B: 96, A: 255}
+		return color.RGBA{R: 232, G: 190, B: 90, A: 255}
 	}
 }
 
 func (r *localLoopRenderer) drawOuterCardGlow(pulse float64) {
 	col := r.styleGlowColor()
-	baseAlpha := 0.16 + 0.36*pulse
+	baseAlpha := 0.20 + 0.42*pulse
 	if r.style == LoopStyleMicroParallax {
-		baseAlpha *= 0.45
+		baseAlpha *= 0.55
 	}
 	x0 := r.artX
 	y0 := r.artY
@@ -474,11 +523,15 @@ func (r *localLoopRenderer) blitArtwork(scale, panX, panY float64) {
 		} else if sy > float64(maxSY) {
 			sy = float64(maxSY)
 		}
-		iy := int(sy + 0.5)
-		if iy > maxSY {
-			iy = maxSY
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y1 > maxSY {
+			y1 = maxSY
 		}
-		sRow := iy * srcStride
+		fy := sy - float64(y0)
+		oneMinusFy := 1.0 - fy
+		row0 := y0 * srcStride
+		row1 := y1 * srcStride
 		dRow := (r.artY + y) * dstStride
 
 		for x := 0; x < r.artW; x++ {
@@ -488,15 +541,28 @@ func (r *localLoopRenderer) blitArtwork(scale, panX, panY float64) {
 			} else if sx > float64(maxSX) {
 				sx = float64(maxSX)
 			}
-			ix := int(sx + 0.5)
-			if ix > maxSX {
-				ix = maxSX
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x1 > maxSX {
+				x1 = maxSX
 			}
-			sOff := sRow + ix*4
+			fx := sx - float64(x0)
+			oneMinusFx := 1.0 - fx
+
+			w00 := oneMinusFx * oneMinusFy
+			w10 := fx * oneMinusFy
+			w01 := oneMinusFx * fy
+			w11 := fx * fy
+
+			o00 := row0 + x0*4
+			o10 := row0 + x1*4
+			o01 := row1 + x0*4
+			o11 := row1 + x1*4
 			dOff := dRow + (r.artX+x)*4
-			dstPix[dOff] = srcPix[sOff]
-			dstPix[dOff+1] = srcPix[sOff+1]
-			dstPix[dOff+2] = srcPix[sOff+2]
+
+			dstPix[dOff] = clampByte(float64(srcPix[o00])*w00 + float64(srcPix[o10])*w10 + float64(srcPix[o01])*w01 + float64(srcPix[o11])*w11)
+			dstPix[dOff+1] = clampByte(float64(srcPix[o00+1])*w00 + float64(srcPix[o10+1])*w10 + float64(srcPix[o01+1])*w01 + float64(srcPix[o11+1])*w11)
+			dstPix[dOff+2] = clampByte(float64(srcPix[o00+2])*w00 + float64(srcPix[o10+2])*w10 + float64(srcPix[o01+2])*w01 + float64(srcPix[o11+2])*w11)
 			dstPix[dOff+3] = 255
 		}
 	}
@@ -630,7 +696,10 @@ func (r *localLoopRenderer) drawMicroParallaxEffects(pulse float64) {
 
 func (r *localLoopRenderer) drawCardBorder(pulse float64) {
 	col := r.styleGlowColor()
-	borderAlpha := 0.22 + 0.28*pulse
+	borderAlpha := 0.28 + 0.44*pulse
+	if r.style == LoopStyleMicroParallax {
+		borderAlpha *= 0.65
+	}
 	x := float64(r.artX)
 	y := float64(r.artY)
 	w := float64(r.artW)

@@ -1172,7 +1172,7 @@ func resolveTrackSegmentsWithMeta(
 		if len(tracks) > 0 {
 			audioForL0 = tracks[0].Path
 		}
-		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, tempDir, runner)
+		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, runner)
 		if animErr != nil {
 			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
 		}
@@ -1393,15 +1393,20 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 		if cfg.AnimateLoops && tempDir != "" && layerMode != render.LayerBackdrop && mediaPath != "" && mediaKind == render.BackgroundKindImage {
-			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, tempDir, runner)
+			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, runner)
 			if animErr != nil {
 				return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
 			}
 			mediaPath = loopRes.CachedPath
 			mediaKind = render.BackgroundKindVideo
 			mediaFPS = render.DefaultLoopFPS
-			mediaW = 1920
-			mediaH = 1080
+			if loopRes.Width > 0 && loopRes.Height > 0 {
+				mediaW = loopRes.Width
+				mediaH = loopRes.Height
+			} else {
+				mediaW = 1920
+				mediaH = 1080
+			}
 		}
 
 		segments[i] = render.TrackSegmentSpec{
@@ -1436,7 +1441,7 @@ func animateStaticVisualForConfig(
 	cfg Config,
 	imagePath, audioPath string,
 	trackBPM float64,
-	workDir string,
+	layerMode, workDir string,
 	runner CommandRunner,
 ) (LoopResult, error) {
 	absPath, err := filepath.Abs(imagePath)
@@ -1452,11 +1457,16 @@ func animateStaticVisualForConfig(
 	if err != nil {
 		return LoopResult{}, err
 	}
+	var pipeRunner render.FramePipeRunner
+	if runner == nil || isExecRunners(runner, nil) {
+		pipeRunner = render.ExecFramePipeRunner
+	}
 	followBeat := cfg.BeatReactive || trackBPM > 0
 	return GenerateLoop(ctx, LoopRequest{
 		ProviderID:      cfg.LoopProvider,
 		ModelID:         cfg.LoopModel,
 		Prompt:          cfg.LoopPrompt,
+		LayerMode:       layerMode,
 		MotionSubtlety:  cfg.MotionSubtlety,
 		DurationSec:     cfg.LoopDuration,
 		FollowTrackBeat: &followBeat,
@@ -1471,6 +1481,7 @@ func animateStaticVisualForConfig(
 		ProvidersConfigPath: cfg.ProvidersConfigPath,
 		GOOS:                runtime.GOOS,
 		Runner:              runner,
+		FramePipeRunner:     pipeRunner,
 	}, nil)
 }
 
@@ -1849,7 +1860,7 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 				if len(tracks) > 0 {
 					audioForBG = tracks[0].Path
 				}
-				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, tempDir, runner)
+				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, runner)
 				if animErr != nil {
 					return fmt.Errorf("animate Background Visual: %w", animErr)
 				}

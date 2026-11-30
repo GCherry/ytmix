@@ -410,11 +410,20 @@ func (s *Server) handleSessionTrackMediaUpload(w http.ResponseWriter, r *http.Re
 		next := tm
 		next.source = "local"
 		next.filePath = safePath
+		if kind == render.BackgroundKindImage {
+			next.originalSourcePath = safePath
+			next.originalSourceName = filepath.Base(safePath)
+		} else {
+			next.originalSourcePath = ""
+			next.originalSourceName = ""
+		}
 		next.mediaKind = kind
 		next.mediaName = filepath.Base(safePath)
 		next.mediaFPS = 0
 		next.mediaWidth = 0
 		next.mediaHeight = 0
+		next.isLoop = false
+		next.effectStyle = ""
 		if kind == render.BackgroundKindVideo && s.cfg.Runner != nil {
 			if meta, err := probe.ProbeBackgroundVisual(r.Context(), safePath, s.cfg.Runner); err == nil {
 				next.mediaFPS = meta.FPS
@@ -593,11 +602,20 @@ func (s *Server) handleSessionTrackMediaMultipart(w http.ResponseWriter, r *http
 	next := prev
 	next.source = "upload"
 	next.filePath = uploadedPath
+	if uploadedKind == render.BackgroundKindImage {
+		next.originalSourcePath = uploadedPath
+		next.originalSourceName = uploadedName
+	} else {
+		next.originalSourcePath = ""
+		next.originalSourceName = ""
+	}
 	next.mediaKind = uploadedKind
 	next.mediaName = uploadedName
 	next.mediaFPS = 0
 	next.mediaWidth = 0
 	next.mediaHeight = 0
+	next.isLoop = false
+	next.effectStyle = ""
 	if uploadedKind == render.BackgroundKindVideo && s.cfg.Runner != nil {
 		if meta, probeErr := probe.ProbeBackgroundVisual(r.Context(), uploadedPath, s.cfg.Runner); probeErr == nil {
 			next.mediaFPS = meta.FPS
@@ -773,6 +791,10 @@ func (s *Server) handleSessionTrackMediaDelete(w http.ResponseWriter, r *http.Re
 func resetTrackMediaToDefault(tm sessionTrackMedia, overrideLayerMode render.TrackLayerMode) sessionTrackMedia {
 	next := tm
 	next.filePath = ""
+	next.originalSourcePath = ""
+	next.originalSourceName = ""
+	next.isLoop = false
+	next.effectStyle = ""
 	next.explicitEmpty = false
 	next.source = tm.defaultMediaSource
 	if next.source == "" {

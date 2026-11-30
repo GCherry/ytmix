@@ -523,11 +523,10 @@ func BuildSegmentArgs(
 	case LayerArtCard:
 		l0Args, _, l0Graph, l0Label := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, transition, fadeToBlack, totalMixDuration, width, height, fps, true)
 		args = append(l0Args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
-		cardW := evenDim(width * 62 / 100)
-		cardH := evenDim(height * 62 / 100)
+		cardSize := evenDim(height * 64 / 100)
 		fcParts := []string{
 			l0Graph,
-			fmt.Sprintf("[1:v]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1,fps=%d,format=gbrp,pad=iw+16:ih+16:8:8:color=0x111316@0.85[card]", cardW, cardH, fps),
+			buildArtCardFilter(cardSize, fps, seg.BeatReactive),
 		}
 		post := buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, true)
 		fcParts = append(fcParts, fmt.Sprintf("%s[card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", l0Label, strings.Join(post, ",")))
@@ -535,6 +534,17 @@ func BuildSegmentArgs(
 	}
 
 	return appendSegmentOutputFlags(args, encoderArgs, seg.SlotDuration, segOutPath), nil
+}
+
+func buildArtCardFilter(cardSize, fps int, beatReactive bool) string {
+	borderColor := "0xffffff@0.20"
+	if beatReactive {
+		borderColor = "0xe8be5a@0.32"
+	}
+	return fmt.Sprintf(
+		"[1:v]scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,setsar=1,fps=%d,format=gbrp,pad=iw+4:ih+4:2:2:color=%s[card]",
+		cardSize, cardSize, cardSize, cardSize, fps, borderColor,
+	)
 }
 
 func appendSegmentOutputFlags(args, encoderArgs []string, slotDuration float64, segOutPath string) []string {

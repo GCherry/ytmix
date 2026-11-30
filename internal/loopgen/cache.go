@@ -26,6 +26,8 @@ type CacheMetadata struct {
 	Prompt      string    `json:"prompt"`
 	DurationSec float64   `json:"durationSec"`
 	Resolution  string    `json:"resolution"`
+	Width       int       `json:"width,omitempty"`
+	Height      int       `json:"height,omitempty"`
 	CostUSD     float64   `json:"costUsd"`
 	CreatedAt   time.Time `json:"createdAt"`
 }

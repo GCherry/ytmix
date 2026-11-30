@@ -22,14 +22,13 @@ file per the real-work skill (Section 3).
 
 ## Open Questions
 
-| # | Question | Status / Options |
-|---|---|---|
-| Q1 | Non-square image fit inside fixed square Art Card | Pending user pick before Wave 5 implementation: **A (Recommended):** Cover (center-crop to fill square edge-to-edge, zero bars; square images uncropped) vs. **B:** Contain (fit inside square with dark studio mat). |
+None.
 
 ### Resolved
 
 | # | Question | Resolution |
 |---|---|---|
+| Q1 | Non-square image fit inside fixed square Art Card | Resolved Nov 29, 2026 08:11:03 PM EST — User locked **A: Cover** (center-crop edge-to-edge inside fixed square Art Card with zero bars; square images uncropped). |
 | R1 | Wave 1 provider scope (direct API vs. aggregator) | Resolved Nov 29, 2026 06:36:18 AM PST — User locked: Local `$0.00` Beat-Motion + Reference Video Seam Repair + Google Gemini Omni 1.2 Flash (`GEMINI_API_KEY`) in Wave 1; add `fal.ai` (`FAL_KEY`) in Wave 2. |
 | R2 | Target visual layers (`Track Visual` vs. `Background Visual` / `Mix Backdrop`) | Resolved Nov 29, 2026 06:36:18 AM PST — User locked: Both — per-`Track` `Track Visual` loops in `01 Tracks & Sequence` (Bottom Dock) plus `Animate Loop` for Layer 0 `Mix Backdrop` in `02 Background Visual`. |
 | R3 | Default `Follow Track Beat` toggle behavior | Resolved Nov 29, 2026 06:36:18 AM PST — User locked: Default **On** when BPM detection confidence is high (with one-click toggle off). |
@@ -193,7 +192,7 @@ Completed `FalQueueProvider` (including `video_url` & Tier 3 audio-excerpt slici
 
 ## Wave 5: Art Card Square Framing, Local Beat-Motion Production Wiring & Prototype Pulsing Glow
 
-Status: Not Started
+Status: Complete
 **Triggered by:** User triage on `feature/ai-seamless-loop-visuals` (`5afbdf4`) — Nov 29, 2026
 
 ### Context / Triaged Root Causes (verified at `5afbdf4`)
@@ -205,29 +204,34 @@ Status: Not Started
 
 ### Tasks
 
-- [ ] Add `FramePipeRunner render.FramePipeRunner` to `mixer.LoopOptions`, `ui.Config`, and `mcp.LoopDeps` (defaulting to `render.ExecFramePipeRunner` in production) and route `local` static-image generation through `GenerateLocalBeatMotionLoop` whenever `FramePipeRunner != nil || Runner == nil`.
-- [ ] Preserve `originalSourcePath` on `sessionTrackMedia` (`internal/ui/jobs.go`, `internal/ui/handlers_loop.go`) so regenerating with a new `EffectStyle` always starts from the static image; key `loopState.refFiles` per `track.id` and call `vidEl.load(); vidEl.play().catch(() => {})` in `setStageMediaSlot` (`internal/ui/assets/app.js`).
-- [ ] Make Art Card a fixed centered square across `loop_local.go` (square `1080x1080` output), `styles.css` (`.stage-l1-card { height: 64%; aspect-ratio: 1 / 1; overflow: hidden; }`), `segments.go`, and `viz_pipe.go` (`cardSize := evenDim(height * 64 / 100)` with `:flags=lanczos`), honoring Q1 for non-square inputs.
-- [ ] Upgrade `loop_local.go` scaling quality: Lanczos3 static resize + bilinear/bicubic sub-pixel `blitArtwork` (replacing nearest-neighbor).
-- [ ] Match prototype's beat-synced pulsating image (`+2.4%` downbeat pop + inner bloom) and pulsing style-colored outer border glow in `loop_local.go`, Stage Preview (`app.js`/`styles.css`), and final segmented FFmpeg render (`segments.go`/`viz_pipe.go`), making all 4 styles (`warm-glow`, `rain-mist`, `ambient-drift`, `micro-parallax`) unmistakably distinct.
-- [ ] Add integration tests in `internal/ui/handlers_loop_test.go` and `internal/render/loop_local_test.go` verifying distinct rendered frames per style, square Art Card dimensions, and re-generation from preserved static source; verify with real `ffmpeg`/`ffprobe` check.
+- [x] Add `FramePipeRunner render.FramePipeRunner` to `mixer.LoopOptions`, `ui.Config`, and `mcp.LoopDeps` (defaulting to `render.ExecFramePipeRunner` in production) and route `local` static-image generation through `GenerateLocalBeatMotionLoop` whenever `FramePipeRunner != nil || Runner == nil`; persist `Width`/`Height` in `loopgen.CacheMetadata`.
+- [x] Preserve `originalSourcePath` on `sessionTrackMedia` (`internal/ui/jobs.go`, `internal/ui/handlers_probe.go`, `internal/ui/handlers_loop.go`) so regenerating with a new `EffectStyle` always starts from the static image; key `loopState.refFiles` per `track.id` and call `vidEl.load(); vidEl.play().catch(() => {})` in `setStageMediaSlot` (`internal/ui/assets/app.js`).
+- [x] Make Art Card a fixed centered square across `loop_local.go` (square `1080x1080` output), `styles.css` (`.stage-l1-card { height: 64%; aspect-ratio: 1 / 1; overflow: hidden; }`, `.stage-l1-card-media` `object-fit: cover`), `segments.go`, and `viz_pipe.go` (`cardSize := evenDim(height * 64 / 100)` with `:flags=lanczos` + Cover crop per `Q1 = A`).
+- [x] Upgrade `loop_local.go` scaling quality: separable 2-pass Lanczos3 static resize (`scaleCoverRGBA`) + bilinear sub-pixel `blitArtwork` (replacing nearest-neighbor).
+- [x] Match prototype's beat-synced pulsating image (`+2.4%` downbeat pop + inner bloom) and pulsing style-colored outer border glow in `loop_local.go`, Stage Preview (`app.js`/`styles.css`), and final segmented FFmpeg render (`segments.go`/`viz_pipe.go` via shared `buildArtCardFilter`).
+- [x] Add integration tests in `internal/ui/handlers_loop_test.go`, `internal/mixer/loop_test.go`, and `internal/render/loop_local_test.go` verifying distinct rendered frames per style, square Art Card dimensions, and re-generation from preserved static source; verify with real `ffmpeg`/`ffprobe` check.
 
 #### Verification Plan
 
-- `gofmt -l .`
-- `go vet ./...`
-- `golangci-lint run`
-- `go test ./...`
-- `node --check internal/ui/assets/app.js`
-- Real `ffmpeg`/`ffprobe` verification of square Art Card dimensions and 4-style pixel-diff output.
+- `gofmt -l D:\CodingWorkspace\ytmix\ytmix` — exit `0` (empty output).
+- `go -C D:\CodingWorkspace\ytmix\ytmix vet ./...` — exit `0`.
+- `node --check D:\CodingWorkspace\ytmix\ytmix\internal\ui\assets\app.js` — exit `0`.
+- `golangci-lint run` (v2.15.0) — exit `0` (`0 issues`).
+- `go -C D:\CodingWorkspace\ytmix\ytmix test ./...` — exit `0` across all 9 packages (`cmd/ytmix`, `internal/audio`, `internal/loopgen`, `internal/mcp`, `internal/mixer`, `internal/probe`, `internal/render`, `internal/subtitle`, `internal/ui`).
+- `go -C D:\CodingWorkspace\ytmix\ytmix build -o NUL ./cmd/ytmix` — exit `0`.
+- Real `ffmpeg`/`ffprobe` verification (`TestGenerateLoopArtCardSquareRealFFmpeg` in `internal/mixer/loop_test.go`) — exit `0`, verified `1080x1080`, `30/1` fps, `yuv420p`, `bt709`, and distinct rendered MP4 output across all 4 styles (`warm-glow`, `rain-mist`, `ambient-drift`, `micro-parallax`).
+
+#### Phase Summary
+
+Wired `FramePipeRunner` across `mixer`, `ui`, `mcp`, and `cmd/ytmix` so production `$0.00` local loop generation runs `GenerateLocalBeatMotionLoop` instead of `zoompan`, preserved `originalSourcePath` + per-track `refFiles` + `<video>` `load()`/`play()` reload for multi-style regeneration, locked Art Card geometry to a centered `1:1` square (`1080x1080` Cover per `Q1 = A`), upgraded `loop_local.go` to separable Lanczos3 + bilinear sub-pixel `blitArtwork`, and matched the prototype's `+2.4%` beat pulse and style-colored border halo across `loop_local.go`, Stage Preview, and segmented FFmpeg rendering.
 
 ## Final Recap
 
-Implemented and review-hardened the AI Seamless Looping `Track Visual` & `Mix Backdrop` + Beat-Synced Motion architecture across all 4 waves with zero new external Go dependencies:
-- **Pure-Go BPM & Loop Engine (`internal/render`):** `bpm.go`, `loop.go` (`setpts` before `fps=30`, `xfade` seam repair, periodic `$0.00` local animation, Tier 3 audio excerpt slicing), and `segments.go` (uniform `30 fps` + Layer 0 & Layer 1 beat pulse).
-- **Shared Orchestration & CLI (`internal/mixer`, `cmd/ytmix`):** `mixer/loop.go` (`ffprobe` real clip duration/frame count, spend confirmation gate, LRU cache lookup/store), `mixer.go` (`--animate-loops`, `--beat-reactive`, `--motion-subtlety`, `--loop-*` flags), and real FFmpeg E2E (`TestE2ESegmentedAnimatedLoopAndBeatReactive`).
-- **Pure-Go BYOK Leaf Package (`internal/loopgen`):** Interactions API `GeminiOmniProvider`, `FalQueueProvider`, `os.OpenRoot` LRU cache (`2 GiB`), and `0600` credential resolver with secret redaction.
-- **Editorial Mix Studio UI & MCP (`internal/ui`, `internal/mcp`):** Event-driven Option 3 Bottom Dock with framing pills & SSE progress, wired Layer 0 `Mix Backdrop` loop preview/render, `ADR-0002` loopback isolation on credentials & paid providers, and thin MCP tools.
+Implemented and review-hardened the AI Seamless Looping `Track Visual` & `Mix Backdrop` + Beat-Synced Motion architecture across all 5 waves with zero new external Go dependencies:
+- **Pure-Go BPM & Loop Engine (`internal/render`):** `bpm.go`, `loop.go` (`setpts` before `fps=30`, `xfade` seam repair, periodic `$0.00` local animation, Tier 3 audio excerpt slicing), `loop_local.go` (Lanczos3 + bilinear sub-pixel `blitArtwork`, fixed square `1080x1080` Cover Art Card, prototype-matched `+2.4%` beat pulse and 4-style outer/inner border glow), and `segments.go`/`viz_pipe.go` (uniform `30 fps`, square `64%` Lanczos Cover Art Card via `buildArtCardFilter`, Layer 0 & Layer 1 beat pulse).
+- **Shared Orchestration & CLI (`internal/mixer`, `cmd/ytmix`):** `mixer/loop.go` (`FramePipeRunner` production wiring, `ffprobe` real clip duration/frame count, spend confirmation gate, LRU cache lookup/store preserving `Width`/`Height`), `mixer.go` (`--animate-loops`, `--beat-reactive`, `--motion-subtlety`, `--loop-*` flags), and real FFmpeg E2E (`TestE2ESegmentedAnimatedLoopAndBeatReactive`, `TestGenerateLoopArtCardSquareRealFFmpeg`).
+- **Pure-Go BYOK Leaf Package (`internal/loopgen`):** Interactions API `GeminiOmniProvider`, `FalQueueProvider`, `os.OpenRoot` LRU cache (`2 GiB`, with `Width`/`Height` metadata), and `0600` credential resolver with secret redaction.
+- **Editorial Mix Studio UI & MCP (`internal/ui`, `internal/mcp`):** Event-driven Option 3 Bottom Dock with framing pills, preserved `originalSourcePath` + per-track `refFiles`, `<video>` reload + style-colored Stage Preview glow, SSE progress, wired Layer 0 `Mix Backdrop` loop preview/render, `ADR-0002` loopback isolation on credentials & paid providers, and thin MCP tools (`FramePipeRunner` wired).
 
 ## Deployment Plan
 

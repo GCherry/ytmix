@@ -62,6 +62,7 @@ type loopGenerateResponseDTO struct {
 	BeatReactive   bool    `json:"beatReactive,omitempty"`
 	TrackBPM       float64 `json:"trackBpm,omitempty"`
 	MotionSubtlety int     `json:"motionSubtlety,omitempty"`
+	EffectStyle    string  `json:"effectStyle,omitempty"`
 }
 
 type loopJobStartResponse struct {
@@ -307,6 +308,30 @@ func (s *Server) readTrackFallbackSource(sessionID, trackID, tempDir string, loc
 		return nil, "", http.StatusOK, nil
 	}
 
+	// 0. Preserved original static/reference source (survives loop_<trackId>.mp4 overwrites across style changes).
+	if media.originalSourcePath != "" {
+		origName := media.originalSourceName
+		if origName == "" {
+			origName = filepath.Base(media.originalSourcePath)
+		}
+		if tempDir != "" && isPathWithinRoot(tempDir, media.originalSourcePath) {
+			if data, readErr := readFileInDir(tempDir, media.originalSourcePath); readErr == nil && len(data) > 0 {
+				return data, origName, http.StatusOK, nil
+			}
+		} else {
+			if !localAllowed {
+				return nil, "", http.StatusForbidden, errors.New("local Track media paths are disabled on non-loopback or --host 0.0.0.0 sessions; upload a reference image or video")
+			}
+			safePath, resolveErr := s.resolveAllowedPath(media.originalSourcePath, true)
+			if resolveErr != nil {
+				return nil, "", http.StatusForbidden, resolveErr
+			}
+			if data, readErr := readFileSafe(safePath); readErr == nil && len(data) > 0 {
+				return data, origName, http.StatusOK, nil
+			}
+		}
+	}
+
 	// 1. Session-confined uploaded visual or extracted ID3 art inside tempDir (safe for loopback and LAN).
 	if media.source == "upload" && media.filePath != "" && tempDir != "" {
 		if data, readErr := readFileInDir(tempDir, media.filePath); readErr == nil && len(data) > 0 {
@@ -379,7 +404,8 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if len(uploadBytes) == 0 {
+	hasFreshUpload := len(uploadBytes) > 0
+	if !hasFreshUpload {
 		fbBytes, fbName, fbStatus, fbErr := s.readTrackFallbackSource(sessionID, trackID, tempDir, localAllowed)
 		if fbErr != nil {
 			writeError(w, fbStatus, fbErr.Error())
@@ -392,6 +418,27 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "upload a reference image or video (or attach cover art) to animate a loop")
 		return
 	}
+
+	_, prevMedia, _, _, _ := s.store.getSessionTrackMedia(sessionID, trackID)
+	origPath, origName := prevMedia.originalSourcePath, prevMedia.originalSourceName
+	if hasFreshUpload {
+		ext, ok := render.CanonicalBackgroundExt(filepath.Ext(uploadName))
+		if !ok {
+			ext = ".png"
+		}
+		savedOrigName := fmt.Sprintf("orig_%s%s", sanitizeBaseName(trackID, "track"), ext)
+		if savedPath, saveErr := writeBytesIntoDirConfined(tempDir, savedOrigName, uploadBytes); saveErr == nil {
+			origPath = savedPath
+			origName = uploadName
+		}
+	} else if origPath == "" && prevMedia.mediaKind == render.BackgroundKindImage && prevMedia.filePath != "" {
+		origPath = prevMedia.filePath
+		origName = prevMedia.mediaName
+		if origName == "" {
+			origName = filepath.Base(prevMedia.filePath)
+		}
+	}
+	normStyle := string(render.NormalizeLocalLoopStyle(dto.EffectStyle))
 
 	runWork := func(ctx context.Context, onProgress loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error) {
 		res, genErr := s.runMixerLoopGenerate(ctx, dto, uploadBytes, uploadName, tr.Path, tempDir, onProgress)
@@ -422,19 +469,22 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 			mediaW, mediaH = 1920, 1080
 		}
 		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, sessionTrackMedia{
-			source:         "upload",
-			filePath:       destPath,
-			mediaKind:      render.BackgroundKindVideo,
-			mediaName:      destName,
-			mediaFPS:       render.DefaultLoopFPS,
-			mediaWidth:     mediaW,
-			mediaHeight:    mediaH,
-			layerMode:      layerMode,
-			layerPinned:    true,
-			beatReactive:   dto.FollowTrackBeat,
-			trackBPM:       effBPM,
-			motionSubtlety: dto.MotionSubtlety,
-			isLoop:         true,
+			source:             "upload",
+			filePath:           destPath,
+			originalSourcePath: origPath,
+			originalSourceName: origName,
+			mediaKind:          render.BackgroundKindVideo,
+			mediaName:          destName,
+			mediaFPS:           render.DefaultLoopFPS,
+			mediaWidth:         mediaW,
+			mediaHeight:        mediaH,
+			layerMode:          layerMode,
+			layerPinned:        true,
+			beatReactive:       dto.FollowTrackBeat,
+			trackBPM:           effBPM,
+			motionSubtlety:     dto.MotionSubtlety,
+			effectStyle:        normStyle,
+			isLoop:             true,
 		}); saveErr != nil {
 			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("save track loop override: %w", saveErr)
 		}
@@ -454,6 +504,7 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 			BeatReactive:   dto.FollowTrackBeat,
 			TrackBPM:       effBPM,
 			MotionSubtlety: dto.MotionSubtlety,
+			EffectStyle:    normStyle,
 		}, http.StatusOK, nil
 	}
 
@@ -682,6 +733,7 @@ func (s *Server) runMixerLoopGenerate(
 		ProvidersConfigPath: s.cfg.ProvidersConfigPath,
 		GOOS:                s.cfg.GOOS,
 		Runner:              s.cfg.Runner,
+		FramePipeRunner:     s.cfg.FramePipeRunner,
 	}, onProgress)
 }
 
@@ -710,6 +762,10 @@ func copyIntoDirConfined(destDir, destName, srcPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return writeBytesIntoDirConfined(destDir, destName, data)
+}
+
+func writeBytesIntoDirConfined(destDir, destName string, data []byte) (string, error) {
 	root, err := os.OpenRoot(destDir)
 	if err != nil {
 		return "", err

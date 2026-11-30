@@ -41,6 +41,7 @@ type Config struct {
 	LookPath            func(string) (string, error)
 	Runner              mixer.CommandRunner
 	StreamRunner        mixer.StreamRunner
+	FramePipeRunner     render.FramePipeRunner
 	PickPath            PickPathFunc
 	GOOS                string
 	MaxUploadBytes      int64
@@ -125,6 +126,9 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.Runner = mixer.ExecCommandRunner
 		if cfg.StreamRunner == nil {
 			cfg.StreamRunner = mixer.ExecStreamRunner
+		}
+		if cfg.FramePipeRunner == nil {
+			cfg.FramePipeRunner = render.ExecFramePipeRunner
 		}
 	}
 	if cfg.GOOS == "" {

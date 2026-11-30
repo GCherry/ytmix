@@ -21,8 +21,9 @@ func TestResolveLocalLoopDimensions(t *testing.T) {
 		preserveAspect bool
 		wantW, wantH   int
 	}{
-		{name: "square art card preserves 1:1", srcW: 1024, srcH: 1024, reqW: 1920, reqH: 1080, preserveAspect: true, wantW: 1080, wantH: 1080},
-		{name: "4:3 art card preserves aspect", srcW: 1600, srcH: 1200, reqW: 1920, reqH: 1080, preserveAspect: true, wantW: 1440, wantH: 1080},
+		{name: "square art card is 1080x1080", srcW: 1024, srcH: 1024, reqW: 1920, reqH: 1080, preserveAspect: true, wantW: 1080, wantH: 1080},
+		{name: "4:3 landscape art card locks to 1080x1080 square", srcW: 1600, srcH: 1200, reqW: 1920, reqH: 1080, preserveAspect: true, wantW: 1080, wantH: 1080},
+		{name: "3:4 portrait art card locks to 1080x1080 square", srcW: 900, srcH: 1200, reqW: 1920, reqH: 1080, preserveAspect: true, wantW: 1080, wantH: 1080},
 		{name: "fullscreen forces 16:9", srcW: 1024, srcH: 1024, reqW: 1920, reqH: 1080, preserveAspect: false, wantW: 1920, wantH: 1080},
 		{name: "custom small square cap", srcW: 1000, srcH: 1000, reqW: 640, reqH: 640, preserveAspect: true, wantW: 640, wantH: 640},
 	}
@@ -90,8 +91,13 @@ func TestLocalLoopRendererStylesAndBeatPulse(t *testing.T) {
 	fAmbient := append([]byte(nil), ambient.RenderFrame(3, totalFrames)...)
 	fParallax := append([]byte(nil), parallax.RenderFrame(3, totalFrames)...)
 
-	if bytes.Equal(fWarm, fRain) || bytes.Equal(fWarm, fAmbient) || bytes.Equal(fWarm, fParallax) || bytes.Equal(fRain, fAmbient) {
-		t.Fatal("expected distinct pixel output across Warm Glow, Rain & Mist, Ambient Drift, and Micro Parallax styles")
+	styles := [][]byte{fWarm, fRain, fAmbient, fParallax}
+	for i := 0; i < len(styles); i++ {
+		for j := i + 1; j < len(styles); j++ {
+			if bytes.Equal(styles[i], styles[j]) {
+				t.Fatalf("expected distinct pixel output between style %d and style %d", i, j)
+			}
+		}
 	}
 
 	// 3. Subtlety slider (15 vs 90) must visibly change output intensity.
@@ -157,5 +163,71 @@ func TestGenerateLocalBeatMotionLoopMockPipe(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in ffmpeg pipe args: %s", want, joined)
 		}
+	}
+}
+
+func TestScaleCoverRGBALanczos3CoverZeroBars(t *testing.T) {
+	// Wide 320x120 artwork (bright teal) scaled with Cover into a 108x108 square must fill all edges with zero dark bars.
+	src := image.NewRGBA(image.Rect(0, 0, 320, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 320; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: 40, G: 180, B: 170, A: 255})
+		}
+	}
+	dst := scaleCoverRGBA(src, 108, 108)
+	if dst.Bounds().Dx() != 108 || dst.Bounds().Dy() != 108 {
+		t.Fatalf("expected 108x108 dst, got %dx%d", dst.Bounds().Dx(), dst.Bounds().Dy())
+	}
+	for _, pt := range [][2]int{{0, 0}, {107, 0}, {0, 107}, {107, 107}, {54, 54}} {
+		c := dst.RGBAAt(pt[0], pt[1])
+		if c.G < 150 || c.B < 140 {
+			t.Fatalf("expected cover-cropped edge/center pixel at (%d,%d) to stay bright teal without bars, got %+v", pt[0], pt[1], c)
+		}
+	}
+}
+
+func TestGenerateLocalAnimatedLoopPrefersFramePipeRunnerWhenRunnerSet(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "art.png")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, makeTestArtwork(160, 120)); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	runnerCalled := false
+	pipeCalled := false
+	err = GenerateLocalAnimatedLoop(context.Background(), LocalAnimateLoopOptions{
+		InputPath:      imgPath,
+		OutputPath:     filepath.Join(tmp, "out.mp4"),
+		Width:          320,
+		Height:         180,
+		FPS:            10,
+		DurationSec:    3.0,
+		EffectStyle:    LoopStyleRainMist,
+		PreserveAspect: true,
+		EncoderArgs:    []string{"-c:v", "libx264"},
+		Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			runnerCalled = true
+			return nil, nil
+		},
+		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, _ ...string) error {
+			pipeCalled = true
+			var buf bytes.Buffer
+			return writeFrames(ctx, &buf)
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateLocalAnimatedLoop: %v", err)
+	}
+	if !pipeCalled {
+		t.Fatal("expected FramePipeRunner to be invoked even when Runner is non-nil")
+	}
+	if runnerCalled {
+		t.Fatal("expected zoompan Runner NOT to be called when FramePipeRunner is provided")
 	}
 }

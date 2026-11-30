@@ -24,21 +24,24 @@ const (
 )
 
 type sessionTrackMedia struct {
-	source           string
-	filePath         string
-	mediaKind        render.BackgroundKind
-	mediaName        string
-	mediaFPS         float64
-	mediaWidth       int
-	mediaHeight      int
-	layerMode        render.TrackLayerMode
-	layerPinned      bool
-	explicitEmpty    bool
-	extractedArtPath string
-	beatReactive     bool
-	trackBPM         float64
-	motionSubtlety   int
-	isLoop           bool
+	source             string
+	filePath           string
+	originalSourcePath string
+	originalSourceName string
+	mediaKind          render.BackgroundKind
+	mediaName          string
+	mediaFPS           float64
+	mediaWidth         int
+	mediaHeight        int
+	layerMode          render.TrackLayerMode
+	layerPinned        bool
+	explicitEmpty      bool
+	extractedArtPath   string
+	beatReactive       bool
+	trackBPM           float64
+	motionSubtlety     int
+	effectStyle        string
+	isLoop             bool
 
 	sidecarPath        string
 	sidecarName        string
@@ -347,7 +350,7 @@ func (st *jobStore) setSessionTrackMedia(sessionID, trackID string, tm sessionTr
 	}
 	prev := sess.trackMedia[trackID]
 	var staleUpload string
-	if prev.source == "upload" && prev.filePath != "" && prev.filePath != tm.filePath && sess.tempDir != "" && isPathWithinRoot(sess.tempDir, prev.filePath) {
+	if prev.source == "upload" && prev.filePath != "" && prev.filePath != tm.filePath && prev.filePath != tm.originalSourcePath && sess.tempDir != "" && isPathWithinRoot(sess.tempDir, prev.filePath) {
 		staleUpload = prev.filePath
 	}
 	if tm.extractedArtPath == "" {

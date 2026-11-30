@@ -44,6 +44,7 @@ type LoopOptions struct {
 	ProvidersConfigPath string
 	GOOS                string
 	Runner              CommandRunner
+	FramePipeRunner     render.FramePipeRunner
 	GeminiBaseURL       string
 	FalBaseURL          string
 }
@@ -217,11 +218,17 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		if onProgress != nil {
 			onProgress(loopgen.ProgressEvent{Stage: "complete", Fraction: 1.0, Message: "Loaded cached seamless loop ($0.00)."})
 		}
+		outW, outH := meta.Width, meta.Height
+		if outW <= 0 || outH <= 0 {
+			outW, outH = 1920, 1080
+		}
 		return LoopResult{
 			CachedPath:     cachedPath,
 			ProviderID:     meta.ProviderID,
 			ModelID:        meta.ModelID,
 			DurationSec:    meta.DurationSec,
+			Width:          outW,
+			Height:         outH,
 			CostUSD:        0,
 			CacheKey:       cacheKey,
 			FromCache:      true,
@@ -287,8 +294,9 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 				TrackBPM:        bpm,
 				GOOS:            opts.GOOS,
 				Runner:          opts.Runner,
+				FramePipeRunner: opts.FramePipeRunner,
 			}
-			if opts.Runner == nil {
+			if opts.FramePipeRunner != nil || opts.Runner == nil {
 				w, h, beatErr := render.GenerateLocalBeatMotionLoop(ctx, localOpts)
 				if beatErr != nil {
 					return LoopResult{}, beatErr
@@ -350,6 +358,8 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		Prompt:      req.Prompt,
 		DurationSec: genRes.DurationSec,
 		Resolution:  genReq.Resolution,
+		Width:       outW,
+		Height:      outH,
 		CostUSD:     genRes.CostUSD,
 	})
 	if err != nil {

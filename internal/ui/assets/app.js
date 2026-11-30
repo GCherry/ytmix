@@ -1454,6 +1454,9 @@
       imgEl.hidden = true;
       imgEl.removeAttribute("src");
       delete imgEl.dataset.currentSrc;
+      if (!vidEl.paused) {
+        try { vidEl.pause(); } catch (_) {}
+      }
       vidEl.hidden = true;
       vidEl.removeAttribute("src");
       return;
@@ -1464,9 +1467,17 @@
       delete imgEl.dataset.currentSrc;
       if (vidEl.getAttribute("src") !== src) {
         vidEl.src = src;
+        vidEl.load();
       }
       vidEl.hidden = false;
+      const playPromise = vidEl.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {});
+      }
     } else {
+      if (!vidEl.paused) {
+        try { vidEl.pause(); } catch (_) {}
+      }
       vidEl.hidden = true;
       vidEl.removeAttribute("src");
       if (imgEl.dataset.currentSrc !== src) {
@@ -1488,6 +1499,7 @@
     const l1FullImg = $("stage-l1-img");
     const l1FullVid = $("stage-l1-video");
     const l1CardWrap = $("stage-l1-card-wrap");
+    const l1CardEl = l1CardWrap ? l1CardWrap.querySelector(".stage-l1-card") : null;
     const l1CardImg = $("stage-l1-card-img");
     const l1CardVid = $("stage-l1-card-video");
 
@@ -1499,6 +1511,16 @@
 
     if (frame) {
       frame.classList.toggle("is-black-l0", showL0 && state.bgMode === "black");
+    }
+
+    if (l1CardEl) {
+      if (l1Active && l1Mode === "card" && (tr.isLoop || tr.beatReactive)) {
+        l1CardEl.dataset.loopStyle = tr.effectStyle || "warm-glow";
+        const periodSec = tr.trackBpm > 0 ? Math.max(0.3, Math.min(2.0, 60 / tr.trackBpm)) : 1.0;
+        l1CardEl.style.setProperty("--beat-period", `${periodSec.toFixed(3)}s`);
+      } else {
+        l1CardEl.dataset.loopStyle = "";
+      }
     }
 
     if (l1Active && l1Mode === "fullscreen") {
@@ -3461,7 +3483,7 @@
     const loopState = {
       mode: "static",
       effectStyle: "warm-glow",
-      refFile: null,
+      refFiles: Object.create(null),
       bpmCache: Object.create(null),
       bpmOverrides: Object.create(null),
       selectedTrackId: null,
@@ -3701,6 +3723,23 @@
       const trackChanged = loopState.selectedTrackId !== tr.id;
       if (trackChanged) {
         loopState.selectedTrackId = tr.id;
+        const fileInput = $("track-loop-file-input");
+        if (fileInput) fileInput.value = "";
+        const refEl = $("track-loop-ref-name");
+        if (refEl) {
+          const perTrackRef = loopState.refFiles[tr.id];
+          refEl.textContent = perTrackRef ? perTrackRef.name : "Defaults to Track cover art / sidecar";
+        }
+        if (tr.isLoop && tr.effectStyle) {
+          loopState.effectStyle = tr.effectStyle;
+          dock.querySelectorAll(".loop-preset-btn").forEach((b) => {
+            b.classList.toggle("is-active", b.dataset.style === loopState.effectStyle);
+          });
+          const descEl = $("track-loop-style-desc");
+          if (descEl) {
+            descEl.textContent = styleDescriptions[loopState.effectStyle] || styleDescriptions["warm-glow"];
+          }
+        }
         if (loopState.mode === "animate") {
           ensureTrackBPM(tr);
         }
@@ -3784,7 +3823,14 @@
 
     $("track-loop-file-input").addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
-      loopState.refFile = file || null;
+      const tr = getActiveTrack();
+      if (tr) {
+        if (file) {
+          loopState.refFiles[tr.id] = file;
+        } else {
+          delete loopState.refFiles[tr.id];
+        }
+      }
       $("track-loop-ref-name").textContent = file ? file.name : "Defaults to Track cover art / sidecar";
     });
 
@@ -3832,7 +3878,8 @@
       try {
         const fd = new FormData();
         fd.append("options", JSON.stringify(opts));
-        if (loopState.refFile) fd.append("file", loopState.refFile);
+        const refFile = loopState.refFiles[tr.id] || null;
+        if (refFile) fd.append("file", refFile);
         const resp = await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/tracks/${encodeURIComponent(tr.id)}/loop/generate?async=1`, {
           method: "POST",
           body: fd,
@@ -3851,6 +3898,7 @@
         tr.layerModePinned = true;
         tr.explicitEmpty = false;
         tr.isLoop = true;
+        tr.effectStyle = data.effectStyle || loopState.effectStyle;
         tr.beatReactive = Boolean(data.beatReactive);
         tr.trackBpm = Number(data.trackBpm || activeBPM || 0);
         state.perTrackEnabled = true;

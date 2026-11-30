@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -254,5 +258,127 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 	}
 	if trackResp.TrackBPM != 92 || trackResp.LayerMode != "card" || !trackResp.BeatReactive {
 		t.Fatalf("unexpected track loop response: %+v", trackResp)
+	}
+}
+
+func TestTrackLoopRegeneratePreservesOriginalStaticSource(t *testing.T) {
+	tmp := t.TempDir()
+	trackPath := filepath.Join(tmp, "01_test.mp3")
+	if err := os.WriteFile(trackPath, []byte("mp3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var pipeCalls int
+	var firstFrameBufs [][]byte
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: tmp,
+		LoopCacheDir: filepath.Join(tmp, "cache"),
+		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" {
+				t.Fatalf("unexpected ffprobe video-normalization fallback on static image regeneration: %v", args)
+			}
+			return nil, nil
+		},
+		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+			pipeCalls++
+			var raw bytes.Buffer
+			if err := writeFrames(ctx, &raw); err != nil {
+				return err
+			}
+			firstFrameBufs = append(firstFrameBufs, append([]byte(nil), raw.Bytes()[:1080*1080*4]...))
+			outPath := args[len(args)-1]
+			// #nosec G304 -- test writes mock MP4 bytes to staged output path.
+			return os.WriteFile(outPath, []byte("mock-mp4-"+strings.Join(args, ",")), 0o600)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	sessID := "sess_regen"
+	srv.store.addSession(&sessionState{
+		id:     sessID,
+		source: "upload",
+		tracks: map[string]mixer.Track{
+			"t1": {Path: trackPath, FileName: "01_test.mp3", DisplayTitle: "Test", Duration: 5.0},
+		},
+		trackMedia: map[string]sessionTrackMedia{
+			"t1": {},
+		},
+		order: []string{"t1"},
+	})
+
+	img := image.NewRGBA(image.Rect(0, 0, 120, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 120; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 35, G: 48, B: 72, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First generation with uploaded static image & warm-glow Art Card mode.
+	var body1 bytes.Buffer
+	mw1 := multipart.NewWriter(&body1)
+	_ = mw1.WriteField("options", `{"providerId":"local","effectStyle":"warm-glow","motionSubtlety":55,"durationSec":3,"followTrackBeat":true,"trackBpm":120,"layerMode":"card"}`)
+	fw, err := mw1.CreateFormFile("file", "cover.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(pngBuf.Bytes())
+	_ = mw1.Close()
+
+	req1 := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", &body1)
+	req1.RemoteAddr = "127.0.0.1:44321"
+	req1.Header.Set("Content-Type", mw1.FormDataContentType())
+	rr1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr1, req1)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("first generate failed: %d (%s)", rr1.Code, rr1.Body.String())
+	}
+
+	// 2. Regenerate WITHOUT re-uploading using rain-mist; must read preserved originalSourcePath, not loop_t1.mp4.
+	var body2 bytes.Buffer
+	mw2 := multipart.NewWriter(&body2)
+	_ = mw2.WriteField("options", `{"providerId":"local","effectStyle":"rain-mist","motionSubtlety":55,"durationSec":3,"followTrackBeat":true,"trackBpm":120,"layerMode":"card"}`)
+	_ = mw2.Close()
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", &body2)
+	req2.RemoteAddr = "127.0.0.1:44321"
+	req2.Header.Set("Content-Type", mw2.FormDataContentType())
+	rr2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("second generate failed: %d (%s)", rr2.Code, rr2.Body.String())
+	}
+
+	var resp2 loopGenerateResponseDTO
+	if err := json.Unmarshal(rr2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.EffectStyle != "rain-mist" {
+		t.Fatalf("expected effectStyle rain-mist, got %q", resp2.EffectStyle)
+	}
+	if pipeCalls != 2 {
+		t.Fatalf("expected FramePipeRunner to execute twice (including regeneration), got %d", pipeCalls)
+	}
+	if bytes.Equal(firstFrameBufs[0], firstFrameBufs[1]) {
+		t.Fatal("expected distinct rendered RGBA pixels between warm-glow and rain-mist regenerations")
+	}
+
+	_, tm, _, _, err := srv.store.getSessionTrackMedia(sessID, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tm.mediaWidth != 1080 || tm.mediaHeight != 1080 {
+		t.Fatalf("expected square 1080x1080 Art Card dimensions, got %dx%d", tm.mediaWidth, tm.mediaHeight)
+	}
+	if tm.originalSourcePath == "" || tm.originalSourcePath == tm.filePath {
+		t.Fatalf("expected preserved originalSourcePath distinct from loop filePath, got orig=%q file=%q", tm.originalSourcePath, tm.filePath)
 	}
 }

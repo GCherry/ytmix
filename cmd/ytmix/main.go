@@ -598,6 +598,7 @@ func runUIServer(ctx context.Context, uiCfg UIConfig, out io.Writer) error {
 		LookPath:        exec.LookPath,
 		Runner:          mixer.ExecCommandRunner,
 		StreamRunner:    mixer.ExecStreamRunner,
+		FramePipeRunner: render.ExecFramePipeRunner,
 		GOOS:            runtime.GOOS,
 	})
 	if err != nil {
@@ -703,8 +704,9 @@ func runMCPServer(
 		Runner:   runner,
 	})
 	mcp.RegisterLoopTools(srv.Registry, mcp.LoopDeps{
-		Runner: runner,
-		GOOS:   goos,
+		Runner:          runner,
+		FramePipeRunner: render.ExecFramePipeRunner,
+		GOOS:            goos,
 	})
 	mgr := mcp.RegisterRenderTools(srv.Registry, mcp.RenderDeps{
 		LookPath:     lookPath,
