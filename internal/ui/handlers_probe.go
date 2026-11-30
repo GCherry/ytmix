@@ -55,6 +55,8 @@ type trackMediaResponse struct {
 	MediaKind     string `json:"mediaKind"`
 	LayerMode     string `json:"layerMode"`
 	ExplicitEmpty bool   `json:"explicitEmpty"`
+	IsLoop        bool   `json:"isLoop"`
+	EffectStyle   string `json:"effectStyle,omitempty"`
 	PreviewURL    string `json:"previewUrl"`
 }
 
@@ -833,6 +835,8 @@ func buildTrackMediaResponse(sessionID, trackID string, tm sessionTrackMedia) tr
 		MediaKind:     string(tm.mediaKind),
 		LayerMode:     string(tm.layerMode),
 		ExplicitEmpty: tm.explicitEmpty,
+		IsLoop:        tm.isLoop,
+		EffectStyle:   tm.effectStyle,
 		PreviewURL:    previewURL,
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/GCherry/ytmix/internal/loopgen"
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/render"
 )
 
 func TestProvidersEndpointLoopbackIsolationAndMasking(t *testing.T) {
@@ -380,5 +381,142 @@ func TestTrackLoopRegeneratePreservesOriginalStaticSource(t *testing.T) {
 	}
 	if tm.originalSourcePath == "" || tm.originalSourcePath == tm.filePath {
 		t.Fatalf("expected preserved originalSourcePath distinct from loop filePath, got orig=%q file=%q", tm.originalSourcePath, tm.filePath)
+	}
+}
+
+func TestTrackLoopRegeneratePreservesSidecarFallbackSource(t *testing.T) {
+	tmp := t.TempDir()
+	trackPath := filepath.Join(tmp, "01_sidecar.mp3")
+	if err := os.WriteFile(trackPath, []byte("mp3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sidecarPath := filepath.Join(tmp, "01_sidecar.png")
+	img := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 120; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 60, G: 45, B: 85, A: 255})
+		}
+	}
+	sf, err := os.Create(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(sf, img); err != nil {
+		_ = sf.Close()
+		t.Fatal(err)
+	}
+	_ = sf.Close()
+
+	var pipeCalls int
+	var firstFrameBufs [][]byte
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: tmp,
+		LoopCacheDir: filepath.Join(tmp, "cache"),
+		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" {
+				t.Fatalf("unexpected ffprobe video-normalization fallback on sidecar image regeneration: %v", args)
+			}
+			return nil, nil
+		},
+		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+			pipeCalls++
+			var raw bytes.Buffer
+			if err := writeFrames(ctx, &raw); err != nil {
+				return err
+			}
+			firstFrameBufs = append(firstFrameBufs, append([]byte(nil), raw.Bytes()[:1080*1080*4]...))
+			outPath := args[len(args)-1]
+			// #nosec G304 -- test writes mock MP4 bytes to staged output path.
+			return os.WriteFile(outPath, []byte("mock-sidecar-mp4-"+strings.Join(args, ",")), 0o600)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	sessID := "sess_sidecar_regen"
+	srv.store.addSession(&sessionState{
+		id:     sessID,
+		source: "local",
+		tracks: map[string]mixer.Track{
+			"t1": {Path: trackPath, FileName: "01_sidecar.mp3", DisplayTitle: "Sidecar Track", Duration: 5.0},
+		},
+		trackMedia: map[string]sessionTrackMedia{
+			"t1": {
+				source:             "sidecar",
+				mediaName:          "01_sidecar.png",
+				mediaKind:          render.BackgroundKindImage,
+				layerMode:          render.LayerArtCard,
+				sidecarPath:        sidecarPath,
+				sidecarName:        "01_sidecar.png",
+				sidecarKind:        render.BackgroundKindImage,
+				defaultMediaSource: "sidecar",
+				defaultLayerMode:   render.LayerArtCard,
+			},
+		},
+		order: []string{"t1"},
+	})
+
+	postJSONLoop := func(optsJSON string) loopGenerateResponseDTO {
+		req := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", strings.NewReader(optsJSON))
+		req.RemoteAddr = "127.0.0.1:44321"
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("loop generate failed: %d (%s)", rr.Code, rr.Body.String())
+		}
+		var dto loopGenerateResponseDTO
+		if err := json.Unmarshal(rr.Body.Bytes(), &dto); err != nil {
+			t.Fatal(err)
+		}
+		return dto
+	}
+
+	// 1. Generate warm-glow directly from sidecar (no file upload).
+	resp1 := postJSONLoop(`{"providerId":"local","effectStyle":"warm-glow","motionSubtlety":55,"durationSec":3,"followTrackBeat":true,"trackBpm":120,"layerMode":"card"}`)
+	if resp1.EffectStyle != "warm-glow" {
+		t.Fatalf("expected warm-glow, got %q", resp1.EffectStyle)
+	}
+
+	// 2. Regenerate rain-mist without uploading; must still read preserved static image, not loop_t1.mp4.
+	resp2 := postJSONLoop(`{"providerId":"local","effectStyle":"rain-mist","motionSubtlety":55,"durationSec":3,"followTrackBeat":true,"trackBpm":120,"layerMode":"card"}`)
+	if resp2.EffectStyle != "rain-mist" {
+		t.Fatalf("expected rain-mist, got %q", resp2.EffectStyle)
+	}
+	if pipeCalls != 2 {
+		t.Fatalf("expected 2 FramePipeRunner calls, got %d", pipeCalls)
+	}
+	if bytes.Equal(firstFrameBufs[0], firstFrameBufs[1]) {
+		t.Fatal("expected distinct rendered pixels between warm-glow and rain-mist sidecar regenerations")
+	}
+
+	_, tm, _, _, err := srv.store.getSessionTrackMedia(sessID, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tm.sidecarPath != sidecarPath || tm.defaultMediaSource != "sidecar" {
+		t.Fatalf("expected sidecar defaults preserved after loop generation, got %+v", tm)
+	}
+
+	// 3. Reverting to default must restore sidecar and clear isLoop/effectStyle.
+	revReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/media", strings.NewReader(`{"revertToDefault":true}`))
+	revReq.RemoteAddr = "127.0.0.1:44321"
+	revReq.Header.Set("Content-Type", "application/json")
+	revRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(revRR, revReq)
+	if revRR.Code != http.StatusOK {
+		t.Fatalf("revertToDefault failed: %d (%s)", revRR.Code, revRR.Body.String())
+	}
+	var revResp trackMediaResponse
+	if err := json.Unmarshal(revRR.Body.Bytes(), &revResp); err != nil {
+		t.Fatal(err)
+	}
+	if revResp.Source != "sidecar" || revResp.IsLoop || revResp.EffectStyle != "" {
+		t.Fatalf("expected reverted sidecar response with isLoop=false, got %+v", revResp)
 	}
 }

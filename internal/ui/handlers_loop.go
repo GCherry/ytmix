@@ -421,7 +421,8 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 
 	_, prevMedia, _, _, _ := s.store.getSessionTrackMedia(sessionID, trackID)
 	origPath, origName := prevMedia.originalSourcePath, prevMedia.originalSourceName
-	if hasFreshUpload {
+	resolvedKind, _, _ := render.ClassifyBackground(uploadName)
+	if hasFreshUpload || (origPath == "" && resolvedKind != render.BackgroundKindVideo) {
 		ext, ok := render.CanonicalBackgroundExt(filepath.Ext(uploadName))
 		if !ok {
 			ext = ".png"
@@ -430,12 +431,6 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		if savedPath, saveErr := writeBytesIntoDirConfined(tempDir, savedOrigName, uploadBytes); saveErr == nil {
 			origPath = savedPath
 			origName = uploadName
-		}
-	} else if origPath == "" && prevMedia.mediaKind == render.BackgroundKindImage && prevMedia.filePath != "" {
-		origPath = prevMedia.filePath
-		origName = prevMedia.mediaName
-		if origName == "" {
-			origName = filepath.Base(prevMedia.filePath)
 		}
 	}
 	normStyle := string(render.NormalizeLocalLoopStyle(dto.EffectStyle))
@@ -468,24 +463,25 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		if mediaW <= 0 || mediaH <= 0 {
 			mediaW, mediaH = 1920, 1080
 		}
-		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, sessionTrackMedia{
-			source:             "upload",
-			filePath:           destPath,
-			originalSourcePath: origPath,
-			originalSourceName: origName,
-			mediaKind:          render.BackgroundKindVideo,
-			mediaName:          destName,
-			mediaFPS:           render.DefaultLoopFPS,
-			mediaWidth:         mediaW,
-			mediaHeight:        mediaH,
-			layerMode:          layerMode,
-			layerPinned:        true,
-			beatReactive:       dto.FollowTrackBeat,
-			trackBPM:           effBPM,
-			motionSubtlety:     dto.MotionSubtlety,
-			effectStyle:        normStyle,
-			isLoop:             true,
-		}); saveErr != nil {
+		nextMedia := prevMedia
+		nextMedia.source = "upload"
+		nextMedia.filePath = destPath
+		nextMedia.originalSourcePath = origPath
+		nextMedia.originalSourceName = origName
+		nextMedia.mediaKind = render.BackgroundKindVideo
+		nextMedia.mediaName = destName
+		nextMedia.mediaFPS = render.DefaultLoopFPS
+		nextMedia.mediaWidth = mediaW
+		nextMedia.mediaHeight = mediaH
+		nextMedia.layerMode = layerMode
+		nextMedia.layerPinned = true
+		nextMedia.explicitEmpty = false
+		nextMedia.beatReactive = dto.FollowTrackBeat
+		nextMedia.trackBPM = effBPM
+		nextMedia.motionSubtlety = dto.MotionSubtlety
+		nextMedia.effectStyle = normStyle
+		nextMedia.isLoop = true
+		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, nextMedia); saveErr != nil {
 			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("save track loop override: %w", saveErr)
 		}
 

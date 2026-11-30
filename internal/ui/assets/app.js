@@ -811,6 +811,8 @@
     tr.layerMode = data.layerMode || "backdrop";
     tr.layerModePinned = Boolean(pinned);
     tr.explicitEmpty = Boolean(data.explicitEmpty);
+    tr.isLoop = Boolean(data.isLoop);
+    tr.effectStyle = data.effectStyle || "";
     tr.previewSrc = data.previewUrl ? `${data.previewUrl}?v=${++state.mediaBustCounter}` : "";
     state.trackMediaError = "";
     state.selectedTrackIdx = idx;
