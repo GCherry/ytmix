@@ -17,7 +17,12 @@ Instructions for coding agents working in `ytmix`.
 Prerequisite: `go` (`1.27+`), `ffmpeg`, and `ffprobe` must be available on `PATH`. Install `golangci-lint` (`v2.15+`, matching `.github/workflows/ci.yml`) on `PATH` to run CI-parity linting locally.
 
 ```powershell
-# Build binary
+# Build binary on Windows (stops any running ytmix.exe processes—such as background `ytmix.exe mcp` or `ytmix.exe ui`—that lock ytmix.exe, then builds)
+scripts\build.cmd
+# Or build and launch immediately:
+scripts\build.cmd ui
+
+# Or directly when no ytmix.exe process is running:
 go build -o ytmix.exe ./cmd/ytmix
 
 # Format, static checks, lint & unit tests
@@ -26,6 +31,8 @@ go vet ./...
 golangci-lint run
 go test ./...
 ```
+
+*(On macOS/Linux: `./scripts/build.sh` or `go build -o ytmix ./cmd/ytmix`.)*
 
 - **End-to-end verification:** Whenever you implement or modify the rendering/audio/subtitle pipeline, run the synthetic `ffmpeg`/`ffprobe` verification suite defined in Section 5 of [`docs/specs/ytmix_technical_specification.md`](docs/specs/ytmix_technical_specification.md) across all three rendering paths (Path A: looping video copy, Path B: looping video with overlays + normalize, Path C: static image with overlays), assert streams/resolution/duration/`timestamps.txt` via `ffprobe`, and remove `test_assets/` and generated test outputs afterward.
 
