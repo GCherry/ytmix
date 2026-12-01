@@ -280,7 +280,7 @@ func (s *Server) handleProbeMultipart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessID, err := s.saveSession("upload", sessionDir, tracks)
+	sessID, err := s.saveSession("upload", sessionDir, tracks, totalWritten)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -288,6 +288,120 @@ func (s *Server) handleProbeMultipart(w http.ResponseWriter, r *http.Request) {
 	keepDir = true
 
 	writeJSON(w, http.StatusOK, s.buildProbeResponse(sessID, "upload"))
+}
+
+func (s *Server) handleSessionTracksAppend(w http.ResponseWriter, r *http.Request) {
+	if err := requireSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if !strings.HasPrefix(ct, "multipart/form-data") {
+		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be multipart/form-data")
+		return
+	}
+
+	sessionID := r.PathValue("sessionId")
+	sessionDir, remainingBudget, status, err := s.store.prepareUploadAppend(sessionID, s.cfg.MaxUploadBytes)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, remainingBudget)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid multipart upload: %v", err))
+		return
+	}
+
+	var uploaded []mixer.NamedTrackFile
+	var writtenPaths []string
+	var totalWritten int64
+	committed := false
+	defer func() {
+		if !committed {
+			for _, p := range writtenPaths {
+				_ = os.Remove(p)
+			}
+		}
+	}()
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			errStatus := http.StatusBadRequest
+			if isPayloadTooLarge(err) {
+				errStatus = http.StatusRequestEntityTooLarge
+			}
+			writeError(w, errStatus, fmt.Sprintf("read upload stream: %v", err))
+			return
+		}
+
+		formName := part.FormName()
+		rawName := part.FileName()
+		if rawName == "" || (formName != "tracks" && formName != "files") {
+			_ = part.Close()
+			continue
+		}
+
+		safeName := sanitizeBaseName(rawName, "upload.bin")
+		if !strings.EqualFold(filepath.Ext(safeName), ".mp3") {
+			_ = part.Close()
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported Track extension %q for %q (expected .mp3)", filepath.Ext(safeName), safeName))
+			return
+		}
+
+		dstName, err := s.store.nextUploadFileName(sessionID)
+		if err != nil {
+			_ = part.Close()
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		dstPath := filepath.Join(sessionDir, dstName)
+		writtenPaths = append(writtenPaths, dstPath)
+
+		written, err := saveUploadedPartInDir(sessionDir, dstName, part, remainingBudget-totalWritten)
+		_ = part.Close()
+		if err != nil {
+			errStatus := http.StatusBadRequest
+			if isPayloadTooLarge(err) {
+				errStatus = http.StatusRequestEntityTooLarge
+			}
+			writeError(w, errStatus, fmt.Sprintf("save uploaded Track %q: %v", safeName, err))
+			return
+		}
+		totalWritten += written
+		uploaded = append(uploaded, mixer.NamedTrackFile{
+			Path:     dstPath,
+			FileName: safeName,
+		})
+	}
+
+	if len(uploaded) == 0 {
+		writeError(w, http.StatusBadRequest, "no .mp3 Track files uploaded")
+		return
+	}
+
+	tracks, err := mixer.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	addedIDs, status, err := s.store.appendUploadTracks(sessionID, tracks, totalWritten, s.cfg.MaxUploadBytes, func(tr mixer.Track) sessionTrackMedia {
+		return s.defaultSessionTrackMedia("upload", tr)
+	})
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	committed = true
+
+	writeJSON(w, http.StatusOK, s.buildProbeResponseForIDs(sessionID, "upload", addedIDs))
 }
 
 func (s *Server) handleProbeLocal(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +432,7 @@ func (s *Server) handleProbeLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessID, err := s.saveSession("local", "", tracks)
+	sessID, err := s.saveSession("local", "", tracks, 0)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1242,7 +1356,32 @@ func sanitizeBGMeta(dto *bgMetaDTO, pathKind render.Path) probe.BackgroundMeta {
 	return out
 }
 
-func (s *Server) saveSession(source, tempDir string, tracks []mixer.Track) (string, error) {
+func (s *Server) defaultSessionTrackMedia(source string, tr mixer.Track) sessionTrackMedia {
+	tm := sessionTrackMedia{
+		source:             "inherit",
+		defaultMediaSource: "inherit",
+		defaultLayerMode:   render.LayerBackdrop,
+	}
+	if source == "local" {
+		if sidecarPath, sidecarKind, ok := probe.DiscoverSidecarMedia(tr.Path); ok {
+			if safeSidecar, err := s.resolveAllowedPath(sidecarPath, true); err == nil {
+				kind := render.BackgroundKind(sidecarKind)
+				tm.sidecarPath = safeSidecar
+				tm.sidecarName = filepath.Base(safeSidecar)
+				tm.sidecarKind = kind
+				tm.defaultMediaSource = "sidecar"
+				tm.defaultLayerMode = s.resolveAutoLayerModeAllowed(safeSidecar, kind)
+			}
+		}
+	}
+	if tm.sidecarPath == "" && tr.HasEmbeddedArt {
+		tm.defaultMediaSource = "id3"
+		tm.defaultLayerMode = render.LayerArtCard
+	}
+	return tm
+}
+
+func (s *Server) saveSession(source, tempDir string, tracks []mixer.Track, uploadedBytes int64) (string, error) {
 	sessID, err := newOpaqueID("sess")
 	if err != nil {
 		return "", err
@@ -1254,51 +1393,43 @@ func (s *Server) saveSession(source, tempDir string, tracks []mixer.Track) (stri
 		tid := fmt.Sprintf("trk_%d", i+1)
 		trackMap[tid] = tr
 		order = append(order, tid)
-
-		tm := sessionTrackMedia{
-			source:             "inherit",
-			defaultMediaSource: "inherit",
-			defaultLayerMode:   render.LayerBackdrop,
-		}
-		if source == "local" {
-			if sidecarPath, sidecarKind, ok := probe.DiscoverSidecarMedia(tr.Path); ok {
-				if safeSidecar, err := s.resolveAllowedPath(sidecarPath, true); err == nil {
-					kind := render.BackgroundKind(sidecarKind)
-					tm.sidecarPath = safeSidecar
-					tm.sidecarName = filepath.Base(safeSidecar)
-					tm.sidecarKind = kind
-					tm.defaultMediaSource = "sidecar"
-					tm.defaultLayerMode = s.resolveAutoLayerModeAllowed(safeSidecar, kind)
-				}
-			}
-		}
-		if tm.sidecarPath == "" && tr.HasEmbeddedArt {
-			tm.defaultMediaSource = "id3"
-			tm.defaultLayerMode = render.LayerArtCard
-		}
-		mediaMap[tid] = tm
+		mediaMap[tid] = s.defaultSessionTrackMedia(source, tr)
 	}
 	s.store.addSession(&sessionState{
-		id:         sessID,
-		source:     source,
-		tempDir:    tempDir,
-		tracks:     trackMap,
-		trackMedia: mediaMap,
-		order:      order,
+		id:            sessID,
+		source:        source,
+		tempDir:       tempDir,
+		tracks:        trackMap,
+		trackMedia:    mediaMap,
+		order:         order,
+		nextTrackSeq:  len(tracks),
+		nextFileSeq:   len(tracks),
+		uploadedBytes: uploadedBytes,
 	})
 	return sessID, nil
 }
 
 func (s *Server) buildProbeResponse(sessID, source string) probeResponse {
+	return s.buildProbeResponseForIDs(sessID, source, nil)
+}
+
+func (s *Server) buildProbeResponseForIDs(sessID, source string, trackIDs []string) probeResponse {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	sess, ok := s.store.sessions[sessID]
 	if !ok {
 		return probeResponse{SessionID: sessID, Source: source}
 	}
-	dtos := make([]trackDTO, 0, len(sess.order))
-	for _, tid := range sess.order {
-		tr := sess.tracks[tid]
+	targetIDs := trackIDs
+	if targetIDs == nil {
+		targetIDs = sess.order
+	}
+	dtos := make([]trackDTO, 0, len(targetIDs))
+	for _, tid := range targetIDs {
+		tr, exists := sess.tracks[tid]
+		if !exists {
+			continue
+		}
 		var tm sessionTrackMedia
 		if sess.trackMedia != nil {
 			tm = sess.trackMedia[tid]

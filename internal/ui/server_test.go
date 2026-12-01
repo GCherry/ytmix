@@ -166,7 +166,7 @@ func TestStaticAssetsAndHealth(t *testing.T) {
 	}{
 		{"/", "text/html", []string{"Editorial Mix Studio", "out-dir-input", "browse-out-dir-btn", "browse-audio-dir-btn", "browse-bg-path-btn", "fs-modal", "save-lan-folder-btn", "fs-modal-out-name", "fs-modal-ts-name", "bg-mode-visualizer", "bg-mode-black", "per-track-toggle", "track-layout-select", "track-transition-select", "stage-l1-fullscreen", "stage-l1-card-wrap", "download-manifest-btn", "viz-pager", "audition-btn", "darkness-box", "stage-canvas", "left-tab-tracks", "left-tab-studio", "left-pane-studio", "stage-audition-btn", "stage-track-select", "right-tab-chapters", "right-tab-output", "right-tab-telemetry", "render-dock", "estimate-strip", "estimate-pill", "cost-seg-audio", "cost-seg-video", "telemetry-accuracy"}},
 		{"/styles.css", "text/css", []string{"[hidden]", ".modal-backdrop", ".fs-root-chip", ".preset-grid", ".preset-pager", ".darkness-box", ".audition-bar", ".composer-bar", ".mode-pills", ".stage-l1-card", ".studio-tabs-bar", ".dual-studio-grid", ".stage-track-bar", ".render-dock", ".estimate-strip", ".cost-bar", ".cost-seg-audio", ".cost-seg-video", ".telemetry-accuracy", "#render-btn-target"}},
-		{"/app.js", "javascript", []string{"/api/render", "/api/estimate", "/api/fs/list", "/api/fs/mkdir", "/api/fs/pick", "pickNativePath", "showDirectoryPicker", "/api/sessions/", "/tracks/", "downloadManifestJSON", "reorderTrackById", "VIZ_PAGE_SIZE", "visualizerBrightness", "fadeToBlackMinutes", "setLeftTab", "setRightTab", "renderStageTrackSelect", "bgMeta", "remainingSec", "estimatedSec", "actualSec"}},
+		{"/app.js", "javascript", []string{"/api/render", "/api/estimate", "/api/fs/list", "/api/fs/mkdir", "/api/fs/pick", "pickNativePath", "showDirectoryPicker", "/api/sessions/", "/tracks/", "sessionSource", "mapProbedTrack", "downloadManifestJSON", "reorderTrackById", "VIZ_PAGE_SIZE", "visualizerBrightness", "fadeToBlackMinutes", "setLeftTab", "setRightTab", "renderStageTrackSelect", "bgMeta", "remainingSec", "estimatedSec", "actualSec"}},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		rec := httptest.NewRecorder()
@@ -2423,5 +2423,217 @@ func TestSessionTrackMediaEndpointsAndSecurity(t *testing.T) {
 	lanSrv.Handler().ServeHTTP(lanID3Rec, lanID3Req)
 	if lanID3Rec.Code != http.StatusOK || !bytes.Equal(lanID3Rec.Body.Bytes(), squarePNG) {
 		t.Fatalf("LAN GET ID3 preview status=%d, bodyLen=%d", lanID3Rec.Code, lanID3Rec.Body.Len())
+	}
+}
+
+func newMultipartTrackUploadRequest(t *testing.T, target string, files []struct {
+	name string
+	data []byte
+}) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, f := range files {
+		part, err := mw.CreateFormFile("tracks", f.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(f.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, target, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.RemoteAddr = "127.0.0.1:50000"
+	return req
+}
+
+func TestSessionTracksAppend(t *testing.T) {
+	ws := t.TempDir()
+	localDir := filepath.Join(ws, "local_tracks")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "01_Local.mp3"), []byte("local-mp3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Config{
+		Host:           "127.0.0.1",
+		Port:           8080,
+		WorkspaceDir:   ws,
+		LookPath:       okLookPath,
+		Runner:         stubPipelineRunner(t, nil),
+		GOOS:           "linux",
+		MaxUploadBytes: 1024,
+	})
+	if err != nil {
+		t.Fatalf("NewServer error: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Initial upload probe with 2 tracks.
+	initReq := newMultipartTrackUploadRequest(t, "/api/probe", []struct {
+		name string
+		data []byte
+	}{
+		{name: "01_First.mp3", data: bytes.Repeat([]byte("a"), 40)},
+		{name: "02_Second.mp3", data: bytes.Repeat([]byte("b"), 40)},
+	})
+	initRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(initRec, initReq)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initial POST /api/probe failed: %d %s", initRec.Code, initRec.Body.String())
+	}
+	var initResp probeResponse
+	if err := json.Unmarshal(initRec.Body.Bytes(), &initResp); err != nil {
+		t.Fatalf("decode initResp: %v", err)
+	}
+	if initResp.SessionID == "" || initResp.Source != "upload" || len(initResp.Tracks) != 2 {
+		t.Fatalf("unexpected initial probe response: %+v", initResp)
+	}
+
+	// 2. Append 1 new track + 1 duplicate filename to the active upload session.
+	appendReq := newMultipartTrackUploadRequest(t, "/api/sessions/"+initResp.SessionID+"/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "03_Third.mp3", data: bytes.Repeat([]byte("c"), 40)},
+		{name: "01_First.mp3", data: bytes.Repeat([]byte("d"), 40)},
+	})
+	appendRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(appendRec, appendReq)
+	if appendRec.Code != http.StatusOK {
+		t.Fatalf("append POST failed: %d %s", appendRec.Code, appendRec.Body.String())
+	}
+	var appendResp probeResponse
+	if err := json.Unmarshal(appendRec.Body.Bytes(), &appendResp); err != nil {
+		t.Fatalf("decode appendResp: %v", err)
+	}
+	if appendResp.SessionID != initResp.SessionID || appendResp.Source != "upload" {
+		t.Fatalf("unexpected append session metadata: %+v", appendResp)
+	}
+	if len(appendResp.Tracks) != 2 {
+		t.Fatalf("expected only 2 newly appended tracks in response, got %d", len(appendResp.Tracks))
+	}
+	if appendResp.Tracks[0].ID != "trk_3" || appendResp.Tracks[1].ID != "trk_4" {
+		t.Fatalf("expected monotonic track IDs trk_3, trk_4; got %s, %s", appendResp.Tracks[0].ID, appendResp.Tracks[1].ID)
+	}
+	if appendResp.Tracks[1].FileName != "01_First.mp3" {
+		t.Fatalf("expected duplicate filename preserved, got %q", appendResp.Tracks[1].FileName)
+	}
+
+	// Verify all 4 tracks exist in sessionState with distinct on-disk paths and audio audition works.
+	allIDs := []string{"trk_1", "trk_2", "trk_3", "trk_4"}
+	tracks, _, src, tempDir, err := srv.store.resolveTracksWithMedia(initResp.SessionID, allIDs)
+	if err != nil {
+		t.Fatalf("resolveTracksWithMedia after append failed: %v", err)
+	}
+	if src != "upload" || len(tracks) != 4 {
+		t.Fatalf("unexpected resolved session state: src=%q len=%d", src, len(tracks))
+	}
+	seenPaths := make(map[string]bool, 4)
+	for i, tr := range tracks {
+		if seenPaths[tr.Path] {
+			t.Fatalf("duplicate on-disk path %q for track %s", tr.Path, allIDs[i])
+		}
+		seenPaths[tr.Path] = true
+		audReq := httptest.NewRequest(http.MethodGet, "/api/sessions/"+initResp.SessionID+"/tracks/"+allIDs[i]+"/audio", nil)
+		audReq.RemoteAddr = "127.0.0.1:50000"
+		audRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(audRec, audReq)
+		if audRec.Code != http.StatusOK {
+			t.Fatalf("audition %s failed: %d %s", allIDs[i], audRec.Code, audRec.Body.String())
+		}
+	}
+
+	// 3. Invalid non-.mp3 upload in append fails (400) and cleans up partial files without mutating session.
+	badExtReq := newMultipartTrackUploadRequest(t, "/api/sessions/"+initResp.SessionID+"/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "04_ValidBeforeBad.mp3", data: []byte("valid-part")},
+		{name: "05_Invalid.wav", data: []byte("bad-part")},
+	})
+	badExtRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badExtRec, badExtReq)
+	if badExtRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-.mp3 append, got %d: %s", badExtRec.Code, badExtRec.Body.String())
+	}
+
+	// 4. Cumulative MaxUploadBytes overflow returns 413 and rolls back without corrupting existing tracks.
+	oversizeReq := newMultipartTrackUploadRequest(t, "/api/sessions/"+initResp.SessionID+"/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "06_TooBig.mp3", data: bytes.Repeat([]byte("z"), 900)},
+	})
+	oversizeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(oversizeRec, oversizeReq)
+	if oversizeRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for cumulative MaxUploadBytes overflow, got %d: %s", oversizeRec.Code, oversizeRec.Body.String())
+	}
+
+	// Verify tempDir still contains only the 4 committed track_*.mp3 files.
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("ReadDir tempDir: %v", err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("expected exactly 4 files in tempDir after rollbacks, got %d", len(entries))
+	}
+
+	// 5. Unknown sessionId returns 404.
+	missingReq := newMultipartTrackUploadRequest(t, "/api/sessions/sess_does_not_exist/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "07_Orphan.mp3", data: []byte("mp3")},
+	})
+	missingRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown session, got %d: %s", missingRec.Code, missingRec.Body.String())
+	}
+
+	// 6. Cross-origin request returns 403.
+	evilReq := newMultipartTrackUploadRequest(t, "/api/sessions/"+initResp.SessionID+"/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "08_Evil.mp3", data: []byte("mp3")},
+	})
+	evilReq.Header.Set("Origin", "http://evil.example")
+	evilRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(evilRec, evilReq)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin append, got %d: %s", evilRec.Code, evilRec.Body.String())
+	}
+
+	// 7. Appending to a local folder session returns 400.
+	localProbeReq := httptest.NewRequest(http.MethodPost, "/api/probe", strings.NewReader(`{"audioDir":`+strconvQuote(localDir)+`}`))
+	localProbeReq.Header.Set("Content-Type", "application/json")
+	localProbeReq.RemoteAddr = "127.0.0.1:50000"
+	localProbeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localProbeRec, localProbeReq)
+	if localProbeRec.Code != http.StatusOK {
+		t.Fatalf("local probe failed: %d %s", localProbeRec.Code, localProbeRec.Body.String())
+	}
+	var localResp probeResponse
+	_ = json.Unmarshal(localProbeRec.Body.Bytes(), &localResp)
+
+	localAppendReq := newMultipartTrackUploadRequest(t, "/api/sessions/"+localResp.SessionID+"/tracks", []struct {
+		name string
+		data []byte
+	}{
+		{name: "09_LocalAppend.mp3", data: []byte("mp3")},
+	})
+	localAppendRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localAppendRec, localAppendReq)
+	if localAppendRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when appending to local session, got %d: %s", localAppendRec.Code, localAppendRec.Body.String())
 	}
 }
