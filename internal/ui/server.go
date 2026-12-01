@@ -244,6 +244,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/fs/pick", s.handleFSPick)
 	s.mux.HandleFunc("POST /api/probe", s.handleProbe)
 	s.mux.HandleFunc("POST /api/estimate", s.handleEstimate)
+	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks", s.handleSessionTracksAppend)
 	s.mux.HandleFunc("GET /api/sessions/{sessionId}/tracks/{trackId}/audio", s.handleSessionTrackAudio)
 	s.mux.HandleFunc("POST /api/sessions/{sessionId}/tracks/{trackId}/media", s.handleSessionTrackMediaUpload)
 	s.mux.HandleFunc("GET /api/sessions/{sessionId}/tracks/{trackId}/media", s.handleSessionTrackMediaGet)

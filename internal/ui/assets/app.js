@@ -67,6 +67,7 @@
   const state = {
     health: null,
     sessionId: "",
+    sessionSource: "",    // "" | "upload" | "local"
     tracksMode: "upload", // "upload" | "local"
     bgMode: "upload",     // "upload" | "local" | "visualizer" | "black"
     tracks: [],           // { id, fileName, displayTitle, duration, ... }
@@ -467,6 +468,30 @@
     renderAll();
   }
 
+  function mapProbedTrack(t) {
+    const defSrc = t.defaultMediaSource || "inherit";
+    const defMode = t.defaultLayerMode || "backdrop";
+    let mediaName = "";
+    let mediaKind = "";
+    if (defSrc === "sidecar") {
+      mediaName = t.sidecarName || "";
+      mediaKind = t.sidecarKind || "";
+    } else if (defSrc === "id3") {
+      mediaName = "Embedded Cover (ID3)";
+      mediaKind = "image";
+    }
+    return {
+      ...t,
+      mediaSource: defSrc,
+      mediaName,
+      mediaKind,
+      layerMode: defMode,
+      layerModePinned: false,
+      explicitEmpty: false,
+      previewSrc: t.previewUrl || "",
+    };
+  }
+
   async function probeUploadedFiles(fileList) {
     const files = Array.from(fileList || []).filter((f) => extOf(f.name) === ".mp3");
     if (files.length === 0) {
@@ -479,14 +504,28 @@
       fd.append("tracks", f, f.name);
     }
 
-    appendLog(`Probing ${files.length} uploaded Track(s)…`);
+    const isAppend = Boolean(state.sessionId && state.sessionSource === "upload" && state.tracks.length > 0);
+    const endpoint = isAppend
+      ? `/api/sessions/${encodeURIComponent(state.sessionId)}/tracks`
+      : "/api/probe";
+
+    appendLog(isAppend ? `Probing ${files.length} additional Track(s)…` : `Probing ${files.length} uploaded Track(s)…`);
     try {
-      const res = await fetch("/api/probe", { method: "POST", body: fd });
+      const res = await fetch(endpoint, { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Probe failed");
+        throw new Error(data.error || (isAppend ? "Append failed" : "Probe failed"));
       }
-      applyProbeResult(data);
+      if (isAppend) {
+        const rawTracks = Array.isArray(data.tracks) ? data.tracks : [];
+        const appended = rawTracks.map(mapProbedTrack);
+        state.tracks.push(...appended);
+        state.trackMediaError = "";
+        appendLog(`Appended ${appended.length} Track(s) (${state.tracks.length} total).`);
+        renderAll();
+      } else {
+        applyProbeResult(data);
+      }
     } catch (err) {
       appendLog(`Probe error: ${err.message}`);
     }
@@ -515,30 +554,9 @@
   function applyProbeResult(data) {
     stopAudition();
     state.sessionId = data.sessionId || "";
+    state.sessionSource = data.source || "";
     const rawTracks = Array.isArray(data.tracks) ? data.tracks : [];
-    state.tracks = rawTracks.map((t) => {
-      const defSrc = t.defaultMediaSource || "inherit";
-      const defMode = t.defaultLayerMode || "backdrop";
-      let mediaName = "";
-      let mediaKind = "";
-      if (defSrc === "sidecar") {
-        mediaName = t.sidecarName || "";
-        mediaKind = t.sidecarKind || "";
-      } else if (defSrc === "id3") {
-        mediaName = "Embedded Cover (ID3)";
-        mediaKind = "image";
-      }
-      return {
-        ...t,
-        mediaSource: defSrc,
-        mediaName,
-        mediaKind,
-        layerMode: defMode,
-        layerModePinned: false,
-        explicitEmpty: false,
-        previewSrc: t.previewUrl || "",
-      };
-    });
+    state.tracks = rawTracks.map(mapProbedTrack);
     if ($("shuffle-toggle").checked && state.tracksMode === "upload") {
       shuffleTracksInPlace();
     }
@@ -579,6 +597,7 @@
     if (state.tracks.length === 0) {
       stopAudition();
       state.selectedTrackIdx = 0;
+      state.sessionSource = "";
     } else if (index < state.selectedTrackIdx) {
       state.selectedTrackIdx = Math.max(0, state.selectedTrackIdx - 1);
     } else if (state.selectedTrackIdx >= state.tracks.length) {
@@ -3420,7 +3439,11 @@
       renderCLI();
     });
 
-    $("tracks-file-input").addEventListener("change", (e) => probeUploadedFiles(e.target.files));
+    $("tracks-file-input").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      probeUploadedFiles(files);
+    });
     bindDropzone($("tracks-dropzone"), probeUploadedFiles);
     $("browse-audio-dir-btn").addEventListener("click", (e) => pickNativePath("audioDir", e.currentTarget));
     $("probe-local-btn").addEventListener("click", probeLocalFolder);
