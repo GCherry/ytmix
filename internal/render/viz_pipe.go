@@ -236,7 +236,7 @@ func BuildSegmentRawVideoArgs(
 
 	switch layerMode {
 	case LayerBackdrop:
-		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, false)...)
+		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, layer0, normTransition, fadeToBlack, totalMixDuration, false)...)
 		args = append(args, "-vf", strings.Join(vfParts, ","), "-map", "0:v:0")
 
 	case LayerArtCard:
@@ -248,12 +248,11 @@ func BuildSegmentRawVideoArgs(
 			return nil, fmt.Errorf("segment %d media: %w", seg.Index, err)
 		}
 		args = append(args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
-		cardW := evenDim(width * 62 / 100)
-		cardH := evenDim(height * 62 / 100)
-		post := buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, true)
+		cardSize := evenDim(height * 64 / 100)
+		post := buildSegmentPostFilters(seg, layer0, normTransition, fadeToBlack, totalMixDuration, true)
 		fcParts := []string{
 			"[0:v]setsar=1,format=gbrp[l0]",
-			fmt.Sprintf("[1:v]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1,fps=%d,format=gbrp,pad=iw+16:ih+16:8:8:color=0x111316@0.85[card]", cardW, cardH, fps),
+			buildArtCardFilter(cardSize, fps, seg.BeatReactive),
 			fmt.Sprintf("[l0][card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", strings.Join(post, ",")),
 		}
 		args = append(args, "-filter_complex", strings.Join(fcParts, ";"), "-map", "[vout]")

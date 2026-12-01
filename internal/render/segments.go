@@ -53,10 +53,13 @@ const (
 
 // Layer0Spec configures the Mix-wide Layer 0 backdrop for Engine Option A segmented rendering.
 type Layer0Spec struct {
-	Mode       Layer0Mode
-	BGPath     string
-	BGKind     BackgroundKind
-	Visualizer VisualizerConfig
+	Mode           Layer0Mode
+	BGPath         string
+	BGKind         BackgroundKind
+	Visualizer     VisualizerConfig
+	BeatReactive   bool
+	TrackBPM       float64
+	MotionSubtlety int
 }
 
 // TrackSegmentSpec describes one Track's time slot and visual layer configuration.
@@ -69,6 +72,9 @@ type TrackSegmentSpec struct {
 	LayerMode      TrackLayerMode
 	SegmentASSPath string
 	OverlayTitles  bool
+	BeatReactive   bool
+	TrackBPM       float64
+	MotionSubtlety int
 }
 
 // SegmentedRenderOptions configures Engine Option A per-Track segment rendering and concat muxing.
@@ -191,6 +197,7 @@ type segmentedFPSItem struct {
 	OverlayTitles bool
 	LayerMode     TrackLayerMode
 	MediaKind     BackgroundKind
+	BeatReactive  bool
 }
 
 func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defaultOverlayTitles bool, items []segmentedFPSItem) int {
@@ -199,13 +206,16 @@ func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defa
 	if l0VizPreset == "" {
 		l0VizPreset = DefaultVisualizerPreset
 	}
-	l0IsVideo := l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo
+	l0IsVideo := (l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo) || layer0.BeatReactive
 	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
 
 	anyTitles := defaultOverlayTitles
 	for _, item := range items {
 		if item.OverlayTitles {
 			anyTitles = true
+		}
+		if item.BeatReactive {
+			return 30
 		}
 		layerMode, err := ValidateTrackLayerMode(item.LayerMode)
 		if err != nil {
@@ -245,7 +255,7 @@ func ResolveAutoTrackLayerMode(isEmbeddedID3 bool, width, height int) TrackLayer
 }
 
 // ResolveSegmentedFPS chooses the uniform frame rate across all segments in a segmented Mix:
-// 30 fps if any segment effectively renders a video loop or audio-reactive Auto Visualizer,
+// 30 fps if any segment effectively renders a video loop, beat-reactive motion, or audio-reactive Auto Visualizer,
 // 10 fps if all segments are static/black and any has Title Overlays enabled, or 2 fps otherwise.
 func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
 	l0BGKind := resolveMediaKind(opts.Layer0.BGPath, opts.Layer0.BGKind)
@@ -255,6 +265,7 @@ func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
 			OverlayTitles: seg.OverlayTitles,
 			LayerMode:     seg.LayerMode,
 			MediaKind:     resolveMediaKind(seg.MediaPath, seg.MediaKind),
+			BeatReactive:  seg.BeatReactive,
 		}
 	}
 	return resolveUniformSegmentedFPS(opts.Layer0, l0BGKind, false, items)
@@ -349,8 +360,25 @@ func buildSegmentFadeToBlackFilters(fadeToBlack time.Duration, segStart, slotDur
 	}
 }
 
-func buildSegmentPostFilters(seg TrackSegmentSpec, transition TrackTransition, fadeToBlack time.Duration, totalMixDuration float64, alreadyGBRP bool) []string {
+func buildSegmentPostFilters(seg TrackSegmentSpec, layer0 Layer0Spec, transition TrackTransition, fadeToBlack time.Duration, totalMixDuration float64, alreadyGBRP bool) []string {
 	var filters []string
+	beatReactive := seg.BeatReactive
+	beatBPM := seg.TrackBPM
+	beatSubtlety := seg.MotionSubtlety
+	if !beatReactive && seg.LayerMode != LayerFullscreen && layer0.BeatReactive {
+		beatReactive = true
+		if beatBPM <= 0 {
+			beatBPM = layer0.TrackBPM
+		}
+		if beatSubtlety <= 0 {
+			beatSubtlety = layer0.MotionSubtlety
+		}
+	}
+	if beatReactive && beatBPM > 0 {
+		if pulse := BuildBeatPulseFilter(beatBPM, beatSubtlety); pulse != "" {
+			filters = append(filters, pulse)
+		}
+	}
 	if seg.OverlayTitles {
 		filters = append(filters, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(seg.SegmentASSPath)))
 	}
@@ -482,7 +510,7 @@ func BuildSegmentArgs(
 		vfParts := []string{
 			fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%d", width, height, width, height, fps),
 		}
-		vfParts = append(vfParts, buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, false)...)
+		vfParts = append(vfParts, buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, false)...)
 		args = append(args, "-vf", strings.Join(vfParts, ","), "-map", "0:v:0")
 
 	case LayerBackdrop:
@@ -495,18 +523,28 @@ func BuildSegmentArgs(
 	case LayerArtCard:
 		l0Args, _, l0Graph, l0Label := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, transition, fadeToBlack, totalMixDuration, width, height, fps, true)
 		args = append(l0Args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
-		cardW := evenDim(width * 62 / 100)
-		cardH := evenDim(height * 62 / 100)
+		cardSize := evenDim(height * 64 / 100)
 		fcParts := []string{
 			l0Graph,
-			fmt.Sprintf("[1:v]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1,fps=%d,format=gbrp,pad=iw+16:ih+16:8:8:color=0x111316@0.85[card]", cardW, cardH, fps),
+			buildArtCardFilter(cardSize, fps, seg.BeatReactive),
 		}
-		post := buildSegmentPostFilters(seg, normTransition, fadeToBlack, totalMixDuration, true)
+		post := buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, true)
 		fcParts = append(fcParts, fmt.Sprintf("%s[card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", l0Label, strings.Join(post, ",")))
 		args = append(args, "-filter_complex", strings.Join(fcParts, ";"), "-map", "[vout]")
 	}
 
 	return appendSegmentOutputFlags(args, encoderArgs, seg.SlotDuration, segOutPath), nil
+}
+
+func buildArtCardFilter(cardSize, fps int, beatReactive bool) string {
+	borderColor := "0xffffff@0.20"
+	if beatReactive {
+		borderColor = "0xe8be5a@0.32"
+	}
+	return fmt.Sprintf(
+		"[1:v]scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,setsar=1,fps=%d,format=gbrp,pad=iw+4:ih+4:2:2:color=%s[card]",
+		cardSize, cardSize, cardSize, cardSize, fps, borderColor,
+	)
 }
 
 func appendSegmentOutputFlags(args, encoderArgs []string, slotDuration float64, segOutPath string) []string {
@@ -537,7 +575,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, "[0:v]setsar=1,format=gbrp[l0]", "[l0]"
 		}
-		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, false)...)
+		vfParts := append([]string{"setsar=1"}, buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, false)...)
 		return inArgs, false, strings.Join(vfParts, ","), "0:v:0"
 
 	case normLayer0.Mode == Layer0Media:
@@ -546,7 +584,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, fmt.Sprintf("[0:v]%s,format=gbrp[l0]", scaleFilter), "[l0]"
 		}
-		vfParts := append([]string{scaleFilter}, buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, false)...)
+		vfParts := append([]string{scaleFilter}, buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, false)...)
 		return inArgs, false, strings.Join(vfParts, ","), "0:v:0"
 
 	default:
@@ -559,7 +597,7 @@ func buildLayer0SegmentGraph(
 		if forArtCard {
 			return inArgs, true, vizChain, l0Label
 		}
-		post := buildSegmentPostFilters(seg, transition, fadeToBlack, totalMixDuration, true)
+		post := buildSegmentPostFilters(seg, normLayer0, transition, fadeToBlack, totalMixDuration, true)
 		return inArgs, true, fmt.Sprintf("%s;%s%s[vout]", vizChain, l0Label, strings.Join(post, ",")), "[vout]"
 	}
 }

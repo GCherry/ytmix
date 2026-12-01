@@ -35,6 +35,15 @@ golangci-lint version
 
 ## Build & Verify
 
+On Windows, background `ytmix.exe mcp` or `ytmix.exe ui` processes lock `ytmix.exe` while running. Use `scripts\build.cmd` to stop any running `ytmix.exe` processes and rebuild cleanly (or pass arguments like `scripts\build.cmd ui` to build and launch):
+
+```powershell
+scripts\build.cmd
+scripts\build.cmd ui
+```
+
+Or run the standard Go commands directly when no `ytmix.exe` process is running:
+
 ```powershell
 go build -o ytmix.exe ./cmd/ytmix
 go vet ./...
@@ -42,7 +51,7 @@ golangci-lint run
 go test ./...
 ```
 
-*(On macOS/Linux: `go build -o ytmix ./cmd/ytmix`)*
+*(On macOS/Linux: `./scripts/build.sh` or `go build -o ytmix ./cmd/ytmix`)*
 
 ## Usage Examples
 

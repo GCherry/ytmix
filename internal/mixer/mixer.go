@@ -55,12 +55,15 @@ const (
 
 // TrackMediaOverride configures a per-Track visual override for programmatic callers and ytmix ui.
 type TrackMediaOverride struct {
-	TrackIndex    int
-	TrackFile     string
-	MediaPath     string
-	MediaKind     render.BackgroundKind
-	LayerMode     render.TrackLayerMode
-	ExplicitEmpty bool
+	TrackIndex     int
+	TrackFile      string
+	MediaPath      string
+	MediaKind      render.BackgroundKind
+	LayerMode      render.TrackLayerMode
+	ExplicitEmpty  bool
+	BeatReactive   bool
+	TrackBPM       float64
+	MotionSubtlety int
 }
 
 // ManifestLayer0 configures optional Mix Backdrop (Layer 0) settings inside a track-media JSON manifest.
@@ -185,6 +188,16 @@ type Config struct {
 	TrackTransition      string
 	TrackOverrides       []TrackMediaOverride
 	Segmented            bool
+	BeatReactive         bool
+	MotionSubtlety       int
+	AnimateLoops         bool
+	LoopProvider         string
+	LoopModel            string
+	LoopDuration         float64
+	LoopPrompt           string
+	LoopMaxCostUSD       float64
+	LoopCacheDir         string
+	ProvidersConfigPath  string
 }
 
 // VisualizerConfig constructs the Path D Auto Visualizer configuration implied by c.
@@ -567,7 +580,7 @@ func isManifestPath(raw string) bool {
 }
 
 func isSegmentedConfig(cfg Config) bool {
-	if cfg.Segmented || len(cfg.TrackOverrides) > 0 {
+	if cfg.Segmented || cfg.BeatReactive || len(cfg.TrackOverrides) > 0 {
 		return true
 	}
 	return isManifestPath(cfg.TrackMedia) || strings.EqualFold(strings.TrimSpace(cfg.TrackMedia), string(TrackMediaAuto))
@@ -1147,6 +1160,25 @@ func resolveTrackSegmentsWithMeta(
 			return render.Layer0Spec{}, nil, nil, "", err
 		}
 	}
+	layer0.BeatReactive = cfg.BeatReactive
+	layer0.MotionSubtlety = cfg.MotionSubtlety
+	if cfg.BeatReactive && tempDir != "" && len(tracks) > 0 && isExecRunners(runner, nil) {
+		if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tracks[0].Path, nil); bpmErr == nil && bpmRes.HighConfidence {
+			layer0.TrackBPM = bpmRes.BPM
+		}
+	}
+	if cfg.AnimateLoops && tempDir != "" && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindImage && strings.TrimSpace(layer0.BGPath) != "" {
+		audioForL0 := ""
+		if len(tracks) > 0 {
+			audioForL0 = tracks[0].Path
+		}
+		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, runner)
+		if animErr != nil {
+			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
+		}
+		layer0.BGPath = loopRes.CachedPath
+		layer0.BGKind = render.BackgroundKindVideo
+	}
 
 	layout, err := effectiveTrackLayout(cfg, manifest)
 	if err != nil {
@@ -1341,6 +1373,42 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
+		beatReactive := cfg.BeatReactive
+		trackBPM := 0.0
+		motionSubtlety := cfg.MotionSubtlety
+		if hasOv {
+			if ov.BeatReactive {
+				beatReactive = true
+			}
+			if ov.TrackBPM > 0 {
+				trackBPM = ov.TrackBPM
+			}
+			if ov.MotionSubtlety > 0 {
+				motionSubtlety = ov.MotionSubtlety
+			}
+		}
+		if (beatReactive || cfg.AnimateLoops) && trackBPM <= 0 && tempDir != "" && isExecRunners(runner, nil) {
+			if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tr.Path, nil); bpmErr == nil && bpmRes.HighConfidence {
+				trackBPM = bpmRes.BPM
+			}
+		}
+		if cfg.AnimateLoops && tempDir != "" && layerMode != render.LayerBackdrop && mediaPath != "" && mediaKind == render.BackgroundKindImage {
+			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, runner)
+			if animErr != nil {
+				return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
+			}
+			mediaPath = loopRes.CachedPath
+			mediaKind = render.BackgroundKindVideo
+			mediaFPS = render.DefaultLoopFPS
+			if loopRes.Width > 0 && loopRes.Height > 0 {
+				mediaW = loopRes.Width
+				mediaH = loopRes.Height
+			} else {
+				mediaW = 1920
+				mediaH = 1080
+			}
+		}
+
 		segments[i] = render.TrackSegmentSpec{
 			Index:          i,
 			StartSec:       sched.Starts[i],
@@ -1350,6 +1418,9 @@ func resolveTrackSegmentsWithMeta(
 			LayerMode:      layerMode,
 			SegmentASSPath: segASSPath,
 			OverlayTitles:  cfg.OverlayTitles,
+			BeatReactive:   beatReactive,
+			TrackBPM:       trackBPM,
+			MotionSubtlety: motionSubtlety,
 		}
 		estInputs[i] = render.SegmentEstimateInput{
 			SlotDurationSec: slotDur,
@@ -1363,6 +1434,55 @@ func resolveTrackSegmentsWithMeta(
 	}
 
 	return layer0, segments, estInputs, transition, nil
+}
+
+func animateStaticVisualForConfig(
+	ctx context.Context,
+	cfg Config,
+	imagePath, audioPath string,
+	trackBPM float64,
+	layerMode, workDir string,
+	runner CommandRunner,
+) (LoopResult, error) {
+	absPath, err := filepath.Abs(imagePath)
+	if err != nil {
+		return LoopResult{}, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return LoopResult{}, err
+	}
+	defer func() { _ = root.Close() }()
+	imgBytes, err := root.ReadFile(filepath.Base(absPath))
+	if err != nil {
+		return LoopResult{}, err
+	}
+	var pipeRunner render.FramePipeRunner
+	if runner == nil || isExecRunners(runner, nil) {
+		pipeRunner = render.ExecFramePipeRunner
+	}
+	followBeat := cfg.BeatReactive || trackBPM > 0
+	return GenerateLoop(ctx, LoopRequest{
+		ProviderID:      cfg.LoopProvider,
+		ModelID:         cfg.LoopModel,
+		Prompt:          cfg.LoopPrompt,
+		LayerMode:       layerMode,
+		MotionSubtlety:  cfg.MotionSubtlety,
+		DurationSec:     cfg.LoopDuration,
+		FollowTrackBeat: &followBeat,
+		TrackBPM:        trackBPM,
+		AudioPath:       audioPath,
+		SourceBytes:     imgBytes,
+		SourceName:      filepath.Base(absPath),
+		ConfirmCostUSD:  cfg.LoopMaxCostUSD,
+	}, LoopOptions{
+		WorkDir:             workDir,
+		CacheDir:            cfg.LoopCacheDir,
+		ProvidersConfigPath: cfg.ProvidersConfigPath,
+		GOOS:                runtime.GOOS,
+		Runner:              runner,
+		FramePipeRunner:     pipeRunner,
+	}, nil)
 }
 
 // ResolveOutputPaths resolves effective --out and --timestamps file paths using --out-dir when set.
@@ -1734,6 +1854,19 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 			return err
 		}
 	} else {
+		if cfg.AnimateLoops && strings.TrimSpace(cfg.BG) != "" {
+			if bgKind, _, kErr := render.ClassifyBackground(cfg.BG); kErr == nil && bgKind == render.BackgroundKindImage {
+				audioForBG := ""
+				if len(tracks) > 0 {
+					audioForBG = tracks[0].Path
+				}
+				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, runner)
+				if animErr != nil {
+					return fmt.Errorf("animate Background Visual: %w", animErr)
+				}
+				cfg.BG = loopRes.CachedPath
+			}
+		}
 		if cfg.OverlayTitles {
 			assPath = filepath.Join(tempDir, "titles.ass")
 			emitStep(sink, 4, 5, bounds.step4Start, math.Max(0, est.PointSec-time.Since(start).Seconds()), est.PointSec, fmt.Sprintf("Generating Title Overlays (.ass) at %s...", assPath))
