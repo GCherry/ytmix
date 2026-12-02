@@ -468,8 +468,18 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 
 // ValidateBackgroundFile verifies bgPath exists and references a regular file rather than a directory.
 func ValidateBackgroundFile(bgPath string) error {
-	// #nosec G703 -- callers validate and confine bgPath (CLI flag or ui allowedRoots/server temp file) before preflight.
-	bgInfo, err := os.Stat(bgPath)
+	cleanPath := filepath.Clean(bgPath)
+	base := filepath.Base(cleanPath)
+	if base == "." || base == string(filepath.Separator) {
+		return fmt.Errorf("background visual path %q is a directory, expected a file", bgPath)
+	}
+	// #nosec G703 -- callers validate and confine bgPath (CLI flag or ui allowedRoots/server temp file) before preflight; os.OpenRoot confines Stat to base.
+	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return fmt.Errorf("cannot access Background Visual %q: %w", bgPath, err)
+	}
+	defer func() { _ = root.Close() }()
+	bgInfo, err := root.Stat(base)
 	if err != nil {
 		return fmt.Errorf("cannot access Background Visual %q: %w", bgPath, err)
 	}
