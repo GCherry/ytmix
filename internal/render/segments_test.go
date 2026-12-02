@@ -981,3 +981,63 @@ func TestRenderSegmentedFFmpegSmoke(t *testing.T) {
 		t.Fatalf("unexpected ffprobe streams:\n%s", probeText)
 	}
 }
+
+func TestPerTrackVisualizerAndTransitionSegments(t *testing.T) {
+	t.Run("ResolveSegmentedFPS promotes to 30 when any segment has audio-reactive per-Track visualizer", func(t *testing.T) {
+		fps := ResolveSegmentedFPS(SegmentedRenderOptions{
+			Layer0: Layer0Spec{Mode: Layer0Black},
+			Segments: []TrackSegmentSpec{
+				{Index: 0, SlotDuration: 10, LayerMode: LayerBackdrop},
+				{Index: 1, SlotDuration: 10, LayerMode: LayerFullscreen, Visualizer: &VisualizerConfig{Preset: "bars", Theme: "gold-white", Brightness: 85}},
+			},
+		})
+		if fps != 30 {
+			t.Fatalf("expected 30 fps for audio-reactive per-Track visualizer, got %d", fps)
+		}
+	})
+
+	t.Run("BuildSegmentArgs supports per-Track visualizer with custom colors, position, size and per-Track transition", func(t *testing.T) {
+		seg := TrackSegmentSpec{
+			Index:        1,
+			StartSec:     30,
+			SlotDuration: 20,
+			LayerMode:    LayerFullscreen,
+			Visualizer: &VisualizerConfig{
+				Preset:         "bars",
+				Theme:          "",
+				PrimaryColor:   "#3EE6B5",
+				SecondaryColor: "#E8BE5A",
+				BGColor:        "#0B0C0D",
+				Position:       "bottom",
+				Size:           "compact-bar",
+				Glow:           true,
+				Brightness:     80,
+			},
+			Transition: TransitionDip,
+		}
+		args, err := BuildSegmentArgs(seg, Layer0Spec{Mode: Layer0Black}, "merged.m4a", "seg_0001.mp4", TransitionCut, 30, 1920, 1080, 120, nil)
+		if err != nil {
+			t.Fatalf("BuildSegmentArgs failed: %v", err)
+		}
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-i merged.m4a") {
+			t.Fatalf("expected merged audio slice input for per-Track visualizer, got: %s", joined)
+		}
+		if !strings.Contains(joined, "fade=t=in:st=0:d=0.5:color=black") {
+			t.Fatalf("expected per-Track TransitionDip fade filter even when global transition is cut, got: %s", joined)
+		}
+	})
+
+	t.Run("BuildSegmentArgs rejects invalid per-Track visualizer config", func(t *testing.T) {
+		seg := TrackSegmentSpec{
+			Index:        0,
+			StartSec:     0,
+			SlotDuration: 10,
+			LayerMode:    LayerFullscreen,
+			Visualizer:   &VisualizerConfig{Preset: "not-a-preset"},
+		}
+		if _, err := BuildSegmentArgs(seg, Layer0Spec{Mode: Layer0Black}, "merged.m4a", "seg_0000.mp4", TransitionCut, 30, 1920, 1080, 60, nil); err == nil {
+			t.Fatal("expected error for invalid per-Track visualizer preset, got nil")
+		}
+	})
+}

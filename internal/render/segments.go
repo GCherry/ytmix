@@ -70,6 +70,8 @@ type TrackSegmentSpec struct {
 	MediaPath      string
 	MediaKind      BackgroundKind
 	LayerMode      TrackLayerMode
+	Visualizer     *VisualizerConfig
+	Transition     TrackTransition
 	SegmentASSPath string
 	OverlayTitles  bool
 	BeatReactive   bool
@@ -194,10 +196,11 @@ func normalizeLayer0Mode(mode Layer0Mode) Layer0Mode {
 }
 
 type segmentedFPSItem struct {
-	OverlayTitles bool
-	LayerMode     TrackLayerMode
-	MediaKind     BackgroundKind
-	BeatReactive  bool
+	OverlayTitles  bool
+	LayerMode      TrackLayerMode
+	MediaKind      BackgroundKind
+	BeatReactive   bool
+	HasReactiveViz bool
 }
 
 func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defaultOverlayTitles bool, items []segmentedFPSItem) int {
@@ -214,7 +217,7 @@ func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defa
 		if item.OverlayTitles {
 			anyTitles = true
 		}
-		if item.BeatReactive {
+		if item.BeatReactive || item.HasReactiveViz {
 			return 30
 		}
 		layerMode, err := ValidateTrackLayerMode(item.LayerMode)
@@ -261,11 +264,20 @@ func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
 	l0BGKind := resolveMediaKind(opts.Layer0.BGPath, opts.Layer0.BGKind)
 	items := make([]segmentedFPSItem, len(opts.Segments))
 	for i, seg := range opts.Segments {
+		hasReactiveViz := false
+		if seg.Visualizer != nil {
+			p := strings.ToLower(strings.TrimSpace(seg.Visualizer.Preset))
+			if p == "" {
+				p = DefaultVisualizerPreset
+			}
+			hasReactiveViz = p != "black"
+		}
 		items[i] = segmentedFPSItem{
-			OverlayTitles: seg.OverlayTitles,
-			LayerMode:     seg.LayerMode,
-			MediaKind:     resolveMediaKind(seg.MediaPath, seg.MediaKind),
-			BeatReactive:  seg.BeatReactive,
+			OverlayTitles:  seg.OverlayTitles,
+			LayerMode:      seg.LayerMode,
+			MediaKind:      resolveMediaKind(seg.MediaPath, seg.MediaKind),
+			BeatReactive:   seg.BeatReactive,
+			HasReactiveViz: hasReactiveViz,
 		}
 	}
 	return resolveUniformSegmentedFPS(opts.Layer0, l0BGKind, false, items)
@@ -423,6 +435,53 @@ func buildLayer0VisualizerChain(cfg VisualizerConfig, width, height, fps int) (s
 	return strings.Join(parts, ";"), curLabel
 }
 
+func resolveEffectiveSegmentConfig(seg TrackSegmentSpec, layer0 Layer0Spec, defaultTransition TrackTransition) (TrackLayerMode, Layer0Spec, TrackTransition, error) {
+	layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
+	if err != nil {
+		return "", Layer0Spec{}, "", err
+	}
+	effTransition := defaultTransition
+	if strings.TrimSpace(string(seg.Transition)) != "" {
+		effTransition = seg.Transition
+	}
+	normTransition, err := ValidateTrackTransition(effTransition)
+	if err != nil {
+		return "", Layer0Spec{}, "", err
+	}
+	if layer0.Visualizer.FadeToBlack < 0 {
+		return "", Layer0Spec{}, "", fmt.Errorf("--fade-to-black must be >= 0 (got %s)", layer0.Visualizer.FadeToBlack)
+	}
+
+	if seg.Visualizer != nil {
+		vizCfg, err := ValidateVisualizerConfig(*seg.Visualizer)
+		if err != nil {
+			return "", Layer0Spec{}, "", fmt.Errorf("segment %d visualizer: %w", seg.Index, err)
+		}
+		if vizCfg.FadeToBlack == 0 {
+			vizCfg.FadeToBlack = layer0.Visualizer.FadeToBlack
+		}
+		effLayer0 := Layer0Spec{
+			Mode:       Layer0Visualizer,
+			Visualizer: vizCfg,
+		}
+		if layerMode == LayerArtCard && strings.TrimSpace(seg.MediaPath) != "" {
+			return LayerArtCard, effLayer0, normTransition, nil
+		}
+		return LayerBackdrop, effLayer0, normTransition, nil
+	}
+
+	var normLayer0 Layer0Spec
+	if layerMode != LayerFullscreen {
+		normLayer0, err = ValidateLayer0Spec(layer0)
+		if err != nil {
+			return "", Layer0Spec{}, "", err
+		}
+	} else {
+		normLayer0 = layer0
+	}
+	return layerMode, normLayer0, normTransition, nil
+}
+
 // BuildSegmentArgs builds the FFmpeg CLI arguments to render a single uniform H.264 video-only Track segment.
 func BuildSegmentArgs(
 	seg TrackSegmentSpec,
@@ -459,16 +518,9 @@ func BuildSegmentArgs(
 	width = evenDim(width)
 	height = evenDim(height)
 
-	layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
+	layerMode, normLayer0, normTransition, err := resolveEffectiveSegmentConfig(seg, layer0, transition)
 	if err != nil {
 		return nil, err
-	}
-	normTransition, err := ValidateTrackTransition(transition)
-	if err != nil {
-		return nil, err
-	}
-	if layer0.Visualizer.FadeToBlack < 0 {
-		return nil, fmt.Errorf("--fade-to-black must be >= 0 (got %s)", layer0.Visualizer.FadeToBlack)
 	}
 
 	var segKind BackgroundKind
@@ -485,17 +537,8 @@ func BuildSegmentArgs(
 		}
 	}
 
-	var normLayer0 Layer0Spec
-	if layerMode != LayerFullscreen {
-		normLayer0, err = ValidateLayer0Spec(layer0)
-		if err != nil {
-			return nil, err
-		}
-		if normLayer0.Mode == Layer0Visualizer && normLayer0.Visualizer.Preset != "black" && strings.TrimSpace(mergedAudioPath) == "" {
-			return nil, errors.New("mergedAudioPath is required for audio-reactive visualizer Layer 0")
-		}
-	} else {
-		normLayer0 = layer0
+	if layerMode != LayerFullscreen && normLayer0.Mode == Layer0Visualizer && normLayer0.Visualizer.Preset != "black" && strings.TrimSpace(mergedAudioPath) == "" {
+		return nil, errors.New("mergedAudioPath is required for audio-reactive visualizer Layer 0")
 	}
 
 	if len(encoderArgs) == 0 {
@@ -515,14 +558,14 @@ func BuildSegmentArgs(
 		args = append(args, "-vf", strings.Join(vfParts, ","), "-map", "0:v:0")
 
 	case LayerBackdrop:
-		l0Args, isFC, graphArg, mapTarget := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, transition, fadeToBlack, totalMixDuration, width, height, fps, false)
+		l0Args, isFC, graphArg, mapTarget := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, normTransition, fadeToBlack, totalMixDuration, width, height, fps, false)
 		if isFC {
 			return appendSegmentOutputFlags(append(l0Args, "-filter_complex", graphArg, "-map", mapTarget), encoderArgs, seg.SlotDuration, segOutPath), nil
 		}
 		return appendSegmentOutputFlags(append(l0Args, "-vf", graphArg, "-map", mapTarget), encoderArgs, seg.SlotDuration, segOutPath), nil
 
 	case LayerArtCard:
-		l0Args, _, l0Graph, l0Label := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, transition, fadeToBlack, totalMixDuration, width, height, fps, true)
+		l0Args, _, l0Graph, l0Label := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, normTransition, fadeToBlack, totalMixDuration, width, height, fps, true)
 		args = append(l0Args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
 		cardSize := evenDim(height * 64 / 100)
 		fcParts := []string{
@@ -689,35 +732,54 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	fps := ResolveSegmentedFPS(normOpts)
 	width, height := ResolveSegmentedDimensions(normOpts)
 
+	anyReactiveViz := layer0.Mode == Layer0Visualizer && layer0.Visualizer.Preset != "black"
+	if !anyReactiveViz {
+		for _, seg := range opts.Segments {
+			if seg.Visualizer != nil {
+				p := strings.ToLower(strings.TrimSpace(seg.Visualizer.Preset))
+				if p == "" {
+					p = DefaultVisualizerPreset
+				}
+				if p != "black" {
+					anyReactiveViz = true
+					break
+				}
+			}
+		}
+	}
+
 	var encoderArgs []string
 	if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {
 		encoderArgs = opts.Encoder.Args
 	} else if fps <= 10 {
 		encoderArgs = []string{"-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "18"}
-	} else if layer0.Mode == Layer0Visualizer && layer0.Visualizer.Preset != "black" {
+	} else if anyReactiveViz {
 		encoderArgs = DetectPathDEncoder(ctx, opts.GOOS, layer0.Visualizer.Resolution, opts.Runner).Args
 	} else {
 		encoderArgs = DetectEncoder(ctx, opts.GOOS, opts.Runner).Args
 	}
 
-	useVizPipe := opts.PipeRunner != nil && layer0.Mode == Layer0Visualizer && layer0.Visualizer.Preset != "black"
-
 	segPaths := make([]string, len(opts.Segments))
 	segArgsList := make([][]string, len(opts.Segments))
 	segUsePipe := make([]bool, len(opts.Segments))
+	segPipeViz := make([]VisualizerConfig, len(opts.Segments))
 	segWeights := make([]float64, len(opts.Segments))
 	var sumSlotDur float64
 	for i, seg := range opts.Segments {
 		segPath := filepath.Join(opts.TempDir, fmt.Sprintf("seg_%04d.mp4", i))
 		segPaths[i] = segPath
-		layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
+		effMode, effLayer0, effTrans, err := resolveEffectiveSegmentConfig(seg, layer0, transition)
 		if err != nil {
 			return fmt.Errorf("build segment %d args: %w", i, err)
 		}
 		var args []string
-		if useVizPipe && layerMode != LayerFullscreen {
-			args, err = BuildSegmentRawVideoArgs(seg, layer0, segPath, transition, fps, width, height, totalDur, encoderArgs)
+		pipeForSeg := opts.PipeRunner != nil && effLayer0.Mode == Layer0Visualizer && effLayer0.Visualizer.Preset != "black" && effMode != LayerFullscreen
+		if pipeForSeg {
+			pipeSeg := seg
+			pipeSeg.LayerMode = effMode
+			args, err = BuildSegmentRawVideoArgs(pipeSeg, effLayer0, segPath, effTrans, fps, width, height, totalDur, encoderArgs)
 			segUsePipe[i] = true
+			segPipeViz[i] = effLayer0.Visualizer
 		} else {
 			args, err = BuildSegmentArgs(seg, layer0, opts.MergedAudioPath, segPath, transition, fps, width, height, totalDur, encoderArgs)
 		}
@@ -768,6 +830,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 		segDur := seg.SlotDuration
 		segArgs := segArgsList[i]
 		pipeThisSeg := segUsePipe[i]
+		pipeVizCfg := segPipeViz[i]
 		substage := fmt.Sprintf("segment_%04d", segIdx)
 		g.Go(func() error {
 			var segProgress ProgressFunc
@@ -778,7 +841,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 			}
 			if pipeThisSeg {
 				writeFrames := func(pctx context.Context, w io.Writer) error {
-					return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, segStart, segDur, layer0.Visualizer, width, height, fps, opts.PCMExtractor)
+					return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, segStart, segDur, pipeVizCfg, width, height, fps, opts.PCMExtractor)
 				}
 				if err := runFFmpegFramePipe(gctx, substage, segArgs, segDur, 0, 1.0, opts.PipeRunner, segProgress, writeFrames); err != nil {
 					return fmt.Errorf("render track segment %d: %w", segIdx, err)
