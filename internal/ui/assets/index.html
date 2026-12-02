@@ -143,95 +143,277 @@
             <div class="well loop-dock" id="track-loop-dock">
               <div class="loop-dock-head">
                 <div class="loop-dock-title-wrap">
-                  <span class="badge-soft mono">Track Visual &amp; Loop Dock</span>
+                  <span class="badge-soft mono">Track Visual &amp; Overlays</span>
                   <span class="mono loop-dock-track-label" id="loop-dock-track-label">Select a Track above</span>
+                  <span class="badge-soft mono dock-status-badge" id="track-override-status-badge">Inherits Mix Default</span>
                 </div>
                 <div class="loop-dock-controls-inline">
-                  <div class="mode-pills" id="loop-dock-framing" role="group" aria-label="Track Visual Framing">
-                    <button type="button" class="mode-pill" data-layer-mode="fullscreen">Fullscreen</button>
-                    <button type="button" class="mode-pill" data-layer-mode="card">Art Card</button>
-                    <button type="button" class="mode-pill" data-layer-mode="backdrop">L0 Only</button>
-                  </div>
-                  <div class="mode-pills loop-mode-pills" role="tablist" aria-label="Track Visual Mode">
-                    <button type="button" class="mode-pill loop-mode-pill is-active" id="loop-mode-static" role="tab" aria-selected="true">Static File</button>
-                    <button type="button" class="mode-pill loop-mode-pill" id="loop-mode-animate" role="tab" aria-selected="false">Animate Loop</button>
-                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm btn-reset-defaults" id="track-reset-defaults-btn" disabled>&#8634; Reset to Mix Default</button>
                 </div>
               </div>
 
-              <div class="loop-dock-body" id="loop-dock-animate-body" hidden>
-                <div class="loop-dock-row">
-                  <label class="btn btn-secondary btn-sm loop-upload-btn" for="track-loop-file-input">
-                    <input id="track-loop-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden>
-                    <span>Reference Image / Video…</span>
-                  </label>
-                  <span class="field-hint mono" id="track-loop-ref-name">Defaults to Track cover art / sidecar</span>
-                </div>
-
-                <div class="loop-dock-row loop-style-row">
-                  <div class="loop-preset-chips" role="group" aria-label="Beat-Motion Visual Style">
-                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn is-active" data-style="warm-glow">Warm Glow</button>
-                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="rain-mist">Rain &amp; Mist</button>
-                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="ambient-drift">Ambient Drift</button>
-                    <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="micro-parallax">Micro Parallax</button>
+              <div class="dock-sections" id="track-dock-sections">
+                <!-- Section 1: Visual Source & Framing (multi-open: stays open until manually closed) -->
+                <details class="dock-section" id="dock-sec-source" open>
+                  <summary class="dock-section-summary">
+                    <span class="dock-section-title">Visual Source &amp; Framing</span>
+                    <span class="badge-soft mono dock-summary-pill" id="dock-sum-source">Inherit Mix Default</span>
+                  </summary>
+                  <div class="dock-section-body">
+                    <div class="dock-control-row">
+                      <div class="mode-pills" id="track-source-pills" role="group" aria-label="Per-Track Visual Source">
+                        <button type="button" class="mode-pill is-active" data-track-source="inherit">Inherit Mix Default</button>
+                        <button type="button" class="mode-pill" data-track-source="file">Track Visual File</button>
+                        <button type="button" class="mode-pill" data-track-source="visualizer">Per-Track Auto Visualizer</button>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-sm" id="track-jump-defaults-btn">Edit Mix Defaults &rarr;</button>
+                    </div>
+                    <div class="dock-control-row" id="track-framing-row">
+                      <span class="field-hint mono">Layer 1 Framing</span>
+                      <div class="mode-pills" id="loop-dock-framing" role="group" aria-label="Track Visual Framing">
+                        <button type="button" class="mode-pill" data-layer-mode="fullscreen">Fullscreen</button>
+                        <button type="button" class="mode-pill" data-layer-mode="card">Art Card</button>
+                        <button type="button" class="mode-pill" data-layer-mode="backdrop">L0 Only</button>
+                      </div>
+                    </div>
                   </div>
-                  <span class="field-hint mono" id="track-loop-style-desc">Pulsing warm outer halo + beat-synced inner glow dots</span>
-                  <input id="track-loop-prompt" type="text" class="input" placeholder="AI motion note" hidden>
-                </div>
+                </details>
 
-                <div class="loop-dock-row loop-dock-action-row">
-                  <div class="loop-beat-controls">
-                    <label class="toggle-row">
-                      <input type="checkbox" id="track-loop-beat-toggle" checked>
-                      <span>Follow Track Beat</span>
-                    </label>
-                    <label class="loop-bpm-editor mono" for="track-loop-bpm-input" title="Edit or set a custom BPM for this Track">
-                      <input type="number" id="track-loop-bpm-input" class="input input-compact mono tabular-nums loop-bpm-input" min="40" max="220" step="1" placeholder="BPM">
-                      <span>BPM</span>
-                    </label>
-                    <button type="button" class="icon-btn loop-bpm-reset" id="track-loop-bpm-reset" title="Reset to detected BPM" aria-label="Reset to detected BPM" hidden>&#8634;</button>
-                    <span class="badge-soft mono" id="track-loop-bpm-badge">Detecting BPM…</span>
-                  </div>
-                  <div class="loop-dock-generate-wrap">
-                    <span class="mono field-hint" id="track-loop-cost-badge">$0.00</span>
-                    <button type="button" class="btn btn-mint btn-sm" id="track-loop-generate-btn" disabled>Generate Loop</button>
-                  </div>
-                </div>
+                <!-- Section 2: Per-Track Auto Visualizer (PR #75 themes/custom colors + PR #76 position/size/custom WxH) -->
+                <details class="dock-section" id="dock-sec-viz">
+                  <summary class="dock-section-summary">
+                    <span class="dock-section-title">Auto Visualizer</span>
+                    <span class="badge-soft mono dock-summary-pill" id="dock-sum-viz">Inactive (Inherit)</span>
+                  </summary>
+                  <div class="dock-section-body">
+                    <div class="dock-control-row" id="track-viz-inactive">
+                      <span class="field-hint">Switch Visual Source to <strong>Per-Track Auto Visualizer</strong> to customize preset, colors, position &amp; size for this Track.</span>
+                      <button type="button" class="btn btn-mint btn-sm" id="track-enable-viz-btn">Enable Per-Track Visualizer</button>
+                    </div>
+                    <div class="dock-viz-controls" id="track-viz-controls" hidden>
+                      <div class="dock-field-grid">
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Preset</span>
+                          <select id="track-viz-preset" class="select select-compact"></select>
+                        </label>
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Color Theme</span>
+                          <select id="track-viz-theme" class="select select-compact"></select>
+                        </label>
+                      </div>
 
-                <details class="loop-finetune">
-                  <summary class="mono">Fine-tune motion, loop seam &amp; engine</summary>
-                  <div class="loop-finetune-grid">
-                    <label class="loop-finetune-field">
-                      <span class="loop-finetune-label mono">Engine</span>
-                      <select id="track-loop-engine" class="select select-compact">
-                        <option value="local" selected>Local Beat-Motion ($0.00)</option>
-                        <option value="gemini|gemini-omni-1.2-flash" disabled>Google Gemini Omni 1.2 Flash (Coming soon)</option>
-                        <option value="fal|fal-ai/minimax-h3-max" disabled>fal.ai MiniMax H3 Max (Coming soon)</option>
-                        <option value="fal|fal-ai/kling-video/v3" disabled>fal.ai Kling V3 (Coming soon)</option>
-                        <option value="fal|fal-ai/seedance-2.5" disabled>fal.ai Seedance 2.5 (Coming soon)</option>
-                      </select>
-                    </label>
-                    <label class="loop-finetune-field">
-                      <span class="loop-finetune-label mono"><span>Effect Intensity</span><span id="track-loop-subtlety-val" class="tabular-nums">45%</span></span>
-                      <input type="range" id="track-loop-subtlety" class="slider" min="10" max="100" step="5" value="45">
-                    </label>
-                    <label class="loop-finetune-field">
-                      <span class="loop-finetune-label mono">Duration (3–10s)</span>
-                      <input type="number" id="track-loop-duration" class="input input-compact mono tabular-nums" min="3" max="10" step="0.1" value="6.0">
-                    </label>
-                    <div class="loop-finetune-checks">
-                      <label class="toggle-row">
-                        <input type="checkbox" id="track-loop-lock-frames" checked>
-                        <span>Lock Start == End Frame</span>
+                      <div class="custom-colors-bar dock-custom-colors" id="track-viz-custom-colors" hidden>
+                        <div class="custom-color-field">
+                          <label class="control-label" for="track-viz-primary">Primary</label>
+                          <div class="color-input-wrap">
+                            <input type="color" id="track-viz-primary" class="color-swatch" value="#3EE6B5" aria-label="Track primary visualizer color">
+                            <input type="text" id="track-viz-primary-hex" class="input input-compact mono color-hex-input" value="#3EE6B5" maxlength="7" spellcheck="false">
+                          </div>
+                        </div>
+                        <div class="custom-color-field">
+                          <label class="control-label" for="track-viz-secondary">Secondary</label>
+                          <div class="color-input-wrap">
+                            <input type="color" id="track-viz-secondary" class="color-swatch" value="#E8BE5A" aria-label="Track secondary visualizer color">
+                            <input type="text" id="track-viz-secondary-hex" class="input input-compact mono color-hex-input" value="#E8BE5A" maxlength="7" spellcheck="false">
+                          </div>
+                        </div>
+                        <div class="custom-color-field">
+                          <label class="control-label" for="track-viz-bg">Background</label>
+                          <div class="color-input-wrap">
+                            <input type="color" id="track-viz-bg" class="color-swatch" value="#0B0C0D" aria-label="Track background visualizer color">
+                            <input type="text" id="track-viz-bg-hex" class="input input-compact mono color-hex-input" value="#0B0C0D" maxlength="7" spellcheck="false">
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="dock-field-grid">
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Position</span>
+                          <select id="track-viz-position" class="select select-compact">
+                            <option value="center" selected>Center (Default)</option>
+                            <option value="bottom">Bottom Center</option>
+                            <option value="top">Top Center</option>
+                            <option value="bottom-left">Bottom Left</option>
+                            <option value="bottom-right">Bottom Right</option>
+                          </select>
+                        </label>
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Size</span>
+                          <select id="track-viz-size" class="select select-compact">
+                            <option value="full" selected>Full Frame (100%)</option>
+                            <option value="large">Large (75%)</option>
+                            <option value="medium">Medium (55%)</option>
+                            <option value="small">Small (35%)</option>
+                            <option value="compact-bar">Compact Bar (60%&times;22%)</option>
+                            <option value="custom">Custom (W &times; H px)</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div class="dock-field-grid" id="track-viz-custom-size-row" hidden>
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Custom Width (px)</span>
+                          <input id="track-viz-custom-w" type="number" min="160" max="1920" step="2" value="1200" class="input input-compact mono tabular-nums">
+                        </label>
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Custom Height (px)</span>
+                          <input id="track-viz-custom-h" type="number" min="90" max="1080" step="2" value="260" class="input input-compact mono tabular-nums">
+                        </label>
+                      </div>
+
+                      <div class="dock-field-grid">
+                        <label class="dock-field">
+                          <span class="mono dock-field-label"><span>Brightness</span><span id="track-viz-brightness-val" class="tabular-nums">100%</span></span>
+                          <input id="track-viz-brightness" type="range" min="10" max="100" step="5" value="100" class="slider">
+                        </label>
+                        <label class="toggle-row dock-inline-check">
+                          <input type="checkbox" id="track-viz-glow" checked>
+                          <span>Subtle Glow <code class="mono">gblur</code></span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <!-- Section 3: Loop & Beat-Motion (PR #68 workflow preserved) -->
+                <details class="dock-section" id="dock-sec-loop">
+                  <summary class="dock-section-summary">
+                    <span class="dock-section-title">Loop &amp; Beat-Motion</span>
+                    <span class="badge-soft mono dock-summary-pill" id="dock-sum-loop">Static File</span>
+                  </summary>
+                  <div class="dock-section-body">
+                    <div class="dock-control-row">
+                      <span class="field-hint mono">Track Visual Mode</span>
+                      <div class="mode-pills loop-mode-pills" role="tablist" aria-label="Track Visual Mode">
+                        <button type="button" class="mode-pill loop-mode-pill is-active" id="loop-mode-static" role="tab" aria-selected="true">Static File</button>
+                        <button type="button" class="mode-pill loop-mode-pill" id="loop-mode-animate" role="tab" aria-selected="false">Animate Loop</button>
+                      </div>
+                    </div>
+
+                    <div class="loop-dock-body" id="loop-dock-animate-body" hidden>
+                      <div class="loop-dock-row">
+                        <label class="btn btn-secondary btn-sm loop-upload-btn" for="track-loop-file-input">
+                          <input id="track-loop-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden>
+                          <span>Reference Image / Video&hellip;</span>
+                        </label>
+                        <span class="field-hint mono" id="track-loop-ref-name">Defaults to Track cover art / sidecar</span>
+                      </div>
+
+                      <div class="loop-dock-row loop-style-row">
+                        <div class="loop-preset-chips" role="group" aria-label="Beat-Motion Visual Style">
+                          <button type="button" class="btn btn-secondary btn-sm loop-preset-btn is-active" data-style="warm-glow">Warm Glow</button>
+                          <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="rain-mist">Rain &amp; Mist</button>
+                          <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="ambient-drift">Ambient Drift</button>
+                          <button type="button" class="btn btn-secondary btn-sm loop-preset-btn" data-style="micro-parallax">Micro Parallax</button>
+                        </div>
+                        <span class="field-hint mono" id="track-loop-style-desc">Pulsing warm outer halo + beat-synced inner glow dots</span>
+                        <input id="track-loop-prompt" type="text" class="input" placeholder="AI motion note" hidden>
+                      </div>
+
+                      <div class="loop-dock-row loop-dock-action-row">
+                        <div class="loop-beat-controls">
+                          <label class="toggle-row">
+                            <input type="checkbox" id="track-loop-beat-toggle" checked>
+                            <span>Follow Track Beat</span>
+                          </label>
+                          <label class="loop-bpm-editor mono" for="track-loop-bpm-input" title="Edit or set a custom BPM for this Track">
+                            <input type="number" id="track-loop-bpm-input" class="input input-compact mono tabular-nums loop-bpm-input" min="40" max="220" step="1" placeholder="BPM">
+                            <span>BPM</span>
+                          </label>
+                          <button type="button" class="icon-btn loop-bpm-reset" id="track-loop-bpm-reset" title="Reset to detected BPM" aria-label="Reset to detected BPM" hidden>&#8634;</button>
+                          <span class="badge-soft mono" id="track-loop-bpm-badge">Detecting BPM&hellip;</span>
+                        </div>
+                        <div class="loop-dock-generate-wrap">
+                          <span class="mono field-hint" id="track-loop-cost-badge">$0.00</span>
+                          <button type="button" class="btn btn-mint btn-sm" id="track-loop-generate-btn" disabled>Generate Loop</button>
+                        </div>
+                      </div>
+
+                      <details class="loop-finetune">
+                        <summary class="mono">Fine-tune motion, loop seam &amp; engine</summary>
+                        <div class="loop-finetune-grid">
+                          <label class="loop-finetune-field">
+                            <span class="loop-finetune-label mono">Engine</span>
+                            <select id="track-loop-engine" class="select select-compact">
+                              <option value="local" selected>Local Beat-Motion ($0.00)</option>
+                              <option value="gemini|gemini-omni-1.2-flash" disabled>Google Gemini Omni 1.2 Flash (Coming soon)</option>
+                              <option value="fal|fal-ai/minimax-h3-max" disabled>fal.ai MiniMax H3 Max (Coming soon)</option>
+                              <option value="fal|fal-ai/kling-video/v3" disabled>fal.ai Kling V3 (Coming soon)</option>
+                              <option value="fal|fal-ai/seedance-2.5" disabled>fal.ai Seedance 2.5 (Coming soon)</option>
+                            </select>
+                          </label>
+                          <label class="loop-finetune-field">
+                            <span class="loop-finetune-label mono"><span>Effect Intensity</span><span id="track-loop-subtlety-val" class="tabular-nums">45%</span></span>
+                            <input type="range" id="track-loop-subtlety" class="slider" min="10" max="100" step="5" value="45">
+                          </label>
+                          <label class="loop-finetune-field">
+                            <span class="loop-finetune-label mono">Duration (3&ndash;10s)</span>
+                            <input type="number" id="track-loop-duration" class="input input-compact mono tabular-nums" min="3" max="10" step="0.1" value="6.0">
+                          </label>
+                          <div class="loop-finetune-checks">
+                            <label class="toggle-row">
+                              <input type="checkbox" id="track-loop-lock-frames" checked>
+                              <span>Lock Start == End Frame</span>
+                            </label>
+                            <label class="toggle-row">
+                              <input type="checkbox" id="track-loop-seam-polish" checked>
+                              <span>Auto Seam Polish (0.4s xfade)</span>
+                            </label>
+                          </div>
+                        </div>
+                      </details>
+                      <p class="field-hint mono" id="track-loop-status"></p>
+                    </div>
+                  </div>
+                </details>
+
+                <!-- Section 4: Per-Track Overlays & Look -->
+                <details class="dock-section" id="dock-sec-overlay">
+                  <summary class="dock-section-summary">
+                    <span class="dock-section-title">Overlays &amp; Look</span>
+                    <span class="badge-soft mono dock-summary-pill" id="dock-sum-overlay">Inherit Mix Default</span>
+                  </summary>
+                  <div class="dock-section-body">
+                    <div class="dock-field-grid">
+                      <div class="dock-field">
+                        <span class="mono dock-field-label">Title Overlay</span>
+                        <div class="mode-pills" id="track-ov-show-pills" role="group" aria-label="Per-Track Title Overlay">
+                          <button type="button" class="mode-pill is-active" data-ov-show="inherit">Inherit</button>
+                          <button type="button" class="mode-pill" data-ov-show="show">Show</button>
+                          <button type="button" class="mode-pill" data-ov-show="hide">Hide</button>
+                        </div>
+                      </div>
+                      <div class="dock-field">
+                        <span class="mono dock-field-label">Dim Titles</span>
+                        <div class="mode-pills" id="track-ov-dim-pills" role="group" aria-label="Per-Track Dim Titles">
+                          <button type="button" class="mode-pill is-active" data-ov-dim="inherit">Inherit</button>
+                          <button type="button" class="mode-pill" data-ov-dim="on">Dim</button>
+                          <button type="button" class="mode-pill" data-ov-dim="off">Bright</button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="dock-field-grid">
+                      <label class="dock-field">
+                        <span class="mono dock-field-label">Overlay Font (blank = inherit)</span>
+                        <input id="track-ov-font" type="text" class="input input-compact" placeholder="Inherit Mix Default">
                       </label>
-                      <label class="toggle-row">
-                        <input type="checkbox" id="track-loop-seam-polish" checked>
-                        <span>Auto Seam Polish (0.4s xfade)</span>
+                      <label class="dock-field">
+                        <span class="mono dock-field-label">Title Duration (s, blank = inherit)</span>
+                        <input id="track-ov-duration" type="number" min="0" max="3600" step="1" class="input input-compact mono tabular-nums" placeholder="Inherit">
+                      </label>
+                    </div>
+                    <div class="dock-field-grid">
+                      <label class="dock-field">
+                        <span class="mono dock-field-label">Track Transition</span>
+                        <select id="track-ov-transition" class="select select-compact">
+                          <option value="" selected>Inherit Mix Default</option>
+                          <option value="cut">Cut</option>
+                          <option value="dip">0.5s Black Dip</option>
+                        </select>
                       </label>
                     </div>
                   </div>
                 </details>
-                <p class="field-hint mono" id="track-loop-status"></p>
               </div>
             </div>
           </section>

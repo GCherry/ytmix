@@ -904,3 +904,73 @@ func TestHealthAndRenderVisualizerPositionSize(t *testing.T) {
 		}
 	}
 }
+
+func TestPerTrackVisualizerAndOverlayOverridesUI(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:     "127.0.0.1",
+		LookPath: func(string) (string, error) { return "/usr/bin/ffmpeg", nil },
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	// 1. index.html contains Layout A multi-open collapsible dock controls & Reset to Mix Default.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, needle := range []string{
+		`id="dock-sec-source"`,
+		`id="dock-sec-viz"`,
+		`id="dock-sec-loop"`,
+		`id="dock-sec-overlay"`,
+		`id="track-reset-defaults-btn"`,
+		`id="track-override-status-badge"`,
+		`id="track-viz-position"`,
+		`id="track-viz-size"`,
+		`id="track-viz-primary"`,
+	} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("expected index.html to contain %s", needle)
+		}
+	}
+
+	// 2. parseTrackVisualizerOverride handles custom 3-channel colors + PR #76 position/size.
+	glow := true
+	bright := 80
+	cfg, err := parseTrackVisualizerOverride(&trackVisualizerOverrideDTO{
+		Preset:         "bars",
+		Theme:          "custom",
+		PrimaryColor:   "#3EE6B5",
+		SecondaryColor: "#E8BE5A",
+		BGColor:        "#0B0C0D",
+		Position:       "bottom",
+		Size:           "compact-bar",
+		Glow:           &glow,
+		Brightness:     &bright,
+	}, render.Resolution1080p)
+	if err != nil {
+		t.Fatalf("parseTrackVisualizerOverride failed: %v", err)
+	}
+	if cfg.Preset != "bars" || cfg.Position != "bottom" || cfg.Size != "compact-bar" || cfg.Brightness != 80 {
+		t.Fatalf("unexpected parsed visualizer config: %+v", cfg)
+	}
+
+	// 3. indexTrackOverrides rejects invalid per-Track visualizer preset and negative titleDuration.
+	negDur := -5
+	for _, tc := range []struct {
+		name string
+		ov   trackOverrideDTO
+	}{
+		{"invalid viz preset", trackOverrideDTO{TrackID: "t1", Source: "visualizer", Visualizer: &trackVisualizerOverrideDTO{Preset: "bogus"}}},
+		{"invalid transition", trackOverrideDTO{TrackID: "t1", Transition: "wipe"}},
+		{"negative titleDuration", trackOverrideDTO{TrackID: "t1", TitleDuration: &negDur}},
+	} {
+		if _, err := indexTrackOverrides([]string{"t1"}, []trackOverrideDTO{tc.ov}); err == nil {
+			t.Fatalf("%s: expected validation error, got nil", tc.name)
+		}
+	}
+}
