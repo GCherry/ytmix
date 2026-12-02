@@ -19,6 +19,7 @@ import (
 
 	"github.com/GCherry/ytmix/internal/mcp"
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/ui"
 )
@@ -306,68 +307,46 @@ func parseCLIOptions(args []string, helpOut io.Writer) (mixer.Config, CLIOptions
 	if err := parseFlagSet(fs, args, helpOut); err != nil {
 		return mixer.Config{}, CLIOptions{}, err
 	}
-	resSpec, ok := render.LookupResolution(cfg.VisualizerResolution)
-	if !ok {
-		return mixer.Config{}, CLIOptions{}, fmt.Errorf("unknown --visualizer-resolution %q (supported: 1080p, 1440p, 4k)", cfg.VisualizerResolution)
-	}
-	if _, ok := render.LookupVisualizerPosition(cfg.VisualizerPosition); !ok {
-		return mixer.Config{}, CLIOptions{}, fmt.Errorf("unknown --visualizer-position %q (supported: center, bottom, top, bottom-left, bottom-right)", cfg.VisualizerPosition)
-	}
-	if _, _, _, _, err := render.ParseVisualizerSize(cfg.VisualizerSize, resSpec.Width, resSpec.Height); err != nil {
+	plan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config:               cfg,
+		VisualizerBrightness: &cfg.VisualizerBrightness,
+		SkipBinaryCheck:      true,
+		SkipFileCheck:        true,
+	})
+	if err != nil {
 		return mixer.Config{}, CLIOptions{}, err
 	}
-	if _, _, _, normArtPos, err := render.ParseArtCardPosition(cfg.ArtCardPosition, resSpec.Width, resSpec.Height); err != nil {
-		return mixer.Config{}, CLIOptions{}, err
-	} else if _, _, _, _, err := render.ParseArtCardSize(cfg.ArtCardSize, normArtPos, resSpec.Width, resSpec.Height); err != nil {
-		return mixer.Config{}, CLIOptions{}, err
-	}
-	if cfg.VisualizerBrightness < render.MinVisualizerBrightness || cfg.VisualizerBrightness > render.MaxVisualizerBrightness {
-		return mixer.Config{}, CLIOptions{}, fmt.Errorf("--visualizer-brightness must be between %d and %d (got %d)", render.MinVisualizerBrightness, render.MaxVisualizerBrightness, cfg.VisualizerBrightness)
-	}
-	if cfg.FadeToBlack < 0 {
-		return mixer.Config{}, CLIOptions{}, fmt.Errorf("--fade-to-black must be >= 0 (got %s)", cfg.FadeToBlack)
-	}
-	if err := mixer.ValidateTrackMedia(cfg.TrackMedia); err != nil {
-		return mixer.Config{}, CLIOptions{}, err
-	}
-	if _, err := mixer.ValidateTrackMediaLayout(cfg.TrackMediaLayout); err != nil {
-		return mixer.Config{}, CLIOptions{}, err
-	}
-	if _, err := render.ValidateTrackTransition(render.TrackTransition(cfg.TrackTransition)); err != nil {
-		return mixer.Config{}, CLIOptions{}, err
-	}
-	tm := strings.TrimSpace(cfg.TrackMedia)
-	if tm != "" && !strings.EqualFold(tm, string(mixer.TrackMediaOff)) {
-		cfg.Segmented = true
-	}
-	return cfg, opts, nil
+	return plan.Config, opts, nil
 }
 
 // RunEstimate executes a zero-side-effect dry-run estimate without creating output directories or running FFmpeg render.
-func RunEstimate(ctx context.Context, cfg mixer.Config, w io.Writer, lookPath func(string) (string, error), runner mixer.CommandRunner) error {
-	preparedCfg, pathKind, err := mixer.PreflightConfig(cfg, lookPath, false)
+func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath func(string) (string, error), runner mixer.CommandRunner) error {
+	built, err := mixer.BuildPlan(mixer.PlanInput{
+		Config:   plan.Config,
+		LookPath: lookPath,
+	})
 	if err != nil {
 		return err
 	}
-	if pathKind == render.PathD && runner != nil {
-		if err := mixer.ValidateVisualizerFilters(ctx, preparedCfg, runner, nil); err != nil {
+	if built.Path == render.PathD && runner != nil {
+		if err := built.ValidateVisualizerFilters(ctx, runner, nil); err != nil {
 			return err
 		}
 	}
 	var tracks []mixer.Track
-	if preparedCfg.Segmented {
-		tracks, err = mixer.ProbeTracksWithArt(ctx, preparedCfg.AudioDir, preparedCfg.Shuffle, nil, runner)
+	if built.Segmented {
+		tracks, err = probe.ProbeTracksWithArt(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, runner)
 	} else {
-		tracks, err = mixer.ProbeTracks(ctx, preparedCfg.AudioDir, preparedCfg.Shuffle, nil, runner)
+		tracks, err = probe.ProbeTracks(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, runner)
 	}
 	if err != nil {
 		return err
 	}
-	est, err := mixer.EstimateConfig(ctx, preparedCfg, tracks, nil, lookPath, runner)
+	est, err := built.Estimate(ctx, tracks, nil, lookPath, runner)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(w, mixer.FormatEstimateReport(preparedCfg, len(tracks), est))
+	_, err = fmt.Fprintln(w, built.FormatEstimateReport(len(tracks), est))
 	return err
 }
 
@@ -449,8 +428,8 @@ type cliDeps struct {
 	runner           mixer.CommandRunner
 	streamRunner     mixer.StreamRunner
 	printVisualizers func(context.Context, io.Writer, func(string) (string, error), mixer.CommandRunner) error
-	runEstimate      func(context.Context, mixer.Config, io.Writer, func(string) (string, error), mixer.CommandRunner) error
-	runMix           func(context.Context, mixer.Config, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error
+	runEstimate      func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error
+	runMix           func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error
 	runUI            func(context.Context, UIConfig, io.Writer) error
 	runMCP           func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error
 }
@@ -583,15 +562,16 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 		}
 		return 0
 	}
+	plan := mixer.MixPlan{Config: cfg}
 	if opts.Estimate {
-		if err := deps.runEstimate(ctx, cfg, deps.stdout, deps.lookPath, deps.runner); err != nil {
+		if err := deps.runEstimate(ctx, plan, deps.stdout, deps.lookPath, deps.runner); err != nil {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 1
 		}
 		return 0
 	}
 
-	if err := deps.runMix(ctx, cfg, mixer.NewCLITelemetry(deps.stdout, deps.isTTY), deps.lookPath, deps.runner, deps.streamRunner); err != nil {
+	if err := deps.runMix(ctx, plan, mixer.NewCLITelemetry(deps.stdout, deps.isTTY), deps.lookPath, deps.runner, deps.streamRunner); err != nil {
 		if deps.isTTY {
 			fmt.Fprintln(deps.stdout)
 		}
