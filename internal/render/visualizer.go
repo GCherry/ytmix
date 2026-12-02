@@ -71,12 +71,15 @@ type ThemeSpec struct {
 
 // VisualizerConfig configures Path D Auto Visualizer generation and Darkness & Sleep controls.
 type VisualizerConfig struct {
-	Preset      string
-	Theme       string
-	Resolution  string
-	Glow        bool
-	Brightness  int
-	FadeToBlack time.Duration
+	Preset         string
+	Theme          string
+	PrimaryColor   string
+	SecondaryColor string
+	BGColor        string
+	Resolution     string
+	Glow           bool
+	Brightness     int
+	FadeToBlack    time.Duration
 }
 
 // DefaultVisualizerConfig returns the default Path D Auto Visualizer configuration (bars, studio-mint, 1080p, glow on, 100% brightness).
@@ -309,6 +312,76 @@ var themeCatalog = []ThemeSpec{
 		g:             79,
 		b:             115,
 	},
+	{
+		ID:            "gold-white",
+		Name:          "Gold & White",
+		BG:            "#0C0B09",
+		Primary:       "#F8FAFC",
+		Secondary:     "#EAB308",
+		Glow:          "rgba(248, 250, 252, 0.42)",
+		primaryHex:    "0xF8FAFC",
+		secondaryHex:  "0xEAB308",
+		spectrumColor: "intensity",
+		r:             248,
+		g:             250,
+		b:             252,
+	},
+	{
+		ID:            "summer-vibe",
+		Name:          "Summer Vibe",
+		BG:            "#081116",
+		Primary:       "#FACC15",
+		Secondary:     "#FF6B6B",
+		Glow:          "rgba(250, 204, 21, 0.45)",
+		primaryHex:    "0xFACC15",
+		secondaryHex:  "0xFF6B6B",
+		spectrumColor: "fiery",
+		r:             250,
+		g:             204,
+		b:             21,
+	},
+	{
+		ID:            "fall-vibe",
+		Name:          "Fall Vibe",
+		BG:            "#130B07",
+		Primary:       "#D97706",
+		Secondary:     "#B45309",
+		Glow:          "rgba(217, 119, 6, 0.45)",
+		primaryHex:    "0xD97706",
+		secondaryHex:  "0xB45309",
+		spectrumColor: "fire",
+		r:             217,
+		g:             119,
+		b:             6,
+	},
+	{
+		ID:            "winter-vibe",
+		Name:          "Winter Vibe",
+		BG:            "#070D14",
+		Primary:       "#BAE6FD",
+		Secondary:     "#94A3B8",
+		Glow:          "rgba(186, 230, 253, 0.42)",
+		primaryHex:    "0xBAE6FD",
+		secondaryHex:  "0x94A3B8",
+		spectrumColor: "cool",
+		r:             186,
+		g:             230,
+		b:             253,
+	},
+	{
+		ID:            "spring-vibe",
+		Name:          "Spring Vibe",
+		BG:            "#08120D",
+		Primary:       "#4ADE80",
+		Secondary:     "#F9A8D4",
+		Glow:          "rgba(74, 222, 128, 0.45)",
+		primaryHex:    "0x4ADE80",
+		secondaryHex:  "0xF9A8D4",
+		spectrumColor: "viridis",
+		r:             74,
+		g:             222,
+		b:             128,
+	},
 }
 
 var resolutionCatalog = []ResolutionSpec{
@@ -375,7 +448,7 @@ func LookupVisualizer(id string) (VisualizerSpec, bool) {
 	return VisualizerSpec{}, false
 }
 
-// ListThemes returns a fresh copy of all 7 built-in Path D Color Themes.
+// ListThemes returns a fresh copy of all 12 built-in Path D Color Themes.
 func ListThemes() []ThemeSpec {
 	out := make([]ThemeSpec, len(themeCatalog))
 	copy(out, themeCatalog)
@@ -391,6 +464,69 @@ func LookupTheme(id string) (ThemeSpec, bool) {
 		}
 	}
 	return ThemeSpec{}, false
+}
+
+// normalizeHexColor validates an optional 6-digit RGB hex color ("#RRGGBB" or "RRGGBB")
+// and returns canonical uppercase "#RRGGBB" plus parsed 8-bit RGB channels.
+// An empty or whitespace-only input returns ("", 0, 0, 0, nil).
+func normalizeHexColor(raw string) (string, int, int, int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", 0, 0, 0, nil
+	}
+	hexPart := strings.TrimPrefix(trimmed, "#")
+	if len(hexPart) != 6 {
+		return "", 0, 0, 0, fmt.Errorf("must be a 6-digit hex color like #3EE6B5 (got %q)", raw)
+	}
+	rv, err := strconv.ParseUint(hexPart[0:2], 16, 8)
+	if err != nil {
+		return "", 0, 0, 0, fmt.Errorf("must be a 6-digit hex color like #3EE6B5 (got %q)", raw)
+	}
+	gv, err := strconv.ParseUint(hexPart[2:4], 16, 8)
+	if err != nil {
+		return "", 0, 0, 0, fmt.Errorf("must be a 6-digit hex color like #3EE6B5 (got %q)", raw)
+	}
+	bv, err := strconv.ParseUint(hexPart[4:6], 16, 8)
+	if err != nil {
+		return "", 0, 0, 0, fmt.Errorf("must be a 6-digit hex color like #3EE6B5 (got %q)", raw)
+	}
+	canonical := fmt.Sprintf("#%02X%02X%02X", rv, gv, bv)
+	return canonical, int(rv), int(gv), int(bv), nil
+}
+
+// ResolveTheme resolves the effective ThemeSpec for a VisualizerConfig by starting from
+// the base Theme preset (or DefaultVisualizerTheme) and applying any valid custom hex
+// color overrides (PrimaryColor, SecondaryColor, BGColor).
+func ResolveTheme(cfg VisualizerConfig) ThemeSpec {
+	theme, ok := LookupTheme(cfg.Theme)
+	if !ok {
+		theme, _ = LookupTheme(DefaultVisualizerTheme)
+	}
+	customized := false
+	if pri, r, g, b, err := normalizeHexColor(cfg.PrimaryColor); err == nil && pri != "" {
+		theme.Primary = pri
+		theme.primaryHex = "0x" + pri[1:]
+		theme.r = r
+		theme.g = g
+		theme.b = b
+		theme.Glow = fmt.Sprintf("rgba(%d, %d, %d, 0.45)", r, g, b)
+		customized = true
+	}
+	if sec, _, _, _, err := normalizeHexColor(cfg.SecondaryColor); err == nil && sec != "" {
+		theme.Secondary = sec
+		theme.secondaryHex = "0x" + sec[1:]
+		customized = true
+	}
+	if bg, _, _, _, err := normalizeHexColor(cfg.BGColor); err == nil && bg != "" {
+		theme.BG = bg
+		customized = true
+	}
+	if customized {
+		theme.ID = "custom"
+		theme.Name = "Custom"
+		theme.spectrumColor = "intensity"
+	}
+	return theme
 }
 
 func validVisualizerIDs() string {
@@ -435,6 +571,19 @@ func ValidateVisualizerConfig(cfg VisualizerConfig) (VisualizerConfig, error) {
 		return VisualizerConfig{}, fmt.Errorf("unknown --visualizer-theme %q (supported: %s)", cfg.Theme, validThemeIDs())
 	}
 
+	primaryColor, _, _, _, err := normalizeHexColor(cfg.PrimaryColor)
+	if err != nil {
+		return VisualizerConfig{}, fmt.Errorf("invalid --visualizer-primary: %w", err)
+	}
+	secondaryColor, _, _, _, err := normalizeHexColor(cfg.SecondaryColor)
+	if err != nil {
+		return VisualizerConfig{}, fmt.Errorf("invalid --visualizer-secondary: %w", err)
+	}
+	bgColor, _, _, _, err := normalizeHexColor(cfg.BGColor)
+	if err != nil {
+		return VisualizerConfig{}, fmt.Errorf("invalid --visualizer-bg: %w", err)
+	}
+
 	resolution := strings.ToLower(strings.TrimSpace(cfg.Resolution))
 	if resolution == "" {
 		resolution = DefaultVisualizerResolution
@@ -456,12 +605,15 @@ func ValidateVisualizerConfig(cfg VisualizerConfig) (VisualizerConfig, error) {
 	}
 
 	return VisualizerConfig{
-		Preset:      preset,
-		Theme:       theme,
-		Resolution:  resolution,
-		Glow:        cfg.Glow,
-		Brightness:  brightness,
-		FadeToBlack: cfg.FadeToBlack,
+		Preset:         preset,
+		Theme:          theme,
+		PrimaryColor:   primaryColor,
+		SecondaryColor: secondaryColor,
+		BGColor:        bgColor,
+		Resolution:     resolution,
+		Glow:           cfg.Glow,
+		Brightness:     brightness,
+		FadeToBlack:    cfg.FadeToBlack,
 	}, nil
 }
 
@@ -716,7 +868,7 @@ func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration f
 		return "", errors.New("preset \"black\" uses BuildPathDBlackArgs instead of -filter_complex")
 	}
 	spec, _ := LookupVisualizer(normCfg.Preset)
-	theme, _ := LookupTheme(normCfg.Theme)
+	theme := ResolveTheme(normCfg)
 	res := resolveResolutionOrDefault(normCfg.Resolution)
 
 	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, normCfg.Glow)

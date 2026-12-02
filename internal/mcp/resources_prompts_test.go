@@ -268,8 +268,8 @@ func TestResourcesAndPrompts(t *testing.T) {
 			t.Fatalf("unmarshal themes JSON: %v", err)
 		}
 		wantThemes := render.ListThemes()
-		if len(gotThemes.Themes) != 7 || len(gotThemes.Themes) != len(wantThemes) {
-			t.Fatalf("themes len = %d, want 7", len(gotThemes.Themes))
+		if len(gotThemes.Themes) != 12 || len(gotThemes.Themes) != len(wantThemes) {
+			t.Fatalf("themes len = %d, want 12", len(gotThemes.Themes))
 		}
 		for i, got := range gotThemes.Themes {
 			want := wantThemes[i]

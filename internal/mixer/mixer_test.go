@@ -34,6 +34,9 @@ func TestValidateConfig(t *testing.T) {
 		for _, bad := range []Config{
 			{Visualizer: "unknown-preset"},
 			{VisualizerTheme: "unknown-theme"},
+			{VisualizerPrimary: "not-a-hex"},
+			{VisualizerSecondary: "#123"},
+			{VisualizerBG: "#ZZZZZZ"},
 			{VisualizerResolution: "720p"},
 			{VisualizerBrightness: 9},
 			{VisualizerBrightness: 101},

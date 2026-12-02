@@ -48,6 +48,11 @@
     { id: "monochrome", name: "Monochrome Paper", bg: "#0A0A0A", primary: "#F3F2EC", secondary: "#949A95", glow: "rgba(243, 242, 236, 0.35)" },
     { id: "oled-ember", name: "OLED Ember (Zero Blue)", bg: "#000000", primary: "#9A3412", secondary: "#5C1E09", glow: "rgba(154, 52, 18, 0.35)" },
     { id: "night-indigo", name: "Deep Night Indigo", bg: "#000000", primary: "#3B4F73", secondary: "#1E293B", glow: "rgba(59, 79, 115, 0.35)" },
+    { id: "gold-white", name: "Gold & White", bg: "#0C0B09", primary: "#F8FAFC", secondary: "#EAB308", glow: "rgba(248, 250, 252, 0.42)" },
+    { id: "summer-vibe", name: "Summer Vibe", bg: "#081116", primary: "#FACC15", secondary: "#FF6B6B", glow: "rgba(250, 204, 21, 0.45)" },
+    { id: "fall-vibe", name: "Fall Vibe", bg: "#130B07", primary: "#D97706", secondary: "#B45309", glow: "rgba(217, 119, 6, 0.45)" },
+    { id: "winter-vibe", name: "Winter Vibe", bg: "#070D14", primary: "#BAE6FD", secondary: "#94A3B8", glow: "rgba(186, 230, 253, 0.42)" },
+    { id: "spring-vibe", name: "Spring Vibe", bg: "#08120D", primary: "#4ADE80", secondary: "#F9A8D4", glow: "rgba(74, 222, 128, 0.45)" },
   ];
 
   let RESOLUTIONS = [
@@ -94,6 +99,10 @@
     lastCompleteJob: null,
     visualizer: "bars",
     visualizerTheme: "studio-mint",
+    visualizerBaseTheme: "studio-mint",
+    visualizerPrimary: "#3EE6B5",
+    visualizerSecondary: "#E8BE5A",
+    visualizerBg: "#0B0C0D",
     visualizerResolution: "1080p",
     visualizerGlow: true,
     visualizerBrightness: 100,
@@ -182,7 +191,55 @@
     return PRESETS.find((p) => p.id === id) || PRESETS[0];
   }
 
+  function normalizeHexInput(raw) {
+    const clean = String(raw || "").trim().replace(/^#/, "");
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return "";
+    return `#${clean.toUpperCase()}`;
+  }
+
+  function hexToGlowRgba(hex) {
+    const norm = normalizeHexInput(hex) || "#3EE6B5";
+    const r = parseInt(norm.slice(1, 3), 16);
+    const g = parseInt(norm.slice(3, 5), 16);
+    const b = parseInt(norm.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, 0.45)`;
+  }
+
+  function isCustomTheme() {
+    return state.visualizerTheme === "custom";
+  }
+
+  function effectiveThemePayload() {
+    if (isCustomTheme()) {
+      return {
+        visualizerTheme: state.visualizerBaseTheme || "studio-mint",
+        visualizerPrimary: normalizeHexInput(state.visualizerPrimary) || "#3EE6B5",
+        visualizerSecondary: normalizeHexInput(state.visualizerSecondary) || "#E8BE5A",
+        visualizerBg: normalizeHexInput(state.visualizerBg) || "#0B0C0D",
+      };
+    }
+    return {
+      visualizerTheme: state.visualizerTheme,
+      visualizerPrimary: "",
+      visualizerSecondary: "",
+      visualizerBg: "",
+    };
+  }
+
   function getTheme(id) {
+    if (id === "custom") {
+      const primary = normalizeHexInput(state.visualizerPrimary) || "#3EE6B5";
+      const secondary = normalizeHexInput(state.visualizerSecondary) || "#E8BE5A";
+      const bg = normalizeHexInput(state.visualizerBg) || "#0B0C0D";
+      return {
+        id: "custom",
+        name: "Custom",
+        bg,
+        primary,
+        secondary,
+        glow: hexToGlowRgba(primary),
+      };
+    }
     return THEMES.find((t) => t.id === id) || THEMES[0];
   }
 
@@ -1426,7 +1483,27 @@
       if (th.id === state.visualizerTheme) opt.selected = true;
       themeSelect.appendChild(opt);
     });
+    const customOpt = document.createElement("option");
+    customOpt.value = "custom";
+    customOpt.textContent = "Custom Colors…";
+    if (state.visualizerTheme === "custom") customOpt.selected = true;
+    themeSelect.appendChild(customOpt);
     themeSelect.disabled = isBlack;
+
+    const customColorsBar = $("viz-custom-colors");
+    if (customColorsBar) {
+      customColorsBar.hidden = isBlack || !isCustomTheme();
+      const syncPair = (swatchId, hexId, value) => {
+        const swatch = $(swatchId);
+        const hexInput = $(hexId);
+        const norm = normalizeHexInput(value);
+        if (swatch && norm) swatch.value = norm;
+        if (hexInput && document.activeElement !== hexInput && norm) hexInput.value = norm;
+      };
+      syncPair("viz-color-primary", "viz-color-primary-hex", state.visualizerPrimary);
+      syncPair("viz-color-secondary", "viz-color-secondary-hex", state.visualizerSecondary);
+      syncPair("viz-color-bg", "viz-color-bg-hex", state.visualizerBg);
+    }
 
     const glowToggle = $("viz-glow-toggle");
     glowToggle.checked = state.visualizerGlow;
@@ -1652,14 +1729,18 @@
     if (state.bgMode === "black") {
       layer0 = { mode: "black" };
     } else if (state.bgMode === "visualizer") {
+      const thPayload = effectiveThemePayload();
       layer0 = {
         mode: "visualizer",
         visualizer: state.visualizer,
-        visualizerTheme: state.visualizerTheme,
+        visualizerTheme: thPayload.visualizerTheme,
         visualizerResolution: state.visualizerResolution,
         visualizerGlow: state.visualizerGlow,
         visualizerBrightness: state.visualizerBrightness,
       };
+      if (thPayload.visualizerPrimary) layer0.visualizerPrimary = thPayload.visualizerPrimary;
+      if (thPayload.visualizerSecondary) layer0.visualizerSecondary = thPayload.visualizerSecondary;
+      if (thPayload.visualizerBg) layer0.visualizerBg = thPayload.visualizerBg;
       if (state.fadeToBlackMin > 0 && state.visualizer !== "black") {
         layer0.fadeToBlack = `${state.fadeToBlackMin}m`;
       }
@@ -1724,7 +1805,12 @@
         parts.push("--visualizer-resolution", state.visualizerResolution);
       }
       if (state.visualizer !== "black") {
-        if (state.visualizerTheme !== "studio-mint") {
+        if (isCustomTheme()) {
+          const thPayload = effectiveThemePayload();
+          parts.push("--visualizer-primary", quoteArg(thPayload.visualizerPrimary));
+          parts.push("--visualizer-secondary", quoteArg(thPayload.visualizerSecondary));
+          parts.push("--visualizer-bg", quoteArg(thPayload.visualizerBg));
+        } else if (state.visualizerTheme !== "studio-mint") {
           parts.push("--visualizer-theme", state.visualizerTheme);
         }
         if (!state.visualizerGlow) {
@@ -1890,8 +1976,12 @@
       payload.visualizerResolution = state.visualizerResolution;
     } else if (state.bgMode === "visualizer") {
       if (!getPreset(state.visualizer).available) return null;
+      const thPayload = effectiveThemePayload();
       payload.visualizer = state.visualizer;
-      payload.visualizerTheme = state.visualizerTheme;
+      payload.visualizerTheme = thPayload.visualizerTheme;
+      if (thPayload.visualizerPrimary) payload.visualizerPrimary = thPayload.visualizerPrimary;
+      if (thPayload.visualizerSecondary) payload.visualizerSecondary = thPayload.visualizerSecondary;
+      if (thPayload.visualizerBg) payload.visualizerBg = thPayload.visualizerBg;
       payload.visualizerResolution = state.visualizerResolution;
       payload.visualizerGlow = state.visualizerGlow;
     } else if (state.bgMode === "upload") {
@@ -2063,7 +2153,7 @@
       fontName: $("font-name-input").value.trim() || "Arial",
       shuffle: $("shuffle-toggle").checked,
       visualizer: state.bgMode === "visualizer" ? state.visualizer : (state.bgMode === "black" ? "black" : ""),
-      visualizerTheme: state.visualizerTheme,
+      ...effectiveThemePayload(),
       visualizerResolution: state.visualizerResolution,
       visualizerGlow: state.visualizerGlow,
       visualizerBrightness: state.visualizerBrightness,
@@ -3393,10 +3483,59 @@
     });
 
     $("viz-theme-select").addEventListener("change", (e) => {
-      state.visualizerTheme = e.target.value;
+      const next = e.target.value;
+      if (next === "custom") {
+        if (state.visualizerTheme !== "custom") {
+          const prev = getTheme(state.visualizerTheme);
+          state.visualizerBaseTheme = prev.id;
+          state.visualizerPrimary = prev.primary;
+          state.visualizerSecondary = prev.secondary;
+          state.visualizerBg = prev.bg;
+        }
+        state.visualizerTheme = "custom";
+      } else {
+        state.visualizerTheme = next;
+        state.visualizerBaseTheme = next;
+      }
       resetStageBuffers();
       renderAll();
     });
+
+    const bindColorPicker = (swatchId, hexId, stateKey) => {
+      const swatch = $(swatchId);
+      const hexInput = $(hexId);
+      if (swatch) {
+        swatch.addEventListener("input", (e) => {
+          const norm = normalizeHexInput(e.target.value);
+          if (!norm) return;
+          state.visualizerTheme = "custom";
+          state[stateKey] = norm;
+          if (hexInput) hexInput.value = norm;
+          resetStageBuffers();
+          renderCLI();
+          scheduleEstimate(false);
+        });
+      }
+      if (hexInput) {
+        hexInput.addEventListener("input", (e) => {
+          const norm = normalizeHexInput(e.target.value);
+          if (!norm) return;
+          state.visualizerTheme = "custom";
+          state[stateKey] = norm;
+          if (swatch) swatch.value = norm;
+          resetStageBuffers();
+          renderCLI();
+          scheduleEstimate(false);
+        });
+        hexInput.addEventListener("blur", () => {
+          const norm = normalizeHexInput(hexInput.value);
+          hexInput.value = norm || state[stateKey];
+        });
+      }
+    };
+    bindColorPicker("viz-color-primary", "viz-color-primary-hex", "visualizerPrimary");
+    bindColorPicker("viz-color-secondary", "viz-color-secondary-hex", "visualizerSecondary");
+    bindColorPicker("viz-color-bg", "viz-color-bg-hex", "visualizerBg");
     $("viz-resolution-select").addEventListener("change", (e) => {
       state.visualizerResolution = e.target.value || "1080p";
       renderAll();

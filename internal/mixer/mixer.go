@@ -72,6 +72,9 @@ type ManifestLayer0 struct {
 	BGPath               string        `json:"bgPath,omitempty"`
 	Visualizer           string        `json:"visualizer,omitempty"`
 	VisualizerTheme      string        `json:"visualizerTheme,omitempty"`
+	VisualizerPrimary    string        `json:"visualizerPrimary,omitempty"`
+	VisualizerSecondary  string        `json:"visualizerSecondary,omitempty"`
+	VisualizerBG         string        `json:"visualizerBg,omitempty"`
 	VisualizerResolution string        `json:"visualizerResolution,omitempty"`
 	VisualizerGlow       *bool         `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int          `json:"visualizerBrightness,omitempty"`
@@ -83,6 +86,9 @@ type manifestLayer0JSON struct {
 	BGPath               string          `json:"bgPath,omitempty"`
 	Visualizer           string          `json:"visualizer,omitempty"`
 	VisualizerTheme      string          `json:"visualizerTheme,omitempty"`
+	VisualizerPrimary    string          `json:"visualizerPrimary,omitempty"`
+	VisualizerSecondary  string          `json:"visualizerSecondary,omitempty"`
+	VisualizerBG         string          `json:"visualizerBg,omitempty"`
 	VisualizerResolution string          `json:"visualizerResolution,omitempty"`
 	VisualizerGlow       *bool           `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int            `json:"visualizerBrightness,omitempty"`
@@ -96,6 +102,9 @@ func (m ManifestLayer0) MarshalJSON() ([]byte, error) {
 		BGPath:               m.BGPath,
 		Visualizer:           m.Visualizer,
 		VisualizerTheme:      m.VisualizerTheme,
+		VisualizerPrimary:    m.VisualizerPrimary,
+		VisualizerSecondary:  m.VisualizerSecondary,
+		VisualizerBG:         m.VisualizerBG,
 		VisualizerResolution: m.VisualizerResolution,
 		VisualizerGlow:       m.VisualizerGlow,
 		VisualizerBrightness: m.VisualizerBrightness,
@@ -120,6 +129,9 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 	m.BGPath = raw.BGPath
 	m.Visualizer = raw.Visualizer
 	m.VisualizerTheme = raw.VisualizerTheme
+	m.VisualizerPrimary = raw.VisualizerPrimary
+	m.VisualizerSecondary = raw.VisualizerSecondary
+	m.VisualizerBG = raw.VisualizerBG
 	m.VisualizerResolution = raw.VisualizerResolution
 	m.VisualizerGlow = raw.VisualizerGlow
 	m.VisualizerBrightness = raw.VisualizerBrightness
@@ -178,6 +190,9 @@ type Config struct {
 	Shuffle              bool
 	Visualizer           string
 	VisualizerTheme      string
+	VisualizerPrimary    string
+	VisualizerSecondary  string
+	VisualizerBG         string
 	VisualizerResolution string
 	VisualizerGlow       bool
 	VisualizerBrightness int
@@ -203,12 +218,15 @@ type Config struct {
 // VisualizerConfig constructs the Path D Auto Visualizer configuration implied by c.
 func (c Config) VisualizerConfig() render.VisualizerConfig {
 	return render.VisualizerConfig{
-		Preset:      c.Visualizer,
-		Theme:       c.VisualizerTheme,
-		Resolution:  c.VisualizerResolution,
-		Glow:        c.VisualizerGlow,
-		Brightness:  c.VisualizerBrightness,
-		FadeToBlack: c.FadeToBlack,
+		Preset:         c.Visualizer,
+		Theme:          c.VisualizerTheme,
+		PrimaryColor:   c.VisualizerPrimary,
+		SecondaryColor: c.VisualizerSecondary,
+		BGColor:        c.VisualizerBG,
+		Resolution:     c.VisualizerResolution,
+		Glow:           c.VisualizerGlow,
+		Brightness:     c.VisualizerBrightness,
+		FadeToBlack:    c.FadeToBlack,
 	}
 }
 
@@ -352,7 +370,7 @@ func FormatEstimateReport(cfg Config, trackCount int, est render.MixEstimate) st
 		if preset == "" {
 			preset = render.DefaultVisualizerPreset
 		}
-		theme := strings.TrimSpace(cfg.VisualizerTheme)
+		theme := render.ResolveTheme(cfg.VisualizerConfig()).ID
 		if theme == "" {
 			theme = render.DefaultVisualizerTheme
 		}
@@ -812,12 +830,15 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 				preset = "black"
 			}
 			if _, err := render.ValidateVisualizerConfig(render.VisualizerConfig{
-				Preset:      preset,
-				Theme:       l0.VisualizerTheme,
-				Resolution:  l0.VisualizerResolution,
-				Glow:        glow,
-				Brightness:  brightness,
-				FadeToBlack: l0.FadeToBlack,
+				Preset:         preset,
+				Theme:          l0.VisualizerTheme,
+				PrimaryColor:   l0.VisualizerPrimary,
+				SecondaryColor: l0.VisualizerSecondary,
+				BGColor:        l0.VisualizerBG,
+				Resolution:     l0.VisualizerResolution,
+				Glow:           glow,
+				Brightness:     brightness,
+				FadeToBlack:    l0.FadeToBlack,
 			}); err != nil {
 				return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
 			}
@@ -887,6 +908,15 @@ func applyManifestLayer0(cfg Config, l0 *ManifestLayer0) Config {
 		}
 		if strings.TrimSpace(l0.VisualizerTheme) != "" && (strings.TrimSpace(cfg.VisualizerTheme) == "" || cfg.VisualizerTheme == render.DefaultVisualizerTheme) {
 			cfg.VisualizerTheme = l0.VisualizerTheme
+		}
+		if strings.TrimSpace(l0.VisualizerPrimary) != "" && strings.TrimSpace(cfg.VisualizerPrimary) == "" {
+			cfg.VisualizerPrimary = l0.VisualizerPrimary
+		}
+		if strings.TrimSpace(l0.VisualizerSecondary) != "" && strings.TrimSpace(cfg.VisualizerSecondary) == "" {
+			cfg.VisualizerSecondary = l0.VisualizerSecondary
+		}
+		if strings.TrimSpace(l0.VisualizerBG) != "" && strings.TrimSpace(cfg.VisualizerBG) == "" {
+			cfg.VisualizerBG = l0.VisualizerBG
 		}
 		if strings.TrimSpace(l0.VisualizerResolution) != "" && (strings.TrimSpace(cfg.VisualizerResolution) == "" || cfg.VisualizerResolution == render.DefaultVisualizerResolution) {
 			cfg.VisualizerResolution = l0.VisualizerResolution

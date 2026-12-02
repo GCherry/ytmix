@@ -102,6 +102,9 @@ func TestParseFlags(t *testing.T) {
 		vizCfg, listViz, err := ParseCLIFlags([]string{
 			"--visualizer", "ember",
 			"--visualizer-theme", "oled-ember",
+			"--visualizer-primary", "#FF55AA",
+			"--visualizer-secondary", "#55FFAA",
+			"--visualizer-bg", "#050510",
 			"--visualizer-resolution", "1440p",
 			"--visualizer-glow=false",
 			"--visualizer-brightness", "45",
@@ -113,6 +116,7 @@ func TestParseFlags(t *testing.T) {
 			t.Fatalf("ParseCLIFlags Path D unexpected err=%v listViz=%v", err, listViz)
 		}
 		if vizCfg.Visualizer != "ember" || vizCfg.VisualizerTheme != "oled-ember" ||
+			vizCfg.VisualizerPrimary != "#FF55AA" || vizCfg.VisualizerSecondary != "#55FFAA" || vizCfg.VisualizerBG != "#050510" ||
 			vizCfg.VisualizerResolution != "1440p" ||
 			vizCfg.VisualizerGlow || vizCfg.VisualizerBrightness != 45 ||
 			vizCfg.FadeToBlack != 15*time.Minute || !vizCfg.DimTitles {

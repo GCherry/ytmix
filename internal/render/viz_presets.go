@@ -47,10 +47,7 @@ func newVisualizerRenderer(cfg VisualizerConfig, width, height int) *visualizerR
 	if err != nil {
 		normCfg = DefaultVisualizerConfig()
 	}
-	theme, ok := LookupTheme(normCfg.Theme)
-	if !ok {
-		theme, _ = LookupTheme(DefaultVisualizerTheme)
-	}
+	theme := ResolveTheme(normCfg)
 	r := &visualizerRenderer{
 		cfg:     normCfg,
 		theme:   theme,

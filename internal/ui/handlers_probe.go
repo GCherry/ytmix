@@ -94,6 +94,9 @@ type estimateRequest struct {
 	OverlayTitles        bool               `json:"overlayTitles"`
 	Visualizer           string             `json:"visualizer"`
 	VisualizerTheme      string             `json:"visualizerTheme"`
+	VisualizerPrimary    string             `json:"visualizerPrimary"`
+	VisualizerSecondary  string             `json:"visualizerSecondary"`
+	VisualizerBG         string             `json:"visualizerBg"`
 	VisualizerResolution string             `json:"visualizerResolution"`
 	VisualizerGlow       *bool              `json:"visualizerGlow"`
 	Segmented            *bool              `json:"segmented"`
@@ -1124,10 +1127,13 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			vizGlow = *req.VisualizerGlow
 		}
 		vizCfg, err = render.ValidateVisualizerConfig(render.VisualizerConfig{
-			Preset:     rawViz,
-			Theme:      req.VisualizerTheme,
-			Resolution: req.VisualizerResolution,
-			Glow:       vizGlow,
+			Preset:         rawViz,
+			Theme:          req.VisualizerTheme,
+			PrimaryColor:   req.VisualizerPrimary,
+			SecondaryColor: req.VisualizerSecondary,
+			BGColor:        req.VisualizerBG,
+			Resolution:     req.VisualizerResolution,
+			Glow:           vizGlow,
 		})
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())

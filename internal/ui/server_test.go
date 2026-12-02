@@ -209,8 +209,8 @@ func TestStaticAssetsAndHealth(t *testing.T) {
 	if len(health.Visualizers) != 14 {
 		t.Fatalf("expected 14 visualizers in /api/health, got %d", len(health.Visualizers))
 	}
-	if len(health.VisualizerThemes) != 7 {
-		t.Fatalf("expected 7 visualizerThemes in /api/health, got %d", len(health.VisualizerThemes))
+	if len(health.VisualizerThemes) != 12 {
+		t.Fatalf("expected 12 visualizerThemes in /api/health, got %d", len(health.VisualizerThemes))
 	}
 	for _, v := range health.Visualizers {
 		if !v.Available {
