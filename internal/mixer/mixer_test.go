@@ -942,7 +942,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 		recordCalibrationResults(calPath, cal, Config{Normalize: true}, estA, 600, 10.0, 20.0, &etaTracker{
 			normLoopWallSec: 1.5,
 			muxWallSec:      1.0,
-		}, render.Layer0Spec{}, 0)
+		}, render.Layer0Spec{}, 0, false)
 		if _, ok := cal[render.CalibrationKey(render.PathA, "norm_loop", render.Resolution1080p)]; !ok {
 			t.Fatalf("expected PathA norm_loop calibration entry, got %+v", cal)
 		}
@@ -958,8 +958,8 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path C 2fps vs 10fps distinct keys
 		estC := render.MixEstimate{Path: render.PathC, VideoWorkSec: 600}
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: false}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 6.0}, render.Layer0Spec{}, 0)
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 15.0}, render.Layer0Spec{}, 0)
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: false}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 6.0}, render.Layer0Spec{}, 0, false)
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estC, 600, 0, 1.0, &etaTracker{renderWallSec: 15.0}, render.Layer0Spec{}, 0, false)
 		k2 := render.CalibrationKey(render.PathC, "libx264", "2fps")
 		k10 := render.CalibrationKey(render.PathC, "libx264", "10fps")
 		if cal[k2].Speed != 100.0 || cal[k10].Speed != 40.0 {
@@ -968,7 +968,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path B 60fps uses VideoWorkSec (1200) rather than raw MixDurationSec (600)
 		estB := render.MixEstimate{Path: render.PathB, EncoderName: "libx264", VideoWorkSec: 1200}
-		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estB, 600, 0, 1.0, &etaTracker{renderWallSec: 120.0}, render.Layer0Spec{}, 0)
+		recordCalibrationResults(calPath, cal, Config{OverlayTitles: true}, estB, 600, 0, 1.0, &etaTracker{renderWallSec: 120.0}, render.Layer0Spec{}, 0, false)
 		kB := render.CalibrationKey(render.PathB, "libx264", render.Resolution1080p)
 		if math.Abs(cal[kB].Speed-10.0) > 1e-6 {
 			t.Fatalf("PathB work speed = %v, want 10.0 (VideoWorkSec/renderWallSec)", cal[kB].Speed)
@@ -976,8 +976,8 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 
 		// Path D black 2fps vs 10fps distinct keys
 		estD := render.MixEstimate{Path: render.PathD, EncoderName: "libx264", VideoWorkSec: 600}
-		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: false}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 3.0}, render.Layer0Spec{}, 0)
-		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: true}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 10.0}, render.Layer0Spec{}, 0)
+		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: false}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 3.0}, render.Layer0Spec{}, 0, false)
+		recordCalibrationResults(calPath, cal, Config{Visualizer: "black", VisualizerResolution: render.Resolution1080p, OverlayTitles: true}, estD, 600, 0, 1.0, &etaTracker{renderWallSec: 10.0}, render.Layer0Spec{}, 0, false)
 		kd2 := render.CalibrationKey(render.PathD, "black-2fps", render.Resolution1080p)
 		kd10 := render.CalibrationKey(render.PathD, "black-10fps", render.Resolution1080p)
 		if cal[kd2].Speed != 200.0 || cal[kd10].Speed != 60.0 {

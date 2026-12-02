@@ -480,11 +480,21 @@ func (t *etaTracker) updateSegmented(u render.ProgressUpdate) float64 {
 	}
 	elapsed := now.Sub(t.renderStart).Seconds()
 	t.renderWallSec = elapsed
-	if segFrac < 0.02 || elapsed <= 0.3 {
+	if elapsed <= 0.3 {
+		return preRem
+	}
+	// Start blending live throughput once 2% of segment work completes, or after 5s with at least
+	// 0.5% progress so very slow heavy renders adapt smoothly instead of freezing and jumping.
+	var blend float64
+	switch {
+	case segFrac >= 0.02:
+		blend = clamp01((segFrac - 0.02) / 0.06)
+	case segFrac >= 0.005 && elapsed >= 5.0:
+		blend = clamp01((elapsed - 5.0) / 10.0)
+	default:
 		return preRem
 	}
 	liveRem := math.Max(0, elapsed*(1.0-segFrac)/segFrac) + estConcatSec
-	blend := clamp01((segFrac - 0.02) / 0.06)
 	return (1.0-blend)*preRem + blend*liveRem
 }
 
@@ -509,6 +519,7 @@ func recordCalibrationResults(
 	tracker *etaTracker,
 	layer0 render.Layer0Spec,
 	uniformFPS int,
+	hasArtCard bool,
 ) {
 	if calPath == "" || cal == nil || mixDur < minCalibratedMixSec {
 		return
@@ -540,7 +551,7 @@ func recordCalibrationResults(
 			videoWork = mixDur
 		}
 		if tracker != nil && tracker.renderWallSec > 0.2 {
-			bucket := render.SegmentedCalibrationBucket(layer0, uniformFPS)
+			bucket := render.SegmentedCalibrationBucketForSegments(layer0, uniformFPS, hasArtCard)
 			if RecordObservedSpeed(cal, render.SegmentedCalibrationKey(est.EncoderName, bucket), videoWork/tracker.renderWallSec, mixDur, now) {
 				changed = true
 			}
