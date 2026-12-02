@@ -534,4 +534,138 @@ func TestEstimateMix(t *testing.T) {
 			t.Fatalf("expected 4K Layer0Black estimate (%v) > 1080p (%v)", est4K.VideoSec, est1080.VideoSec)
 		}
 	})
+
+	t.Run("Segmented 3dscope 1440p Art Card avoids PathD calibration poisoning and reflects heavy compositing cost", func(t *testing.T) {
+		in := EstimateInput{
+			Path:           PathD,
+			EncoderName:    "libx264",
+			MixDurationSec: 485.09,
+			TotalAudioSec:  485.09,
+			TrackCount:     3,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0: Layer0Spec{
+				Mode: Layer0Visualizer,
+				Visualizer: VisualizerConfig{
+					Preset:     "3dscope",
+					Resolution: Resolution1440p,
+					Glow:       true,
+				},
+			},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 162.0, LayerMode: LayerArtCard, MediaKind: BackgroundKindImage},
+				{SlotDurationSec: 161.5, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 161.59, LayerMode: LayerBackdrop},
+			},
+		}
+		// Poisoning check: a fast single-pass Path D calibration entry must NOT affect segmented visualizer estimation.
+		poisonCal := map[string]CalibrationEntry{
+			PathDCalibrationKey("libx264", "3dscope", true, Resolution1440p): {Speed: 24.0, Samples: 5},
+		}
+		estUncal := EstimateMix(in, nil)
+		estWithPathDCal := EstimateMix(in, poisonCal)
+		if !estUncal.Segmented {
+			t.Fatal("expected MixEstimate.Segmented=true")
+		}
+		if estWithPathDCal.Calibrated {
+			t.Fatal("expected single-pass PathD calibration not to mark segmented visualizer as calibrated")
+		}
+		if math.Abs(estUncal.VideoSec-estWithPathDCal.VideoSec) > 1e-6 {
+			t.Fatalf("single-pass PathD calibration leaked into segmented estimate: uncal=%v withPathDCal=%v", estUncal.VideoSec, estWithPathDCal.VideoSec)
+		}
+		// Must predict realistic multi-minute render time (not ~39s).
+		if estUncal.VideoSec < 600.0 {
+			t.Fatalf("expected segmented 1440p 3dscope + Art Card VideoSec >= 600s, got %.1fs", estUncal.VideoSec)
+		}
+
+		// Art Card bucket must be isolated from backdrop-only bucket.
+		bCard := SegmentedCalibrationBucketForSegments(in.Layer0, 30, true)
+		bBackdrop := SegmentedCalibrationBucketForSegments(in.Layer0, 30, false)
+		if bCard == bBackdrop {
+			t.Fatalf("expected distinct Art Card vs backdrop buckets, got %q", bCard)
+		}
+	})
+
+	t.Run("Sub-1.0x single-sample calibration converges rapidly via geometric blend", func(t *testing.T) {
+		in := EstimateInput{
+			Path:           PathD,
+			EncoderName:    "libx264",
+			MixDurationSec: 485.0,
+			TotalAudioSec:  485.0,
+			TrackCount:     3,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0: Layer0Spec{
+				Mode: Layer0Visualizer,
+				Visualizer: VisualizerConfig{
+					Preset:     "3dscope",
+					Resolution: Resolution1440p,
+					Glow:       true,
+				},
+			},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 162.0, LayerMode: LayerArtCard, MediaKind: BackgroundKindImage},
+				{SlotDurationSec: 161.5, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 161.5, LayerMode: LayerBackdrop},
+			},
+		}
+		pre := EstimateMix(in, nil)
+		observedWall := 1742.0 // 29m 2s
+		obsWorkSpeed := pre.VideoWorkSec / observedWall
+		key := SegmentedCalibrationKey("libx264", SegmentedCalibrationBucketForSegments(in.Layer0, 30, true))
+
+		// Sample 1: should converge close to observedWall (within 25%) rather than staying dragged toward prior.
+		post1 := EstimateMix(in, map[string]CalibrationEntry{
+			key: {Speed: obsWorkSpeed, Samples: 1},
+		})
+		if post1.Calibrated {
+			t.Fatal("expected single sample to keep Calibrated=false")
+		}
+		if math.Abs(post1.VideoSec-observedWall)/observedWall > 0.25 {
+			t.Fatalf("1-sample calibrated VideoSec=%.1fs too far from observed %.1fs", post1.VideoSec, observedWall)
+		}
+
+		// Sample 2: exact convergence and Calibrated=true.
+		post2 := EstimateMix(in, map[string]CalibrationEntry{
+			key: {Speed: obsWorkSpeed, Samples: 2},
+		})
+		if !post2.Calibrated || math.Abs(post2.VideoSec-observedWall) > 3.0 {
+			t.Fatalf("2-sample calibrated VideoSec=%.1fs (calibrated=%v), want ~%.1fs", post2.VideoSec, post2.Calibrated, observedWall)
+		}
+	})
+
+	t.Run("Video Background Visual segmented Art Card scales above backdrop-only video", func(t *testing.T) {
+		l0Video := Layer0Spec{Mode: Layer0Media, BGKind: BackgroundKindVideo}
+		estBackdrop := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     2,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 30, Width: 2560, Height: 1440},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 150, LayerMode: LayerBackdrop},
+				{SlotDurationSec: 150, LayerMode: LayerBackdrop},
+			},
+		}, nil)
+		estArtCard := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 300,
+			TotalAudioSec:  300,
+			TrackCount:     2,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         l0Video,
+			BG:             BackgroundEstimateInput{FPS: 30, Width: 2560, Height: 1440},
+			Segments: []SegmentEstimateInput{
+				{SlotDurationSec: 150, LayerMode: LayerArtCard, MediaKind: BackgroundKindImage},
+				{SlotDurationSec: 150, LayerMode: LayerArtCard, MediaKind: BackgroundKindImage},
+			},
+		}, nil)
+		if estArtCard.VideoSec <= estBackdrop.VideoSec*1.4 {
+			t.Fatalf("expected video BG Art Card (%v) significantly slower than backdrop-only (%v)", estArtCard.VideoSec, estBackdrop.VideoSec)
+		}
+	})
 }

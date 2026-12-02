@@ -2341,7 +2341,8 @@
     const lowStr = formatDurationHuman(est.lowSec);
     const highStr = formatDurationHuman(est.highSec);
     const pointStr = formatDurationHuman(est.pointSec);
-    pill.textContent = `Est. ~${lowStr} – ${highStr} · ${est.renderingPath}`;
+    const pathBadge = est.segmented ? `${est.renderingPath} · Segmented` : est.renderingPath;
+    pill.textContent = `Est. ~${lowStr} – ${highStr} · ${pathBadge}`;
 
     const rawAudioW = est.weights && typeof est.weights.audio === "number" ? est.weights.audio : 0.5;
     const audioPct = Math.max(0, Math.min(100, Math.round(rawAudioW * 100)));
@@ -2556,6 +2557,7 @@
 
       $("download-bar").hidden = false;
       renderAll();
+      scheduleEstimate(true);
     });
 
     es.addEventListener("error", (e) => {

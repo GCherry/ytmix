@@ -2107,7 +2107,14 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		renderLabel = string(pathKind)
 	}
 	if calPath != "" && sched.TotalDuration >= minCalibratedMixSec {
-		recordCalibrationResults(calPath, cal, cfg, est, sched.TotalDuration, normElapsed, mergeElapsed, tracker, layer0, uniformFPS)
+		hasArtCard := false
+		for _, seg := range segments {
+			if seg.LayerMode == render.LayerArtCard {
+				hasArtCard = true
+				break
+			}
+		}
+		recordCalibrationResults(calPath, cal, cfg, est, sched.TotalDuration, normElapsed, mergeElapsed, tracker, layer0, uniformFPS, hasArtCard)
 	}
 
 	doneMsg := fmt.Sprintf("Done! Rendered %s via %s in %s (audio duration %.2fs, chapters: %s).",

@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+const (
+	// MinCalibratedSpeed is the lowest observed realtime speed multiplier retained in calibration.
+	// Set to 0.02x so heavy 1440p/4K segmented renders (e.g. 0.05x–0.3x realtime) are recorded.
+	MinCalibratedSpeed = 0.02
+	// MaxCalibratedSpeed is the highest observed realtime speed multiplier retained in calibration.
+	MaxCalibratedSpeed = 5000.0
+)
+
 // CalibrationEntry stores an exponentially smoothed observed FFmpeg speed multiplier
 // for a single pipeline stage or Rendering Path bucket.
 type CalibrationEntry struct {
@@ -80,12 +88,24 @@ func SegmentedCalibrationKey(encoderName, bucket string) string {
 	return fmt.Sprintf("Segmented|%s|%s", enc, b)
 }
 
-// SegmentedCalibrationBucket returns the canonical calibration bucket string for a segmented Mix.
+// SegmentedCalibrationBucket returns the canonical calibration bucket string for a segmented Mix
+// without Art Card compositing isolation.
 func SegmentedCalibrationBucket(layer0 Layer0Spec, uniformFPS int) string {
+	return SegmentedCalibrationBucketForSegments(layer0, uniformFPS, false)
+}
+
+// SegmentedCalibrationBucketForSegments returns the canonical calibration bucket string for a
+// segmented Mix, isolating Art Card (format=gbrp full-frame overlay) runs on 30fps pipelines so
+// backdrop-only runs do not poison Art Card calibration.
+func SegmentedCalibrationBucketForSegments(layer0 Layer0Spec, uniformFPS int, hasArtCard bool) string {
 	l0Mode := normalizeLayer0Mode(layer0.Mode)
 	res := Resolution1080p
 	if l0Mode == Layer0Visualizer || l0Mode == Layer0Black {
 		res = normalizeResolution(layer0.Visualizer.Resolution)
+	}
+	cardSuffix := ""
+	if hasArtCard && uniformFPS > 10 {
+		cardSuffix = "-card"
 	}
 	switch {
 	case uniformFPS <= 2:
@@ -101,9 +121,9 @@ func SegmentedCalibrationBucket(layer0 Layer0Spec, uniformFPS int) string {
 		if layer0.Visualizer.Glow {
 			glowTag = "glow=on"
 		}
-		return fmt.Sprintf("viz-%s-%s-%s", res, p, glowTag)
+		return fmt.Sprintf("viz-%s-%s-%s%s", res, p, glowTag, cardSuffix)
 	default:
-		return "video-" + res
+		return "video-" + res + cardSuffix
 	}
 }
 
@@ -161,6 +181,7 @@ type StageWeights struct {
 // MixEstimate summarizes predicted wall-clock seconds, confidence bounds, stage weights, and loop context.
 type MixEstimate struct {
 	Path             Path         `json:"renderingPath"`
+	Segmented        bool         `json:"segmented,omitempty"`
 	EncoderName      string       `json:"encoder"`
 	MixDurationSec   float64      `json:"mixDurationSec"`
 	TotalAudioSec    float64      `json:"-"`
@@ -192,14 +213,22 @@ func cpuScaleFactor(cores int) float64 {
 	return math.Pow(float64(cores)/8.0, 0.65)
 }
 
+func blendSingleSampleSpeed(observed, prior float64) float64 {
+	if prior <= 0 {
+		return observed
+	}
+	// Log-space (geometric) blend weighted 80% toward the observed speed so sub-1.0x renders
+	// converge rapidly instead of being dragged toward a fast hardware prior by linear averaging.
+	return math.Pow(observed, 0.80) * math.Pow(prior, 0.20)
+}
+
 func lookupCalibratedSpeed(cal map[string]CalibrationEntry, key string, fallback float64) (speed float64, calibrated bool) {
 	if cal != nil {
-		if entry, ok := cal[key]; ok && entry.Speed >= 0.1 && entry.Speed <= 5000 && entry.Samples > 0 {
+		if entry, ok := cal[key]; ok && entry.Speed >= MinCalibratedSpeed && entry.Speed <= MaxCalibratedSpeed && entry.Samples > 0 {
 			if entry.Samples >= 2 {
 				return entry.Speed, true
 			}
-			// Blend single observation 50/50 with hardware prior to avoid noisy first-run swings.
-			return 0.5*entry.Speed + 0.5*fallback, false
+			return blendSingleSampleSpeed(entry.Speed, fallback), false
 		}
 	}
 	return fallback, false
@@ -210,11 +239,11 @@ func lookupFirstCalibratedSpeed(cal map[string]CalibrationEntry, keys []string, 
 		if cal == nil || strings.TrimSpace(k) == "" {
 			continue
 		}
-		if entry, ok := cal[k]; ok && entry.Speed >= 0.1 && entry.Speed <= 5000 && entry.Samples > 0 {
+		if entry, ok := cal[k]; ok && entry.Speed >= MinCalibratedSpeed && entry.Speed <= MaxCalibratedSpeed && entry.Samples > 0 {
 			if entry.Samples >= 2 {
 				return entry.Speed, true
 			}
-			return 0.5*entry.Speed + 0.5*fallback, false
+			return blendSingleSampleSpeed(entry.Speed, fallback), false
 		}
 	}
 	return fallback, false
@@ -233,11 +262,20 @@ func clampSpeed(v, minV, maxV float64) float64 {
 func resolutionMultiplier(res string) float64 {
 	switch normalizeResolution(res) {
 	case Resolution4K:
-		return 3.4
+		return 3.6
 	case Resolution1440p:
-		return 1.65
+		return 1.85
 	default:
 		return 1.0
+	}
+}
+
+func isHeavyVisualizerPreset(preset string) bool {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "3dscope", "spectrogram", "cqt":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -248,10 +286,16 @@ func visualizerComplexity(cfg VisualizerConfig) float64 {
 	}
 	mult := 1.0
 	switch preset {
-	case "night-line", "histogram", "vu", "phase":
+	case "night-line", "histogram":
 		mult = 0.88
+	case "phase", "vu":
+		mult = 0.95
 	case "ember", "night-fog", "lunar-halo", "radial":
-		mult = 1.20
+		mult = 1.25
+	case "cqt":
+		mult = 1.35
+	case "3dscope", "spectrogram":
+		mult = 2.40
 	}
 	if cfg.Glow && preset != "black" {
 		mult *= 1.12
@@ -273,6 +317,32 @@ func pathDPriorSpeed(enc string, fCPU float64) float64 {
 		return clampSpeed(13.5*fCPU, 4.5, 28.0)
 	}
 	return clampSpeed(11.0*fCPU, 3.0, 30.0)
+}
+
+func segmentedVizPriorSpeed(enc string, fCPU float64) float64 {
+	if enc == "h264_nvenc" || enc == "h264_videotoolbox" {
+		// Segmented Auto Visualizer pipes raw RGBA (or runs FFmpeg filtergraphs) per segment
+		// with per-segment post filters and multi-worker contention.
+		return clampSpeed(4.5*fCPU, 1.5, 10.0)
+	}
+	return clampSpeed(3.2*fCPU, 1.0, 8.0)
+}
+
+func artCardCompositeMultiplier(segUsesReactiveViz, segUsesVideo bool, res string) float64 {
+	if segUsesReactiveViz {
+		switch normalizeResolution(res) {
+		case Resolution4K:
+			return 3.50
+		case Resolution1440p:
+			return 2.80
+		default:
+			return 2.20
+		}
+	}
+	if segUsesVideo {
+		return 1.65
+	}
+	return 1.25
 }
 
 func resolveSegmentedEstimateFPS(in EstimateInput) int {
@@ -318,7 +388,25 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 	l0IsVideo := l0Mode == Layer0Media && in.Layer0.BGKind == BackgroundKindVideo
 	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
 
-	segCalKey := SegmentedCalibrationKey(enc, SegmentedCalibrationBucket(in.Layer0, uniformFPS))
+	hasArtCard := false
+	hasReactiveVizSeg := false
+	for _, seg := range segments {
+		if seg.SlotDurationSec <= 0 {
+			continue
+		}
+		mode, err := ValidateTrackLayerMode(seg.LayerMode)
+		if err != nil {
+			mode = LayerBackdrop
+		}
+		if mode == LayerArtCard {
+			hasArtCard = true
+		}
+		if (mode == LayerArtCard || mode == LayerBackdrop) && l0IsReactiveViz {
+			hasReactiveVizSeg = true
+		}
+	}
+
+	segCalKey := SegmentedCalibrationKey(enc, SegmentedCalibrationBucketForSegments(in.Layer0, uniformFPS, hasArtCard))
 
 	type segJob struct {
 		estSec float64
@@ -344,7 +432,7 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 		segUsesVideo := ((mode == LayerFullscreen || mode == LayerArtCard) && seg.MediaKind == BackgroundKindVideo) || (usesLayer0 && l0IsVideo)
 		cardCompositeMult := 1.0
 		if mode == LayerArtCard {
-			cardCompositeMult = 1.15
+			cardCompositeMult = artCardCompositeMultiplier(segUsesReactiveViz, segUsesVideo, res)
 		}
 
 		var segWork, segSpeed float64
@@ -352,12 +440,11 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 
 		switch {
 		case segUsesReactiveViz:
-			priorD := pathDPriorSpeed(enc, fCPU)
+			priorSegViz := segmentedVizPriorSpeed(enc, fCPU)
 			segWork = dur * resolutionMultiplier(res) * visualizerComplexity(vizCfg) * cardCompositeMult
-			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
-				segCalKey,
-				PathDCalibrationKey(enc, l0VizPreset, vizCfg.Glow, res),
-			}, priorD)
+			// Never fall back to single-pass PathDCalibrationKey: segmented renders pay per-segment
+			// piping/filtergraph, Art Card gbrp overlay, and multi-worker contention overhead.
+			segSpeed, segCal = lookupCalibratedSpeed(cal, segCalKey, priorSegViz)
 
 		case segUsesVideo:
 			priorB := pathBPriorSpeed(enc, fCPU)
@@ -378,6 +465,8 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 			resMult := 1.0
 			if srcPixels >= 3840*2160 {
 				resMult = 1.35
+			} else if srcPixels >= 2560*1440 {
+				resMult = 1.18
 			}
 			segWork = dur * fpsScale * resMult * cardCompositeMult
 			segSpeed, segCal = lookupFirstCalibratedSpeed(cal, []string{
@@ -427,7 +516,7 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 		allCalibrated = false
 	} else {
 		// Greedy Longest-Processing-Time (LPT) scheduling across active parallel FFmpeg workers
-		// plus a mild contention factor (1 + 0.12*(activeWorkers-1)) for shared CPU/memory bandwidth.
+		// plus workload-aware contention for shared CPU, memory bandwidth, and encoder saturation.
 		workers := min(estimateWorkerCount(in.CPUCores), len(jobs))
 		sort.Slice(jobs, func(i, j int) bool {
 			return jobs[i].estSec > jobs[j].estSec
@@ -450,7 +539,18 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 				maxIdx = w
 			}
 		}
-		contention := 1.0 + 0.12*float64(workers-1)
+		contentionStep := 0.12
+		if uniformFPS > 10 {
+			switch {
+			case hasReactiveVizSeg && (hasArtCard || res != Resolution1080p || isHeavyVisualizerPreset(l0VizPreset)):
+				contentionStep = 0.45
+			case hasReactiveVizSeg:
+				contentionStep = 0.22
+			default:
+				contentionStep = 0.25
+			}
+		}
+		contention := 1.0 + contentionStep*float64(workers-1)
 		videoSec = workerTimes[maxIdx] * contention
 		videoWorkSec = workerWorks[maxIdx] * contention
 	}
@@ -603,6 +703,7 @@ func EstimateMix(in EstimateInput, cal map[string]CalibrationEntry) MixEstimate 
 
 	return MixEstimate{
 		Path:             in.Path,
+		Segmented:        in.Segmented,
 		EncoderName:      enc,
 		MixDurationSec:   mixDur,
 		TotalAudioSec:    rawAudio,

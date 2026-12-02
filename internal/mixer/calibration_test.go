@@ -34,6 +34,32 @@ func TestCalibrationPersistenceAndEMA(t *testing.T) {
 		}
 	})
 
+	t.Run("RecordObservedSpeed accepts sub-0.1x speeds down to 0.02x and persists them", func(t *testing.T) {
+		cal := make(map[string]render.CalibrationEntry)
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		key := render.SegmentedCalibrationKey("libx264", "viz-1440p-3dscope-glow=on-card")
+
+		if !RecordObservedSpeed(cal, key, 0.05, 485.0, now) {
+			t.Fatal("expected 0.05x speed (>=0.02x) to be recorded")
+		}
+		if !RecordObservedSpeed(cal, key, 0.28, 485.0, now.Add(time.Minute)) {
+			t.Fatal("expected 0.28x speed to be recorded")
+		}
+		wantEMA := 0.35*0.28 + 0.65*0.05
+		if math.Abs(cal[key].Speed-wantEMA) > 1e-6 || cal[key].Samples != 2 {
+			t.Fatalf("cal[%q] = %+v, want Speed=%v Samples=2", key, cal[key], wantEMA)
+		}
+
+		path := filepath.Join(t.TempDir(), "ytmix", "calibration.json")
+		if err := SaveCalibration(path, cal); err != nil {
+			t.Fatalf("SaveCalibration error: %v", err)
+		}
+		loaded := LoadCalibration(path)
+		if loaded[key].Samples != 2 || math.Abs(loaded[key].Speed-wantEMA) > 1e-6 {
+			t.Fatalf("reloaded sub-1.0x cal = %+v, want Speed=%v", loaded[key], wantEMA)
+		}
+	})
+
 	t.Run("EMA updates and atomic SaveCalibration round-trips cleanly", func(t *testing.T) {
 		cal := make(map[string]render.CalibrationEntry)
 		now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)

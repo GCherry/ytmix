@@ -14,9 +14,9 @@ import (
 const (
 	calibrationEMAAlpha   = 0.35
 	minCalibratedMixSec   = 10.0
-	minObservedSpeed      = 0.1
-	maxObservedSpeed      = 5000.0
-	calibrationFileSchema = 2
+	minObservedSpeed      = render.MinCalibratedSpeed
+	maxObservedSpeed      = render.MaxCalibratedSpeed
+	calibrationFileSchema = 3
 )
 
 type calibrationDisk struct {
@@ -45,9 +45,14 @@ func isStaleV1PathDKey(key string) bool {
 	return strings.Count(key, "|") < 4
 }
 
+func isStaleV2SegmentedKey(key string) bool {
+	return strings.HasPrefix(key, "Segmented|")
+}
+
 // LoadCalibration reads cached calibration entries from path, returning an empty map if missing or invalid.
-// When upgrading from schema v1, obsolete Path D filtergraph buckets are dropped while valid audio,
-// Path A, Path B, Path C, and Path D black entries are preserved.
+// When upgrading from schema v1, obsolete Path D filtergraph buckets are dropped; when upgrading from
+// schema v2 to v3, obsolete Segmented|* buckets recorded under the pre-#64 work model are dropped while
+// valid audio, Path A, Path B, Path C, and Path D entries are preserved.
 func LoadCalibration(path string) map[string]render.CalibrationEntry {
 	entries := make(map[string]render.CalibrationEntry)
 	if strings.TrimSpace(path) == "" {
@@ -63,7 +68,10 @@ func LoadCalibration(path string) map[string]render.CalibrationEntry {
 		return entries
 	}
 	for k, v := range disk.Entries {
-		if disk.Version < calibrationFileSchema && isStaleV1PathDKey(k) {
+		if disk.Version < 2 && isStaleV1PathDKey(k) {
+			continue
+		}
+		if disk.Version < calibrationFileSchema && isStaleV2SegmentedKey(k) {
 			continue
 		}
 		if v.Speed >= minObservedSpeed && v.Speed <= maxObservedSpeed && !math.IsNaN(v.Speed) && !math.IsInf(v.Speed, 0) && v.Samples > 0 {

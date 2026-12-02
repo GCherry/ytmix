@@ -58,7 +58,31 @@ func TestCalibrationV1ToV2MigrationAndSegmentedRecording(t *testing.T) {
 		}
 	}
 
-	// Verify segmented calibration recording & preset-isolated Path D recording.
+	// Verify v2 -> v3 migration drops stale Segmented|* buckets while preserving valid Path A-D & audio entries.
+	v2Path := filepath.Join(tmp, "calibration-v2.json")
+	v2Payload, err := json.Marshal(map[string]any{
+		"version": 2,
+		"entries": map[string]render.CalibrationEntry{
+			"audio|loudnorm":                                 {Speed: 40.0, Samples: 3},
+			"Path D|libx264|1080p|bars|glow=on":              {Speed: 22.0, Samples: 2},
+			"Segmented|h264_nvenc|viz-1440p-3dscope-glow=on": {Speed: 18.0, Samples: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal v2 payload: %v", err)
+	}
+	if err := os.WriteFile(v2Path, v2Payload, 0600); err != nil {
+		t.Fatalf("write v2 file: %v", err)
+	}
+	loadedV2 := LoadCalibration(v2Path)
+	if _, ok := loadedV2["Segmented|h264_nvenc|viz-1440p-3dscope-glow=on"]; ok {
+		t.Fatal("expected stale v2 Segmented|* bucket to be dropped on v2->v3 migration")
+	}
+	if _, ok := loadedV2["Path D|libx264|1080p|bars|glow=on"]; !ok {
+		t.Fatal("expected valid Path D entry to survive v2->v3 migration")
+	}
+
+	// Verify segmented calibration recording (including Art Card bucket isolation).
 	layer0 := render.Layer0Spec{
 		Mode: render.Layer0Visualizer,
 		Visualizer: render.VisualizerConfig{
@@ -83,13 +107,14 @@ func TestCalibrationV1ToV2MigrationAndSegmentedRecording(t *testing.T) {
 		&etaTracker{renderWallSec: 20.0},
 		layer0,
 		30,
+		true,
 	)
-	segKey := render.SegmentedCalibrationKey("h264_nvenc", render.SegmentedCalibrationBucket(layer0, 30))
+	segKey := render.SegmentedCalibrationKey("h264_nvenc", render.SegmentedCalibrationBucketForSegments(layer0, 30, true))
 	if got := loaded[segKey].Speed; math.Abs(got-20.0) > 1e-6 {
-		t.Fatalf("segmented speed = %v, want 20.0", got)
+		t.Fatalf("segmented speed = %v, want 20.0 (key=%q)", got, segKey)
 	}
 
-	// Verify SaveCalibration writes version 2.
+	// Verify SaveCalibration writes version 3.
 	rawSaved, err := os.ReadFile(calPath)
 	if err != nil {
 		t.Fatalf("read saved calibration: %v", err)
@@ -98,8 +123,8 @@ func TestCalibrationV1ToV2MigrationAndSegmentedRecording(t *testing.T) {
 	if err := json.Unmarshal(rawSaved, &disk); err != nil {
 		t.Fatalf("unmarshal saved calibration: %v", err)
 	}
-	if disk.Version != 2 {
-		t.Fatalf("saved schema version = %d, want 2", disk.Version)
+	if disk.Version != 3 {
+		t.Fatalf("saved schema version = %d, want 3", disk.Version)
 	}
 }
 
@@ -187,6 +212,29 @@ func TestETATrackerStep2AndStep5Convergence(t *testing.T) {
 		}
 		if remDone := tr.updateSegmented(render.ProgressUpdate{Substage: "concat", Fraction: 1.0, Done: true}); remDone != 0 {
 			t.Fatalf("segmented concat done ETA = %.2fs, want 0", remDone)
+		}
+	})
+
+	t.Run("Step 5 segmented begins blending early for slow heavy renders before 2% progress", func(t *testing.T) {
+		tr := &etaTracker{
+			est:         render.MixEstimate{VideoSec: 600.0, MixDurationSec: 485.0},
+			mixDuration: 485.0,
+			renderStart: time.Now().Add(-15 * time.Second),
+		}
+		// 1% of segment work (Fraction = 0.0092) after 15s elapsed -> liveRem ~ 1485s; blend = 1.0 at elapsed=15s.
+		remSlow := tr.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.0092})
+		if remSlow < 1200.0 {
+			t.Fatalf("expected slow segmented render to adapt toward live throughput (~1485s) before 2%% progress, got %.2fs", remSlow)
+		}
+		// Crossing segFrac == 0.02 (Fraction = 0.0184) at elapsed=20s must stay on live throughput (~980s), not snap back to preRem (~588s).
+		trCross := &etaTracker{
+			est:         render.MixEstimate{VideoSec: 600.0, MixDurationSec: 485.0},
+			mixDuration: 485.0,
+			renderStart: time.Now().Add(-20 * time.Second),
+		}
+		remAt2Pct := trCross.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.0184})
+		if remAt2Pct < 900.0 {
+			t.Fatalf("expected crossing segFrac==0.02 at elapsed=20s to stay on live ETA (~980s), not snap back to preRem, got %.2fs", remAt2Pct)
 		}
 	})
 }

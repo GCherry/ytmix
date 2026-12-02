@@ -1900,8 +1900,27 @@ func TestEstimateEndpointAndSecurityGuards(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &est); err != nil {
 			t.Fatal(err)
 		}
-		if est.Path != render.PathD || est.PointSec <= 0 {
+		if est.Path != render.PathD || est.PointSec <= 0 || est.Segmented {
 			t.Fatalf("unexpected Path D estimate: %+v", est)
+		}
+
+		segRec := postEstimate("127.0.0.1:50000", "application/json", nil, map[string]any{
+			"trackDurations":       []float64{162, 161.5, 161.59},
+			"bgMode":               "visualizer",
+			"visualizer":           "3dscope",
+			"visualizerResolution": "1440p",
+			"visualizerGlow":       true,
+			"segmented":            true,
+		})
+		if segRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for segmented visualizer estimate, got %d: %s", segRec.Code, segRec.Body.String())
+		}
+		var segEst render.MixEstimate
+		if err := json.Unmarshal(segRec.Body.Bytes(), &segEst); err != nil {
+			t.Fatal(err)
+		}
+		if segEst.Path != render.PathD || !segEst.Segmented || segEst.PointSec <= est.PointSec {
+			t.Fatalf("unexpected segmented Path D estimate: %+v (non-seg=%+v)", segEst, est)
 		}
 	})
 
