@@ -393,10 +393,16 @@
                       </div>
                     </div>
                     <div class="dock-field-grid">
-                      <label class="dock-field">
-                        <span class="mono dock-field-label">Overlay Font (blank = inherit)</span>
-                        <input id="track-ov-font" type="text" class="input input-compact" placeholder="Inherit Mix Default">
-                      </label>
+                      <div class="dock-field">
+                        <label for="track-ov-font" class="mono dock-field-label">Overlay Font (blank = inherit)</label>
+                        <div class="font-combobox font-combobox-compact" data-font-picker="track">
+                          <div class="font-combobox-control">
+                            <input id="track-ov-font" type="text" class="input input-compact font-combobox-input" placeholder="Inherit Mix Default" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="track-ov-font-listbox">
+                            <button type="button" class="font-combobox-toggle" aria-label="Toggle track font list" tabindex="-1">&#9662;</button>
+                          </div>
+                          <div id="track-ov-font-listbox" class="font-combobox-menu" role="listbox" hidden></div>
+                        </div>
+                      </div>
                       <label class="dock-field">
                         <span class="mono dock-field-label">Title Duration (s, blank = inherit)</span>
                         <input id="track-ov-duration" type="number" min="0" max="3600" step="1" class="input input-compact mono tabular-nums" placeholder="Inherit">
@@ -673,7 +679,13 @@
                 <div class="split-fields">
                   <div class="control-block">
                     <label for="font-name-input">Overlay Font <code class="mono">--font-name</code></label>
-                    <input id="font-name-input" type="text" class="input" value="Arial" placeholder="Arial">
+                    <div class="font-combobox" data-font-picker="global">
+                      <div class="font-combobox-control">
+                        <input id="font-name-input" type="text" class="input font-combobox-input" value="Arial" placeholder="Search or type font..." autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="font-name-listbox">
+                        <button type="button" class="font-combobox-toggle" aria-label="Toggle font list" tabindex="-1">&#9662;</button>
+                      </div>
+                      <div id="font-name-listbox" class="font-combobox-menu" role="listbox" hidden></div>
+                    </div>
                   </div>
                   <div class="control-block">
                     <label for="title-duration-input">Title Duration (s) <code class="mono">--title-duration</code></label>

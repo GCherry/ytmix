@@ -304,11 +304,20 @@ func DetectPathDEncoder(ctx context.Context, goos, resolution string, runner fun
 	}
 }
 
-func buildVideoFilter(assPath string, overlayTitles bool, extraFilters ...string) string {
+// BuildSubtitlesFilter constructs an FFmpeg libass subtitles= filter expression.
+// When fontsDir is non-empty, appends :fontsdir='<escapedDir>' so libass resolves bundled fonts.
+func BuildSubtitlesFilter(assPath, fontsDir string) string {
+	if strings.TrimSpace(fontsDir) == "" {
+		return fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(assPath))
+	}
+	return fmt.Sprintf("subtitles='%s':fontsdir='%s'", EscapeFFmpegFilterPath(assPath), EscapeFFmpegFilterPath(fontsDir))
+}
+
+func buildVideoFilter(assPath, fontsDir string, overlayTitles bool, extraFilters ...string) string {
 	parts := []string{scalePadFilter}
 	parts = append(parts, extraFilters...)
 	if overlayTitles {
-		parts = append(parts, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(assPath)))
+		parts = append(parts, BuildSubtitlesFilter(assPath, fontsDir))
 	}
 	parts = append(parts, "format=yuv420p")
 	return strings.Join(parts, ",")
@@ -319,7 +328,7 @@ func BuildPathANormalizeArgs(bgPath, normLoopPath string) []string {
 	return []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", bgPath,
-		"-vf", buildVideoFilter("", false, "fps=30"),
+		"-vf", buildVideoFilter("", "", false, "fps=30"),
 		"-c:v", "libx264", "-preset", "fast", "-crf", "18",
 		"-an",
 		normLoopPath,
@@ -344,12 +353,17 @@ func BuildPathAMuxArgs(normLoopPath, mergedAudioPath, outPath string) []string {
 
 // BuildPathBArgs constructs the FFmpeg arguments to render a looping video/GIF with burned-in .ass Title Overlays.
 func BuildPathBArgs(bgPath, mergedAudioPath, assPath, outPath string, encoderArgs []string) []string {
+	return BuildPathBArgsWithFonts(bgPath, mergedAudioPath, assPath, "", outPath, encoderArgs)
+}
+
+// BuildPathBArgsWithFonts constructs Path B FFmpeg arguments with an optional libass fontsdir=.
+func BuildPathBArgsWithFonts(bgPath, mergedAudioPath, assPath, fontsDir, outPath string, encoderArgs []string) []string {
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-stream_loop", "-1",
 		"-i", bgPath,
 		"-i", mergedAudioPath,
-		"-vf", buildVideoFilter(assPath, true),
+		"-vf", buildVideoFilter(assPath, fontsDir, true),
 		"-map", "0:v:0",
 		"-map", "1:a:0",
 	}
@@ -360,6 +374,11 @@ func BuildPathBArgs(bgPath, mergedAudioPath, assPath, outPath string, encoderArg
 
 // BuildPathCArgs constructs the FFmpeg arguments to render a static image Background Visual with -tune stillimage.
 func BuildPathCArgs(bgPath, mergedAudioPath, assPath, outPath string, overlayTitles bool) []string {
+	return BuildPathCArgsWithFonts(bgPath, mergedAudioPath, assPath, "", outPath, overlayTitles)
+}
+
+// BuildPathCArgsWithFonts constructs Path C FFmpeg arguments with an optional libass fontsdir=.
+func BuildPathCArgsWithFonts(bgPath, mergedAudioPath, assPath, fontsDir, outPath string, overlayTitles bool) []string {
 	fps := "2"
 	if overlayTitles {
 		fps = "10"
@@ -370,7 +389,7 @@ func BuildPathCArgs(bgPath, mergedAudioPath, assPath, outPath string, overlayTit
 		"-framerate", fps,
 		"-i", bgPath,
 		"-i", mergedAudioPath,
-		"-vf", buildVideoFilter(assPath, overlayTitles),
+		"-vf", buildVideoFilter(assPath, fontsDir, overlayTitles),
 		"-map", "0:v:0",
 		"-map", "1:a:0",
 		"-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "18",
@@ -473,6 +492,7 @@ type RenderOptions struct {
 	BGPath          string
 	MergedAudioPath string
 	ASSPath         string
+	FontsDir        string
 	TempDir         string
 	OutPath         string
 	OverlayTitles   bool
@@ -560,17 +580,20 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 		} else {
 			encoder = DetectEncoder(ctx, opts.GOOS, opts.Runner)
 		}
-		if err := runFFmpegRender(ctx, "render", BuildPathBArgs(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.OutPath, encoder.Args), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		if err := runFFmpegRender(ctx, "render", BuildPathBArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, encoder.Args), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("render overlay loop (%s): %w", PathB, err)
 		}
 	case PathC:
-		if err := runFFmpegRender(ctx, "render", BuildPathCArgs(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		if err := runFFmpegRender(ctx, "render", BuildPathCArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, opts.OverlayTitles), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("render still image (%s): %w", PathC, err)
 		}
 	case PathD:
 		vizCfg, err := ValidateVisualizerConfig(opts.Visualizer)
 		if err != nil {
 			return "", err
+		}
+		if vizCfg.FontsDir == "" && strings.TrimSpace(opts.FontsDir) != "" {
+			vizCfg.FontsDir = strings.TrimSpace(opts.FontsDir)
 		}
 		if vizCfg.Preset == "black" {
 			args := BuildPathDBlackArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg)

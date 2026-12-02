@@ -169,7 +169,7 @@ func BuildPathDRawVideoArgs(mergedAudioPath, assPath, outPath string, overlayTit
 	var vfParts []string
 	vfParts = append(vfParts, "setsar=1")
 	if overlayTitles {
-		vfParts = append(vfParts, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(assPath)))
+		vfParts = append(vfParts, BuildSubtitlesFilter(assPath, normCfg.FontsDir))
 	}
 	if fade := BuildPathDFadeFilter(normCfg.FadeToBlack, totalDuration); fade != "" {
 		vfParts = append(vfParts, fade)
@@ -635,7 +635,11 @@ func RenderVisualizerPreviewPNG(
 	}
 	defer func() { _ = os.Remove(basePath) }()
 
-	vfParts := []string{fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(opts.ASSPath))}
+	fontsDir := strings.TrimSpace(opts.FontsDir)
+	if fontsDir == "" {
+		fontsDir = normCfg.FontsDir
+	}
+	vfParts := []string{BuildSubtitlesFilter(opts.ASSPath, fontsDir)}
 	if fade := BuildPathDFadeFilter(normCfg.FadeToBlack, opts.TotalDuration); fade != "" {
 		vfParts = append(vfParts, fade)
 	}

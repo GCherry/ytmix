@@ -73,6 +73,7 @@ type TrackSegmentSpec struct {
 	Visualizer     *VisualizerConfig
 	Transition     TrackTransition
 	SegmentASSPath string
+	FontsDir       string
 	OverlayTitles  bool
 	BeatReactive   bool
 	TrackBPM       float64
@@ -85,6 +86,7 @@ type SegmentedRenderOptions struct {
 	Segments        []TrackSegmentSpec
 	MergedAudioPath string
 	TempDir         string
+	FontsDir        string
 	OutPath         string
 	Transition      TrackTransition
 	TotalDuration   float64
@@ -392,7 +394,7 @@ func buildSegmentPostFilters(seg TrackSegmentSpec, layer0 Layer0Spec, transition
 		}
 	}
 	if seg.OverlayTitles {
-		filters = append(filters, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(seg.SegmentASSPath)))
+		filters = append(filters, BuildSubtitlesFilter(seg.SegmentASSPath, seg.FontsDir))
 	}
 	filters = append(filters, buildSegmentDipFilters(seg, transition, totalMixDuration)...)
 	needsGBRP, sleepFilters := buildSegmentFadeToBlackFilters(fadeToBlack, seg.StartSec, seg.SlotDuration, totalMixDuration)
@@ -766,6 +768,9 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	segWeights := make([]float64, len(opts.Segments))
 	var sumSlotDur float64
 	for i, seg := range opts.Segments {
+		if strings.TrimSpace(seg.FontsDir) == "" && strings.TrimSpace(opts.FontsDir) != "" {
+			seg.FontsDir = strings.TrimSpace(opts.FontsDir)
+		}
 		segPath := filepath.Join(opts.TempDir, fmt.Sprintf("seg_%04d.mp4", i))
 		segPaths[i] = segPath
 		effMode, effLayer0, effTrans, err := resolveEffectiveSegmentConfig(seg, layer0, transition)
