@@ -29,7 +29,8 @@
 | `--normalize` | `bool` | `false` | Normalize each Track to YouTube's `-14 LUFS` target (`loudnorm=I=-14:TP=-1.5:LRA=11`). |
 | `--overlay-titles` | `bool` | `false` | Burn each Track Display Title into the bottom-left corner via `.ass` subtitles. |
 | `--title-duration` | `int` | `0` | Seconds to display each Display Title (`0` = full Track; `>0` = fades in/out for first $N$ seconds). |
-| `--font-name` | `string` | `Arial` | Font family name used inside the generated `.ass` subtitle script. |
+| `--font-name` | `string` | `Arial` | Font family name used inside the generated `.ass` subtitle script (supports host system fonts and 6 embedded SIL OFL 1.1 fonts resolved via `fontsdir=`). |
+| `--list-fonts` | `bool` | `false` | Print bundled open-licensed fonts and detected host system fonts and exit. |
 | `--shuffle` | `bool` | `false` | Randomize Track order instead of sorting alphabetically. |
 | `--visualizer` | `string` | `bars` *(when `--bg` omitted)* | Path D Auto Visualizer preset ID (`black`, `ember`, `night-line`, `night-fog`, `lunar-halo`, `bars`, `waves`, `cqt`, `radial`, `spectrogram`, `3dscope`, `histogram`, `phase`, `vu`). |
 | `--visualizer-theme` | `string` | `studio-mint` | Path D Color Theme (`studio-mint`, `midnight-cyan`, `sunset-amber`, `neon-violet`, `monochrome`, `oled-ember`, `night-indigo`, `gold-white`, `summer-vibe`, `fall-vibe`, `winter-vibe`, `spring-vibe`). |

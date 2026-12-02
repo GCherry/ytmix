@@ -19,6 +19,7 @@ import (
 
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/render"
+	"github.com/GCherry/ytmix/internal/subtitle"
 )
 
 //go:embed assets/*
@@ -43,6 +44,7 @@ type Config struct {
 	StreamRunner        mixer.StreamRunner
 	FramePipeRunner     render.FramePipeRunner
 	PickPath            PickPathFunc
+	FontLister          func(goos string) subtitle.FontCatalog
 	GOOS                string
 	MaxUploadBytes      int64
 	MaxJobs             int
@@ -72,6 +74,8 @@ type Server struct {
 	cachedPathDEncoder render.EncoderInfo
 	filtersOnce        sync.Once
 	cachedFilters      map[string]bool
+	fontsOnce          sync.Once
+	cachedFonts        subtitle.FontCatalog
 }
 
 type visualizerDTO struct {
@@ -242,6 +246,8 @@ func (s *Server) registerRoutes() {
 		s.serveEmbeddedAsset(w, "app.js", "application/javascript; charset=utf-8")
 	})
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/fonts", s.handleFontsList)
+	s.mux.HandleFunc("GET /api/fonts/bundled/{file}", s.handleBundledFontFile)
 	s.mux.HandleFunc("GET /api/preview-bg", s.handlePreviewBG)
 	s.mux.HandleFunc("GET /api/fs/list", s.handleFSList)
 	s.mux.HandleFunc("POST /api/fs/mkdir", s.handleFSMkdir)

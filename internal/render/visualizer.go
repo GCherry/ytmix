@@ -115,6 +115,7 @@ type VisualizerConfig struct {
 	Glow           bool
 	Brightness     int
 	FadeToBlack    time.Duration
+	FontsDir       string
 }
 
 // DefaultVisualizerConfig returns the default Path D Auto Visualizer configuration (bars, studio-mint, 1080p, center, full, glow on, 100% brightness).
@@ -922,6 +923,7 @@ func ValidateVisualizerConfig(cfg VisualizerConfig) (VisualizerConfig, error) {
 		Glow:           cfg.Glow,
 		Brightness:     brightness,
 		FadeToBlack:    cfg.FadeToBlack,
+		FontsDir:       strings.TrimSpace(cfg.FontsDir),
 	}, nil
 }
 
@@ -1057,7 +1059,7 @@ func BuildPathDBlackArgs(mergedAudioPath, assPath, outPath string, overlayTitles
 	}
 	var vfParts []string
 	if overlayTitles {
-		vfParts = append(vfParts, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(assPath)))
+		vfParts = append(vfParts, BuildSubtitlesFilter(assPath, cfg.FontsDir))
 		if fade := BuildPathDFadeFilter(cfg.FadeToBlack, totalDuration); fade != "" {
 			vfParts = append(vfParts, fade)
 		}
@@ -1250,7 +1252,7 @@ func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration f
 		postFilters = append(postFilters, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", factor, factor, factor))
 	}
 	if overlayTitles {
-		postFilters = append(postFilters, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(assPath)))
+		postFilters = append(postFilters, BuildSubtitlesFilter(assPath, normCfg.FontsDir))
 	}
 	if fade := BuildPathDFadeFilter(normCfg.FadeToBlack, totalDuration); fade != "" {
 		postFilters = append(postFilters, fade)
@@ -1296,6 +1298,7 @@ type PreviewOptions struct {
 	AudioInput    string
 	IsLavfi       bool
 	ASSPath       string
+	FontsDir      string
 	OutPNGPath    string
 	OverlayTitles bool
 	OffsetSec     float64
@@ -1322,12 +1325,15 @@ func BuildPathDPreviewArgs(opts PreviewOptions) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if fd := strings.TrimSpace(opts.FontsDir); fd != "" {
+		normCfg.FontsDir = fd
+	}
 
 	if normCfg.Preset == "black" {
 		res := resolveResolutionOrDefault(normCfg.Resolution)
 		var vfParts []string
 		if opts.OverlayTitles {
-			vfParts = append(vfParts, fmt.Sprintf("subtitles='%s'", EscapeFFmpegFilterPath(opts.ASSPath)))
+			vfParts = append(vfParts, BuildSubtitlesFilter(opts.ASSPath, normCfg.FontsDir))
 		}
 		if fade := BuildPathDFadeFilter(normCfg.FadeToBlack, opts.TotalDuration); fade != "" {
 			vfParts = append(vfParts, fade)
