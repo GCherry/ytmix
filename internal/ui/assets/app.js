@@ -104,6 +104,10 @@
     visualizerSecondary: "#E8BE5A",
     visualizerBg: "#0B0C0D",
     visualizerResolution: "1080p",
+    visualizerPosition: "center",
+    visualizerSize: "full",
+    visualizerCustomW: 1200,
+    visualizerCustomH: 260,
     visualizerGlow: true,
     visualizerBrightness: 100,
     fadeToBlackMin: 0,
@@ -1525,6 +1529,34 @@
       resHint.textContent = getResolution(state.visualizerResolution).description;
     }
 
+    const activeRes = getResolution(state.visualizerResolution);
+    const posSel = $("viz-position-select");
+    if (posSel) {
+      posSel.value = state.visualizerPosition || "center";
+      posSel.disabled = isBlack;
+    }
+    const sizeSel = $("viz-size-select");
+    if (sizeSel) {
+      sizeSel.value = state.visualizerSize || "full";
+      sizeSel.disabled = isBlack;
+    }
+    const customRow = $("viz-custom-size-row");
+    const customWEl = $("viz-custom-w");
+    const customHEl = $("viz-custom-h");
+    if (customRow && customWEl && customHEl) {
+      customRow.hidden = isBlack || state.visualizerSize !== "custom";
+      customWEl.max = String(activeRes.width);
+      customHEl.max = String(activeRes.height);
+      const cw = Math.min(activeRes.width, Math.max(160, Math.floor((Number(state.visualizerCustomW) || 1200) / 2) * 2));
+      const ch = Math.min(activeRes.height, Math.max(90, Math.floor((Number(state.visualizerCustomH) || 260) / 2) * 2));
+      state.visualizerCustomW = cw;
+      state.visualizerCustomH = ch;
+      if (document.activeElement !== customWEl) customWEl.value = String(cw);
+      if (document.activeElement !== customHEl) customHEl.value = String(ch);
+      customWEl.disabled = isBlack;
+      customHEl.disabled = isBlack;
+    }
+
     $("darkness-mode-note").textContent = isBlack ? "Pure #000000 blackout (0% light)" : "Applies across any visualizer preset";
     $("viz-brightness-slider").value = String(state.visualizerBrightness);
     $("viz-brightness-slider").disabled = isBlack;
@@ -1708,6 +1740,69 @@
     renderStageOverlay();
   }
 
+  function effectiveVisualizerSize() {
+    if (state.visualizerSize === "custom") {
+      const res = getResolution(state.visualizerResolution);
+      const cw = Math.min(res.width, Math.max(160, Math.floor((Number(state.visualizerCustomW) || 1200) / 2) * 2));
+      const ch = Math.min(res.height, Math.max(90, Math.floor((Number(state.visualizerCustomH) || 260) / 2) * 2));
+      return `${cw}x${ch}`;
+    }
+    return state.visualizerSize || "full";
+  }
+
+  function visualizerUsesTopTitleOverlay(pos, size) {
+    if (!size || size === "full") return false;
+    return pos === "bottom" || pos === "bottom-left" || pos === "bottom-right";
+  }
+
+  function resolveVisualizerRectJS(W, H) {
+    const size = state.visualizerSize || "full";
+    if (size === "full") {
+      return { x: 0, y: 0, w: W, h: H, isSub: false };
+    }
+    const even = (v) => Math.max(2, Math.floor(v / 2) * 2);
+    const sizeRatios = {
+      large: [0.75, 0.75],
+      medium: [0.55, 0.55],
+      small: [0.35, 0.35],
+      "compact-bar": [0.60, 0.22],
+    };
+    let boxW = W;
+    let boxH = H;
+    if (size === "custom") {
+      const res = getResolution(state.visualizerResolution);
+      const cw = Math.min(res.width, Math.max(160, even(Number(state.visualizerCustomW) || 1200)));
+      const ch = Math.min(res.height, Math.max(90, even(Number(state.visualizerCustomH) || 260)));
+      boxW = Math.min(W, even(Math.round((cw / res.width) * W)));
+      boxH = Math.min(H, even(Math.round((ch / res.height) * H)));
+    } else if (sizeRatios[size]) {
+      boxW = even(Math.round(W * sizeRatios[size][0]));
+      boxH = even(Math.round(H * sizeRatios[size][1]));
+    }
+    if (boxW >= W && boxH >= H) {
+      return { x: 0, y: 0, w: W, h: H, isSub: false };
+    }
+    const marginX = even(Math.round(W * 0.05));
+    const marginY = even(Math.round(H * 0.05));
+    let x = Math.floor((W - boxW) / 2);
+    let y = Math.floor((H - boxH) / 2);
+    const pos = state.visualizerPosition || "center";
+    if (pos === "top") {
+      y = marginY;
+    } else if (pos === "bottom") {
+      y = H - boxH - marginY;
+    } else if (pos === "bottom-left") {
+      x = marginX;
+      y = H - boxH - marginY;
+    } else if (pos === "bottom-right") {
+      x = W - boxW - marginX;
+      y = H - boxH - marginY;
+    }
+    x = Math.max(0, Math.min(W - boxW, x));
+    y = Math.max(0, Math.min(H - boxH, y));
+    return { x, y, w: boxW, h: boxH, isSub: true };
+  }
+
   function renderStageOverlay() {
     const overlayEl = $("stage-overlay");
     const overlayText = $("stage-overlay-text");
@@ -1721,6 +1816,10 @@
     overlayText.textContent = `♪ ${title}`;
     overlayText.style.fontFamily = $("font-name-input").value.trim() || "Arial";
     overlayEl.classList.toggle("is-dim", Boolean(state.dimTitles));
+    const useTop = state.bgMode === "visualizer" &&
+      state.visualizer !== "black" &&
+      visualizerUsesTopTitleOverlay(state.visualizerPosition, effectiveVisualizerSize());
+    overlayEl.classList.toggle("is-top", useTop);
     overlayEl.hidden = false;
   }
 
@@ -1735,6 +1834,8 @@
         visualizer: state.visualizer,
         visualizerTheme: thPayload.visualizerTheme,
         visualizerResolution: state.visualizerResolution,
+        visualizerPosition: state.visualizerPosition,
+        visualizerSize: effectiveVisualizerSize(),
         visualizerGlow: state.visualizerGlow,
         visualizerBrightness: state.visualizerBrightness,
       };
@@ -1812,6 +1913,13 @@
           parts.push("--visualizer-bg", quoteArg(thPayload.visualizerBg));
         } else if (state.visualizerTheme !== "studio-mint") {
           parts.push("--visualizer-theme", state.visualizerTheme);
+        }
+        if (state.visualizerPosition && state.visualizerPosition !== "center") {
+          parts.push("--visualizer-position", state.visualizerPosition);
+        }
+        const effSize = effectiveVisualizerSize();
+        if (effSize && effSize !== "full") {
+          parts.push("--visualizer-size", effSize);
         }
         if (!state.visualizerGlow) {
           parts.push("--visualizer-glow=false");
@@ -2155,6 +2263,8 @@
       visualizer: state.bgMode === "visualizer" ? state.visualizer : (state.bgMode === "black" ? "black" : ""),
       ...effectiveThemePayload(),
       visualizerResolution: state.visualizerResolution,
+      visualizerPosition: state.visualizerPosition,
+      visualizerSize: effectiveVisualizerSize(),
       visualizerGlow: state.visualizerGlow,
       visualizerBrightness: state.visualizerBrightness,
       fadeToBlackMinutes: (state.bgMode === "black" || state.visualizer === "black") ? 0 : state.fadeToBlackMin,
@@ -3043,11 +3153,24 @@
     } else {
       const th = getTheme(state.visualizerTheme);
       const audio = sampleAudio(t);
-      if (state.visualizer !== "ember" && state.visualizer !== "night-line" &&
-          state.visualizer !== "night-fog" && state.visualizer !== "lunar-halo") {
+      const isDarkPreset = state.visualizer === "ember" || state.visualizer === "night-line" ||
+        state.visualizer === "night-fog" || state.visualizer === "lunar-halo";
+      if (isDarkPreset) {
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, W, H);
+      } else {
         drawStageBackground(ctx, th, W, H);
       }
 
+      const rect = resolveVisualizerRectJS(W, H);
+      ctx.save();
+      if (rect.isSub) {
+        ctx.beginPath();
+        ctx.rect(rect.x, rect.y, rect.w, rect.h);
+        ctx.clip();
+        ctx.translate(rect.x, rect.y);
+        ctx.scale(rect.w / W, rect.h / H);
+      }
       switch (state.visualizer) {
         case "ember": renderPresetEmber(ctx, audio, W, H, t); break;
         case "night-line": renderPresetNightLine(ctx, audio, th, W, H); break;
@@ -3064,6 +3187,7 @@
         case "vu": renderPresetVu(ctx, audio, th, W, H); break;
         default: renderPresetBars(ctx, audio, th, W, H); break;
       }
+      ctx.restore();
 
       const fadePill = $("stage-fade-pill");
       if (state.fadePreviewState === "fading" && state.fadePreviewStartMs !== null) {
@@ -3540,6 +3664,44 @@
       state.visualizerResolution = e.target.value || "1080p";
       renderAll();
     });
+    const posSelectEl = $("viz-position-select");
+    if (posSelectEl) {
+      posSelectEl.addEventListener("change", (e) => {
+        const nextPos = e.target.value || "center";
+        state.visualizerPosition = nextPos;
+        if (nextPos !== "center" && state.visualizerSize === "full") {
+          state.visualizerSize = "medium";
+        }
+        resetStageBuffers();
+        renderAll();
+      });
+    }
+    const sizeSelectEl = $("viz-size-select");
+    if (sizeSelectEl) {
+      sizeSelectEl.addEventListener("change", (e) => {
+        state.visualizerSize = e.target.value || "full";
+        resetStageBuffers();
+        renderAll();
+      });
+    }
+    const onCustomDimChange = () => {
+      const res = getResolution(state.visualizerResolution);
+      const wVal = parseInt($("viz-custom-w").value, 10);
+      const hVal = parseInt($("viz-custom-h").value, 10);
+      if (!Number.isNaN(wVal)) {
+        state.visualizerCustomW = Math.min(res.width, Math.max(160, Math.floor(wVal / 2) * 2));
+      }
+      if (!Number.isNaN(hVal)) {
+        state.visualizerCustomH = Math.min(res.height, Math.max(90, Math.floor(hVal / 2) * 2));
+      }
+      state.visualizerSize = "custom";
+      resetStageBuffers();
+      renderAll();
+    };
+    const customWInput = $("viz-custom-w");
+    const customHInput = $("viz-custom-h");
+    if (customWInput) customWInput.addEventListener("change", onCustomDimChange);
+    if (customHInput) customHInput.addEventListener("change", onCustomDimChange);
     $("viz-glow-toggle").addEventListener("change", (e) => {
       state.visualizerGlow = e.target.checked;
       renderAll();

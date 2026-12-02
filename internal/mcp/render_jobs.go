@@ -162,6 +162,8 @@ type startRenderArgs struct {
 	VisualizerSecondary  string               `json:"visualizerSecondary"`
 	VisualizerBG         string               `json:"visualizerBg"`
 	VisualizerResolution string               `json:"visualizerResolution"`
+	VisualizerPosition   string               `json:"visualizerPosition"`
+	VisualizerSize       string               `json:"visualizerSize"`
 	VisualizerGlow       *bool                `json:"visualizerGlow"`
 	VisualizerBrightness *int                 `json:"visualizerBrightness"`
 	FadeToBlack          string               `json:"fadeToBlack"`
@@ -539,6 +541,14 @@ func startRenderToolDefinition() Tool {
 		"visualizerResolution": map[string]any{
 			"type":        "string",
 			"description": "Path D output resolution (1080p, 1440p, 4k; default 1080p).",
+		},
+		"visualizerPosition": map[string]any{
+			"type":        "string",
+			"description": "Path D visualizer placement (center, bottom, top, bottom-left, bottom-right; default center).",
+		},
+		"visualizerSize": map[string]any{
+			"type":        "string",
+			"description": "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260; default full).",
 		},
 		"visualizerGlow": map[string]any{
 			"type":        "boolean",
@@ -1005,6 +1015,8 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		VisualizerSecondary:  in.VisualizerSecondary,
 		VisualizerBG:         in.VisualizerBG,
 		VisualizerResolution: in.VisualizerResolution,
+		VisualizerPosition:   in.VisualizerPosition,
+		VisualizerSize:       in.VisualizerSize,
 		VisualizerGlow:       vizGlow,
 		VisualizerBrightness: vizBrightness,
 		FadeToBlack:          fadeToBlack,

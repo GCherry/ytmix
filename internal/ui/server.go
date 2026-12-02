@@ -85,19 +85,21 @@ type visualizerDTO struct {
 }
 
 type healthResponse struct {
-	Status                  string                  `json:"status"`
-	FFmpeg                  bool                    `json:"ffmpeg"`
-	FFprobe                 bool                    `json:"ffprobe"`
-	Encoder                 string                  `json:"encoder"`
-	GOOS                    string                  `json:"goos"`
-	BindHost                string                  `json:"bindHost"`
-	LocalPathsAllowed       bool                    `json:"localPathsAllowed"`
-	SupportedBackgroundExts render.BackgroundExts   `json:"supportedBackgroundExts"`
-	Visualizers             []visualizerDTO         `json:"visualizers"`
-	VisualizerThemes        []render.ThemeSpec      `json:"visualizerThemes"`
-	VisualizerResolutions   []render.ResolutionSpec `json:"visualizerResolutions"`
-	Defaults                healthDefaults          `json:"defaults"`
-	Roots                   []fsRootDTO             `json:"roots,omitempty"`
+	Status                  string                          `json:"status"`
+	FFmpeg                  bool                            `json:"ffmpeg"`
+	FFprobe                 bool                            `json:"ffprobe"`
+	Encoder                 string                          `json:"encoder"`
+	GOOS                    string                          `json:"goos"`
+	BindHost                string                          `json:"bindHost"`
+	LocalPathsAllowed       bool                            `json:"localPathsAllowed"`
+	SupportedBackgroundExts render.BackgroundExts           `json:"supportedBackgroundExts"`
+	Visualizers             []visualizerDTO                 `json:"visualizers"`
+	VisualizerThemes        []render.ThemeSpec              `json:"visualizerThemes"`
+	VisualizerResolutions   []render.ResolutionSpec         `json:"visualizerResolutions"`
+	VisualizerPositions     []render.VisualizerPositionSpec `json:"visualizerPositions"`
+	VisualizerSizes         []render.VisualizerSizeSpec     `json:"visualizerSizes"`
+	Defaults                healthDefaults                  `json:"defaults"`
+	Roots                   []fsRootDTO                     `json:"roots,omitempty"`
 }
 
 type healthDefaults struct {
@@ -384,6 +386,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Visualizers:             vizDTOs,
 		VisualizerThemes:        render.ListThemes(),
 		VisualizerResolutions:   render.ListResolutions(),
+		VisualizerPositions:     render.ListVisualizerPositions(),
+		VisualizerSizes:         render.ListVisualizerSizes(),
 		Defaults: healthDefaults{
 			AudioDir:   audioDirDefault,
 			BG:         bgDefault,

@@ -407,6 +407,56 @@ func TestRenderVisualizerPreviewPNG(t *testing.T) {
 	}
 }
 
+func TestVisualizerRendererSubRectPlacement(t *testing.T) {
+	cases := []struct {
+		name     string
+		preset   string
+		position string
+		size     string
+	}{
+		{"cqt bottom compact-bar", "cqt", "bottom", "compact-bar"},
+		{"bars bottom-left small", "bars", "bottom-left", "small"},
+		{"radial bottom-right custom", "radial", "bottom-right", "480x320"},
+		{"ember top custom", "ember", "top", "800x240"},
+	}
+
+	af := syntheticAudioFrame(2.5)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := VisualizerConfig{
+				Preset:     tc.preset,
+				Theme:      "studio-mint",
+				Resolution: Resolution1080p,
+				Position:   tc.position,
+				Size:       tc.size,
+				Glow:       true,
+				Brightness: 100,
+			}
+			r := newVisualizerRenderer(cfg, 1920, 1080)
+			if !r.isSubRect {
+				t.Fatalf("expected isSubRect=true for %s/%s", tc.position, tc.size)
+			}
+			img := r.RenderFrame(af)
+			if img.Bounds().Dx() != 1920 || img.Bounds().Dy() != 1080 {
+				t.Fatalf("frame size = %dx%d, want 1920x1080", img.Bounds().Dx(), img.Bounds().Dy())
+			}
+			// Verify bright visualizer pixels exist inside r.rect.
+			brightInside := 0
+			for y := r.rect.Y; y < r.rect.Y+r.rect.Height; y += 4 {
+				for x := r.rect.X; x < r.rect.X+r.rect.Width; x += 4 {
+					c := img.RGBAAt(x, y)
+					if int(c.R)+int(c.G)+int(c.B) > 90 {
+						brightInside++
+					}
+				}
+			}
+			if brightInside == 0 {
+				t.Fatalf("expected rendered visualizer pixels inside rect %+v, found 0", r.rect)
+			}
+		})
+	}
+}
+
 func BenchmarkRenderBars1080p(b *testing.B) {
 	r := newVisualizerRenderer(DefaultVisualizerConfig(), 1920, 1080)
 	af := syntheticAudioFrame(2.5)

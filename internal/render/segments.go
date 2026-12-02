@@ -396,8 +396,9 @@ func buildLayer0VisualizerChain(cfg VisualizerConfig, width, height, fps int) (s
 	spec, _ := LookupVisualizer(cfg.Preset)
 	theme := ResolveTheme(cfg)
 	res := ResolutionSpec{Width: width, Height: height}
+	rect := ResolveVisualizerRect(width, height, cfg.Position, cfg.Size)
 
-	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, cfg.Glow)
+	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, rect, cfg.Glow)
 	parts := []string{primary}
 	curLabel := "[vbase]"
 

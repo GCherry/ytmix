@@ -41,6 +41,8 @@ type renderConfigRequest struct {
 	VisualizerSecondary  string             `json:"visualizerSecondary"`
 	VisualizerBG         string             `json:"visualizerBg"`
 	VisualizerResolution string             `json:"visualizerResolution"`
+	VisualizerPosition   string             `json:"visualizerPosition"`
+	VisualizerSize       string             `json:"visualizerSize"`
 	VisualizerGlow       *bool              `json:"visualizerGlow"`
 	VisualizerBrightness *int               `json:"visualizerBrightness"`
 	FadeToBlackMinutes   float64            `json:"fadeToBlackMinutes"`
@@ -313,6 +315,8 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		VisualizerSecondary:  req.VisualizerSecondary,
 		VisualizerBG:         req.VisualizerBG,
 		VisualizerResolution: req.VisualizerResolution,
+		VisualizerPosition:   req.VisualizerPosition,
+		VisualizerSize:       req.VisualizerSize,
 		VisualizerGlow:       vizGlow,
 		VisualizerBrightness: vizBrightness,
 		FadeToBlack:          fadeToBlack,

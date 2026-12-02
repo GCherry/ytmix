@@ -246,6 +246,8 @@ func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, estimate *bool, out
 	fs.StringVar(&cfg.VisualizerSecondary, "visualizer-secondary", "", "Optional custom Path D secondary hex color (e.g. #E8BE5A) overriding --visualizer-theme.")
 	fs.StringVar(&cfg.VisualizerBG, "visualizer-bg", "", "Optional custom Path D background hex color (e.g. #0B0C0D) overriding --visualizer-theme.")
 	fs.StringVar(&cfg.VisualizerResolution, "visualizer-resolution", render.DefaultVisualizerResolution, "Path D output resolution (1080p, 1440p, 4k).")
+	fs.StringVar(&cfg.VisualizerPosition, "visualizer-position", render.DefaultVisualizerPosition, "Path D visualizer placement (center, bottom, top, bottom-left, bottom-right).")
+	fs.StringVar(&cfg.VisualizerSize, "visualizer-size", render.DefaultVisualizerSize, "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260).")
 	fs.BoolVar(&cfg.VisualizerGlow, "visualizer-glow", true, "Apply subtle glow blur on Path D Auto Visualizer presets.")
 	fs.IntVar(&cfg.VisualizerBrightness, "visualizer-brightness", render.DefaultVisualizerBrightness, "Global Path D visualizer brightness percentage in 10..100.")
 	fs.DurationVar(&cfg.FadeToBlack, "fade-to-black", 0, "Fade Path D video and burned Title Overlays to #000000 black after this duration (e.g. 15m; 0 disables).")
@@ -302,8 +304,15 @@ func parseCLIOptions(args []string, helpOut io.Writer) (mixer.Config, CLIOptions
 	if err := parseFlagSet(fs, args, helpOut); err != nil {
 		return mixer.Config{}, CLIOptions{}, err
 	}
-	if _, ok := render.LookupResolution(cfg.VisualizerResolution); !ok {
+	resSpec, ok := render.LookupResolution(cfg.VisualizerResolution)
+	if !ok {
 		return mixer.Config{}, CLIOptions{}, fmt.Errorf("unknown --visualizer-resolution %q (supported: 1080p, 1440p, 4k)", cfg.VisualizerResolution)
+	}
+	if _, ok := render.LookupVisualizerPosition(cfg.VisualizerPosition); !ok {
+		return mixer.Config{}, CLIOptions{}, fmt.Errorf("unknown --visualizer-position %q (supported: center, bottom, top, bottom-left, bottom-right)", cfg.VisualizerPosition)
+	}
+	if _, _, _, _, err := render.ParseVisualizerSize(cfg.VisualizerSize, resSpec.Width, resSpec.Height); err != nil {
+		return mixer.Config{}, CLIOptions{}, err
 	}
 	if cfg.VisualizerBrightness < render.MinVisualizerBrightness || cfg.VisualizerBrightness > render.MaxVisualizerBrightness {
 		return mixer.Config{}, CLIOptions{}, fmt.Errorf("--visualizer-brightness must be between %d and %d (got %d)", render.MinVisualizerBrightness, render.MaxVisualizerBrightness, cfg.VisualizerBrightness)
@@ -399,6 +408,24 @@ func PrintVisualizers(ctx context.Context, w io.Writer, lookPath func(string) (s
 	}
 	for _, res := range render.ListResolutions() {
 		if _, err := fmt.Fprintf(w, "  %-8s  %-14s  %dx%d  %s\n", res.ID, res.Name, res.Width, res.Height, res.Description); err != nil {
+			return err
+		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\nPath D Visualizer Positions (--visualizer-position):"); err != nil {
+		return err
+	}
+	for _, pos := range render.ListVisualizerPositions() {
+		if _, err := fmt.Fprintf(w, "  %-14s  %-16s  %s\n", pos.ID, pos.Name, pos.Description); err != nil {
+			return err
+		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\nPath D Visualizer Sizes (--visualizer-size; also accepts custom WxH e.g. 1200x260):"); err != nil {
+		return err
+	}
+	for _, sz := range render.ListVisualizerSizes() {
+		if _, err := fmt.Fprintf(w, "  %-14s  %-22s  %s\n", sz.ID, sz.Name, sz.Description); err != nil {
 			return err
 		}
 	}

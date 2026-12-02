@@ -108,6 +108,8 @@ type previewVisualizerFrameArgs struct {
 	VisualizerSecondary string   `json:"visualizerSecondary"`
 	VisualizerBG        string   `json:"visualizerBg"`
 	Resolution          string   `json:"resolution"`
+	Position            string   `json:"position"`
+	Size                string   `json:"size"`
 	Glow                *bool    `json:"glow"`
 	Brightness          *int     `json:"brightness"`
 	DimTitles           bool     `json:"dimTitles"`
@@ -123,6 +125,8 @@ type PreviewVisualizerResult struct {
 	Preset        string  `json:"preset"`
 	Theme         string  `json:"theme"`
 	Resolution    string  `json:"resolution"`
+	Position      string  `json:"position"`
+	Size          string  `json:"size"`
 	Width         int     `json:"width"`
 	Height        int     `json:"height"`
 	Glow          bool    `json:"glow"`
@@ -322,6 +326,16 @@ func previewVisualizerToolDefinition() Tool {
 					"type":        "string",
 					"description": "Path D output resolution (1080p, 1440p, 4k; default 1080p).",
 					"default":     render.DefaultVisualizerResolution,
+				},
+				"position": map[string]any{
+					"type":        "string",
+					"description": "Path D visualizer placement (center, bottom, top, bottom-left, bottom-right; default center).",
+					"default":     render.DefaultVisualizerPosition,
+				},
+				"size": map[string]any{
+					"type":        "string",
+					"description": "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260; default full).",
+					"default":     render.DefaultVisualizerSize,
 				},
 				"glow": map[string]any{
 					"type":        "boolean",
@@ -869,6 +883,8 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 		SecondaryColor: in.VisualizerSecondary,
 		BGColor:        in.VisualizerBG,
 		Resolution:     in.Resolution,
+		Position:       in.Position,
+		Size:           in.Size,
 		Glow:           glow,
 		Brightness:     brightness,
 		FadeToBlack:    fadeToBlack,
@@ -916,9 +932,11 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 			titleText = "Sample Track Title"
 		}
 		cues := []subtitle.TitleCue{{Title: titleText, Start: 0}}
+		topAlign := normCfg.Preset != "black" && render.VisualizerUsesTopTitleOverlay(normCfg.Position, normCfg.Size)
 		if err := subtitle.WriteASSWithOptions(assPath, cues, totalDuration, subtitle.ASSOptions{
 			FontName:  "Arial",
 			DimTitles: in.DimTitles,
+			TopAlign:  topAlign,
 		}); err != nil {
 			return ErrorToolResult(err.Error()), nil
 		}
@@ -983,6 +1001,8 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 		Preset:        normCfg.Preset,
 		Theme:         normCfg.Theme,
 		Resolution:    normCfg.Resolution,
+		Position:      normCfg.Position,
+		Size:          normCfg.Size,
 		Width:         resSpec.Width,
 		Height:        resSpec.Height,
 		Glow:          normCfg.Glow,

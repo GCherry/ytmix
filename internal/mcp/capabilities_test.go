@@ -220,6 +220,12 @@ func TestGetCapabilities(t *testing.T) {
 			if len(got.VisualizerResolutions) != 3 {
 				t.Fatalf("expected 3 resolutions, got %d", len(got.VisualizerResolutions))
 			}
+			if len(got.VisualizerPositions) != 5 {
+				t.Fatalf("expected 5 visualizer positions, got %d", len(got.VisualizerPositions))
+			}
+			if len(got.VisualizerSizes) != 5 {
+				t.Fatalf("expected 5 visualizer sizes, got %d", len(got.VisualizerSizes))
+			}
 			if len(got.SupportedBackgroundExts.Image) != 4 || len(got.SupportedBackgroundExts.Video) != 3 {
 				t.Fatalf("unexpected supportedBackgroundExts: %+v", got.SupportedBackgroundExts)
 			}

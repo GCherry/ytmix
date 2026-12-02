@@ -55,10 +55,11 @@ type ASSOptions struct {
 	TitleDuration int
 	FontName      string
 	DimTitles     bool
+	TopAlign      bool
 }
 
-// BuildASSWithOptions builds an Advanced SubStation Alpha (.ass) subtitle script for bottom-left
-// Track Title Overlays with 500ms fade-in/out tags using the provided ASSOptions.
+// BuildASSWithOptions builds an Advanced SubStation Alpha (.ass) subtitle script for Track Title
+// Overlays (bottom-left by default, or top-left when TopAlign is true) with 500ms fade-in/out tags.
 func BuildASSWithOptions(cues []TitleCue, totalDuration float64, opts ASSOptions) string {
 	font := sanitizeFontName(opts.FontName)
 	primaryColour := "&H00FFFFFF"
@@ -73,6 +74,10 @@ func BuildASSWithOptions(cues []TitleCue, totalDuration float64, opts ASSOptions
 		outline = 1
 		shadow = 0
 	}
+	alignment := 1
+	if opts.TopAlign {
+		alignment = 7
+	}
 
 	var b strings.Builder
 	b.WriteString("[Script Info]\n")
@@ -84,8 +89,8 @@ func BuildASSWithOptions(cues []TitleCue, totalDuration float64, opts ASSOptions
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
 	fmt.Fprintf(
 		&b,
-		"Style: Default,%s,42,%s,&H000000FF,%s,%s,0,0,0,0,100,100,0,0,1,%d,%d,1,60,60,55,1\n\n",
-		font, primaryColour, outlineColour, backColour, outline, shadow,
+		"Style: Default,%s,42,%s,&H000000FF,%s,%s,0,0,0,0,100,100,0,0,1,%d,%d,%d,60,60,55,1\n\n",
+		font, primaryColour, outlineColour, backColour, outline, shadow, alignment,
 	)
 
 	b.WriteString("[Events]\n")

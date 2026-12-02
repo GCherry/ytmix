@@ -667,6 +667,23 @@ body {
   white-space: nowrap;
 }
 
+.stage-overlay.is-top {
+  bottom: auto;
+  top: 14px;
+}
+
+.viz-layout-grid,
+.viz-custom-dims {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.viz-custom-hint {
+  grid-column: 1 / -1;
+}
+
 .stage-meta-bar {
   display: flex;
   flex-wrap: wrap;

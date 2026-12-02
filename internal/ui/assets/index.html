@@ -363,6 +363,42 @@
                   </div>
                 </div>
 
+                <div class="viz-layout-grid" id="viz-layout-controls">
+                  <div class="control-block">
+                    <label class="control-label" for="viz-position-select">Position <code class="mono">--visualizer-position</code></label>
+                    <select id="viz-position-select" class="select">
+                      <option value="center" selected>Center (Default)</option>
+                      <option value="bottom">Bottom Center</option>
+                      <option value="top">Top Center</option>
+                      <option value="bottom-left">Bottom Left</option>
+                      <option value="bottom-right">Bottom Right</option>
+                    </select>
+                  </div>
+                  <div class="control-block">
+                    <label class="control-label" for="viz-size-select">Size <code class="mono">--visualizer-size</code></label>
+                    <select id="viz-size-select" class="select">
+                      <option value="full" selected>Full Frame (100%)</option>
+                      <option value="large">Large (75%)</option>
+                      <option value="medium">Medium (55%)</option>
+                      <option value="small">Small (35%)</option>
+                      <option value="compact-bar">Compact Bar (60%×22%)</option>
+                      <option value="custom">Custom (W × H px)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="viz-custom-dims" id="viz-custom-size-row" hidden>
+                  <div class="control-block">
+                    <label class="control-label" for="viz-custom-w">Custom Width (px)</label>
+                    <input id="viz-custom-w" type="number" min="160" max="1920" step="2" value="1200" class="input mono tabular-nums">
+                  </div>
+                  <div class="control-block">
+                    <label class="control-label" for="viz-custom-h">Custom Height (px)</label>
+                    <input id="viz-custom-h" type="number" min="90" max="1080" step="2" value="260" class="input mono tabular-nums">
+                  </div>
+                  <span class="field-hint viz-custom-hint" id="viz-layout-hint">Bottom positions relocate Title Overlays to top-left.</span>
+                </div>
+
                 <div class="darkness-box" id="darkness-box">
                   <div class="darkness-head">
                     <span class="darkness-title">&#9790; Darkness &amp; Sleep Controls</span>

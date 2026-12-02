@@ -13,17 +13,22 @@ const (
 )
 
 // visualizerRenderer renders all 13 audio-reactive Auto Visualizer presets into a reusable
-// anti-aliased RGBA canvas at native target resolution (1080p, 1440p, or 4K).
+// anti-aliased RGBA canvas at native target resolution (1080p, 1440p, or 4K), optionally
+// positioned and sized inside a sub-rectangle via ResolveVisualizerRect.
 type visualizerRenderer struct {
-	cfg     VisualizerConfig
-	theme   ThemeSpec
-	bgCol   color.RGBA
-	priCol  color.RGBA
-	secCol  color.RGBA
-	glowCol color.RGBA
-	canvas  *vizCanvas
-	trail   *vizCanvas // persistent trail buffer for radial & lunar-halo
-	w, h    int
+	cfg       VisualizerConfig
+	theme     ThemeSpec
+	bgCol     color.RGBA
+	priCol    color.RGBA
+	secCol    color.RGBA
+	glowCol   color.RGBA
+	canvas    *vizCanvas
+	outCanvas *vizCanvas // non-nil when rendering into a positioned sub-rect
+	trail     *vizCanvas // persistent trail buffer for radial & lunar-halo
+	rect      VisualizerRect
+	isSubRect bool
+	isDark    bool
+	w, h      int
 
 	// Stateful preset history buffers.
 	scopeHistory [][64]float64
@@ -48,19 +53,32 @@ func newVisualizerRenderer(cfg VisualizerConfig, width, height int) *visualizerR
 		normCfg = DefaultVisualizerConfig()
 	}
 	theme := ResolveTheme(normCfg)
+	spec, _ := LookupVisualizer(normCfg.Preset)
+	rect := ResolveVisualizerRect(width, height, normCfg.Position, normCfg.Size)
+	isSubRect := rect.X != 0 || rect.Y != 0 || rect.Width != width || rect.Height != height
+
 	r := &visualizerRenderer{
-		cfg:     normCfg,
-		theme:   theme,
-		bgCol:   parseHexColor(theme.BG),
-		priCol:  parseHexColor(theme.Primary),
-		secCol:  parseHexColor(theme.Secondary),
-		glowCol: parseHexColor(theme.Primary),
-		canvas:  newVizCanvas(width, height),
-		w:       width,
-		h:       height,
+		cfg:       normCfg,
+		theme:     theme,
+		bgCol:     parseHexColor(theme.BG),
+		priCol:    parseHexColor(theme.Primary),
+		secCol:    parseHexColor(theme.Secondary),
+		glowCol:   parseHexColor(theme.Primary),
+		rect:      rect,
+		isSubRect: isSubRect,
+		isDark:    spec.IsDark,
+		w:         rect.Width,
+		h:         rect.Height,
+	}
+	if isSubRect {
+		r.outCanvas = newVizCanvas(width, height)
+		r.canvas = newVizCanvas(rect.Width, rect.Height)
+		r.canvas.transparentBG = true
+	} else {
+		r.canvas = newVizCanvas(width, height)
 	}
 	if normCfg.Preset == "radial" || normCfg.Preset == "lunar-halo" {
-		r.trail = newVizCanvas(width, height)
+		r.trail = newVizCanvas(rect.Width, rect.Height)
 		r.trail.Clear(color.RGBA{A: 255})
 	}
 	return r
@@ -98,6 +116,16 @@ func (r *visualizerRenderer) RenderFrame(af audioFrame) *image.RGBA {
 		r.renderVU(af)
 	default:
 		r.renderBars(af)
+	}
+	if r.isSubRect {
+		if r.isDark {
+			r.outCanvas.Clear(color.RGBA{A: 255})
+		} else {
+			r.outCanvas.DrawStageBackground(r.bgCol)
+		}
+		r.outCanvas.ScreenBlit(r.canvas, r.rect.X, r.rect.Y)
+		r.outCanvas.ApplyBrightness(r.cfg.Brightness)
+		return r.outCanvas.img
 	}
 	r.canvas.ApplyBrightness(r.cfg.Brightness)
 	return r.canvas.img

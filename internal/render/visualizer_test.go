@@ -782,3 +782,156 @@ func TestBuildPathDPreviewArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestParseVisualizerSizeAndValidation(t *testing.T) {
+	if len(ListVisualizerPositions()) != 5 {
+		t.Fatalf("expected 5 visualizer positions, got %d", len(ListVisualizerPositions()))
+	}
+	if len(ListVisualizerSizes()) != 5 {
+		t.Fatalf("expected 5 visualizer sizes, got %d", len(ListVisualizerSizes()))
+	}
+
+	cases := []struct {
+		name       string
+		size       string
+		maxW, maxH int
+		wantW      int
+		wantH      int
+		wantCustom bool
+		wantNorm   string
+		wantErr    bool
+	}{
+		{"empty defaults to full", "", 1920, 1080, 1920, 1080, false, "full", false},
+		{"full 1080p", "full", 1920, 1080, 1920, 1080, false, "full", false},
+		{"large 1080p", "large", 1920, 1080, 1440, 810, false, "large", false},
+		{"medium 1080p", "medium", 1920, 1080, 1056, 594, false, "medium", false},
+		{"small 1080p", "small", 1920, 1080, 672, 378, false, "small", false},
+		{"compact-bar 1080p", "compact-bar", 1920, 1080, 1152, 238, false, "compact-bar", false},
+		{"compact-bar 4k", "compact-bar", 3840, 2160, 2304, 474, false, "compact-bar", false},
+		{"custom exact even", "1200x260", 1920, 1080, 1200, 260, true, "1200x260", false},
+		{"custom unicode times and odd rounding", "1201×261", 1920, 1080, 1200, 260, true, "1200x260", false},
+		{"custom min boundary", "160x90", 1920, 1080, 160, 90, true, "160x90", false},
+		{"custom max boundary", "1920x1080", 1920, 1080, 1920, 1080, true, "1920x1080", false},
+		{"custom below min rejected", "158x90", 1920, 1080, 0, 0, false, "", true},
+		{"custom above max rejected", "2000x300", 1920, 1080, 0, 0, false, "", true},
+		{"custom valid at 4k", "2400x400", 3840, 2160, 2400, 400, true, "2400x400", false},
+		{"unknown preset rejected", "tiny", 1920, 1080, 0, 0, false, "", true},
+		{"malformed custom rejected", "1200xabc", 1920, 1080, 0, 0, false, "", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, h, isCustom, norm, err := ParseVisualizerSize(tc.size, tc.maxW, tc.maxH)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %dx%d (%s)", tc.size, w, h, norm)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if w != tc.wantW || h != tc.wantH || isCustom != tc.wantCustom || norm != tc.wantNorm {
+				t.Fatalf("got (%d,%d,%v,%q), want (%d,%d,%v,%q)", w, h, isCustom, norm, tc.wantW, tc.wantH, tc.wantCustom, tc.wantNorm)
+			}
+		})
+	}
+}
+
+func TestVisualizerUsesTopTitleOverlay(t *testing.T) {
+	cases := []struct {
+		pos, size string
+		want      bool
+	}{
+		{"center", "full", false},
+		{"bottom", "full", false},
+		{"bottom", "", false},
+		{"bottom", "compact-bar", true},
+		{"bottom-left", "small", true},
+		{"bottom-right", "1200x260", true},
+		{"top", "small", false},
+		{"center", "medium", false},
+	}
+	for _, tc := range cases {
+		if got := VisualizerUsesTopTitleOverlay(tc.pos, tc.size); got != tc.want {
+			t.Errorf("VisualizerUsesTopTitleOverlay(%q, %q) = %v, want %v", tc.pos, tc.size, got, tc.want)
+		}
+	}
+}
+
+func TestResolveVisualizerRect(t *testing.T) {
+	cases := []struct {
+		name string
+		w, h int
+		pos  string
+		size string
+		want VisualizerRect
+	}{
+		{"full ignores position", 1920, 1080, "bottom", "full", VisualizerRect{0, 0, 1920, 1080}},
+		{"bottom compact-bar 1080p", 1920, 1080, "bottom", "compact-bar", VisualizerRect{384, 788, 1152, 238}},
+		{"top small 1080p", 1920, 1080, "top", "small", VisualizerRect{624, 54, 672, 378}},
+		{"bottom-left small 1080p", 1920, 1080, "bottom-left", "small", VisualizerRect{96, 648, 672, 378}},
+		{"bottom-right custom 1080p", 1920, 1080, "bottom-right", "600x200", VisualizerRect{1224, 826, 600, 200}},
+		{"oversized custom clamps inside canvas", 1920, 1080, "bottom-right", "1900x200", VisualizerRect{0, 826, 1900, 200}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveVisualizerRect(tc.w, tc.h, tc.pos, tc.size)
+			if got != tc.want {
+				t.Fatalf("ResolveVisualizerRect(%d,%d,%q,%q) = %+v, want %+v", tc.w, tc.h, tc.pos, tc.size, got, tc.want)
+			}
+			if got.X%2 != 0 || got.Y%2 != 0 || got.Width%2 != 0 || got.Height%2 != 0 {
+				t.Fatalf("expected even alignment, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestBuildPathDFilterComplexPositionAndSize(t *testing.T) {
+	t.Run("cqt bottom compact-bar pads before glow", func(t *testing.T) {
+		cfg := VisualizerConfig{
+			Preset:     "cqt",
+			Theme:      "studio-mint",
+			Resolution: Resolution1080p,
+			Position:   "bottom",
+			Size:       "compact-bar",
+			Glow:       true,
+			Brightness: 100,
+		}
+		fc, err := BuildPathDFilterComplex("", false, 60, cfg)
+		if err != nil {
+			t.Fatalf("BuildPathDFilterComplex failed: %v", err)
+		}
+		wantBox := "showcqt=s=1152x238:"
+		wantPad := "pad=1920:1080:384:788:black"
+		if !strings.Contains(fc, wantBox) || !strings.Contains(fc, wantPad) {
+			t.Fatalf("expected %q and %q in:\n%s", wantBox, wantPad, fc)
+		}
+		if strings.Index(fc, wantPad) > strings.Index(fc, "gblur=") {
+			t.Fatalf("expected pad before gblur so glow does not clip:\n%s", fc)
+		}
+	})
+
+	t.Run("ember custom size pads before built-in gblur", func(t *testing.T) {
+		cfg := VisualizerConfig{
+			Preset:     "ember",
+			Theme:      "oled-ember",
+			Resolution: Resolution1080p,
+			Position:   "bottom-left",
+			Size:       "800x240",
+			Glow:       true,
+			Brightness: 100,
+		}
+		fc, err := BuildPathDFilterComplex("", false, 60, cfg)
+		if err != nil {
+			t.Fatalf("BuildPathDFilterComplex failed: %v", err)
+		}
+		wantPad := "pad=1920:1080:96:786:black"
+		if !strings.Contains(fc, "showwaves=s=800x240:") || !strings.Contains(fc, wantPad) {
+			t.Fatalf("unexpected ember filtergraph:\n%s", fc)
+		}
+		if strings.Index(fc, wantPad) > strings.Index(fc, "gblur=") {
+			t.Fatalf("expected pad before gblur in ember:\n%s", fc)
+		}
+	})
+}

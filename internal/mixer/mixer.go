@@ -76,6 +76,8 @@ type ManifestLayer0 struct {
 	VisualizerSecondary  string        `json:"visualizerSecondary,omitempty"`
 	VisualizerBG         string        `json:"visualizerBg,omitempty"`
 	VisualizerResolution string        `json:"visualizerResolution,omitempty"`
+	VisualizerPosition   string        `json:"visualizerPosition,omitempty"`
+	VisualizerSize       string        `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool         `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int          `json:"visualizerBrightness,omitempty"`
 	FadeToBlack          time.Duration `json:"-"`
@@ -90,6 +92,8 @@ type manifestLayer0JSON struct {
 	VisualizerSecondary  string          `json:"visualizerSecondary,omitempty"`
 	VisualizerBG         string          `json:"visualizerBg,omitempty"`
 	VisualizerResolution string          `json:"visualizerResolution,omitempty"`
+	VisualizerPosition   string          `json:"visualizerPosition,omitempty"`
+	VisualizerSize       string          `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool           `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int            `json:"visualizerBrightness,omitempty"`
 	FadeToBlack          json.RawMessage `json:"fadeToBlack,omitempty"`
@@ -106,6 +110,8 @@ func (m ManifestLayer0) MarshalJSON() ([]byte, error) {
 		VisualizerSecondary:  m.VisualizerSecondary,
 		VisualizerBG:         m.VisualizerBG,
 		VisualizerResolution: m.VisualizerResolution,
+		VisualizerPosition:   m.VisualizerPosition,
+		VisualizerSize:       m.VisualizerSize,
 		VisualizerGlow:       m.VisualizerGlow,
 		VisualizerBrightness: m.VisualizerBrightness,
 	}
@@ -133,6 +139,8 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 	m.VisualizerSecondary = raw.VisualizerSecondary
 	m.VisualizerBG = raw.VisualizerBG
 	m.VisualizerResolution = raw.VisualizerResolution
+	m.VisualizerPosition = raw.VisualizerPosition
+	m.VisualizerSize = raw.VisualizerSize
 	m.VisualizerGlow = raw.VisualizerGlow
 	m.VisualizerBrightness = raw.VisualizerBrightness
 	m.FadeToBlack = 0
@@ -194,6 +202,8 @@ type Config struct {
 	VisualizerSecondary  string
 	VisualizerBG         string
 	VisualizerResolution string
+	VisualizerPosition   string
+	VisualizerSize       string
 	VisualizerGlow       bool
 	VisualizerBrightness int
 	FadeToBlack          time.Duration
@@ -224,6 +234,8 @@ func (c Config) VisualizerConfig() render.VisualizerConfig {
 		SecondaryColor: c.VisualizerSecondary,
 		BGColor:        c.VisualizerBG,
 		Resolution:     c.VisualizerResolution,
+		Position:       c.VisualizerPosition,
+		Size:           c.VisualizerSize,
 		Glow:           c.VisualizerGlow,
 		Brightness:     c.VisualizerBrightness,
 		FadeToBlack:    c.FadeToBlack,
@@ -836,6 +848,8 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 				SecondaryColor: l0.VisualizerSecondary,
 				BGColor:        l0.VisualizerBG,
 				Resolution:     l0.VisualizerResolution,
+				Position:       l0.VisualizerPosition,
+				Size:           l0.VisualizerSize,
 				Glow:           glow,
 				Brightness:     brightness,
 				FadeToBlack:    l0.FadeToBlack,
@@ -920,6 +934,12 @@ func applyManifestLayer0(cfg Config, l0 *ManifestLayer0) Config {
 		}
 		if strings.TrimSpace(l0.VisualizerResolution) != "" && (strings.TrimSpace(cfg.VisualizerResolution) == "" || cfg.VisualizerResolution == render.DefaultVisualizerResolution) {
 			cfg.VisualizerResolution = l0.VisualizerResolution
+		}
+		if strings.TrimSpace(l0.VisualizerPosition) != "" && (strings.TrimSpace(cfg.VisualizerPosition) == "" || cfg.VisualizerPosition == render.DefaultVisualizerPosition) {
+			cfg.VisualizerPosition = l0.VisualizerPosition
+		}
+		if strings.TrimSpace(l0.VisualizerSize) != "" && (strings.TrimSpace(cfg.VisualizerSize) == "" || cfg.VisualizerSize == render.DefaultVisualizerSize) {
+			cfg.VisualizerSize = l0.VisualizerSize
 		}
 		if l0.VisualizerGlow != nil {
 			cfg.VisualizerGlow = *l0.VisualizerGlow
@@ -1394,10 +1414,15 @@ func resolveTrackSegmentsWithMeta(
 		var segASSPath string
 		if cfg.OverlayTitles && tempDir != "" {
 			segASSPath = filepath.Join(tempDir, fmt.Sprintf("seg_%d.ass", i))
+			topAlign := layer0.Mode == render.Layer0Visualizer &&
+				layerMode != render.LayerFullscreen &&
+				!strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black") &&
+				render.VisualizerUsesTopTitleOverlay(layer0.Visualizer.Position, layer0.Visualizer.Size)
 			if err := subtitle.WriteSegmentASSWithOptions(segASSPath, tr.DisplayTitle, slotDur, subtitle.ASSOptions{
 				TitleDuration: cfg.TitleDuration,
 				FontName:      cfg.FontName,
 				DimTitles:     cfg.DimTitles,
+				TopAlign:      topAlign,
 			}); err != nil {
 				return render.Layer0Spec{}, nil, nil, "", err
 			}
@@ -1900,10 +1925,14 @@ func runPipeline(ctx context.Context, cfg Config, tracks []Track, artProbed bool
 		if cfg.OverlayTitles {
 			assPath = filepath.Join(tempDir, "titles.ass")
 			emitStep(sink, 4, 5, bounds.step4Start, math.Max(0, est.PointSec-time.Since(start).Seconds()), est.PointSec, fmt.Sprintf("Generating Title Overlays (.ass) at %s...", assPath))
+			topAlign := strings.TrimSpace(cfg.BG) == "" &&
+				!strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black") &&
+				render.VisualizerUsesTopTitleOverlay(cfg.VisualizerPosition, cfg.VisualizerSize)
 			if err := subtitle.WriteASSWithOptions(assPath, sched.Cues, sched.TotalDuration, subtitle.ASSOptions{
 				TitleDuration: cfg.TitleDuration,
 				FontName:      cfg.FontName,
 				DimTitles:     cfg.DimTitles,
+				TopAlign:      topAlign,
 			}); err != nil {
 				return err
 			}
