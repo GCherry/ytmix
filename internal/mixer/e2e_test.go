@@ -150,13 +150,13 @@ func TestE2EPipeline(t *testing.T) {
 		var stdout bytes.Buffer
 		var sawProgress bool
 		cliSink := NewCLITelemetry(&stdout, false)
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:   audioDir,
 			BG:         loopMP4,
 			Out:        outMP4,
 			Timestamps: tsPath,
 			Crossfade:  1.0,
-		}, func(ev TelemetryEvent) {
+		}}, func(ev TelemetryEvent) {
 			if ev.Kind == EventProgress {
 				sawProgress = true
 			}
@@ -175,7 +175,7 @@ func TestE2EPipeline(t *testing.T) {
 		outMP4 := filepath.Join(workDir, "out_path_b.mp4")
 		tsPath := filepath.Join(workDir, "timestamps_b.txt")
 		var stdout bytes.Buffer
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:      audioDir,
 			BG:            loopMP4,
 			Out:           outMP4,
@@ -184,7 +184,7 @@ func TestE2EPipeline(t *testing.T) {
 			OverlayTitles: true,
 			TitleDuration: 3,
 			FontName:      "Arial",
-		}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
 		if err != nil {
 			t.Fatalf("Path B Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -195,14 +195,14 @@ func TestE2EPipeline(t *testing.T) {
 		outMP4 := filepath.Join(workDir, "out_path_c.mp4")
 		tsPath := filepath.Join(workDir, "timestamps_c.txt")
 		var stdout bytes.Buffer
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:      audioDir,
 			BG:            bgPNG,
 			Out:           outMP4,
 			Timestamps:    tsPath,
 			OverlayTitles: true,
 			FontName:      "Arial",
-		}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
 		if err != nil {
 			t.Fatalf("Path C Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -215,12 +215,12 @@ func TestE2EPipeline(t *testing.T) {
 		var stdout bytes.Buffer
 		var sawProgress bool
 		cliSink := NewCLITelemetry(&stdout, false)
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:       audioDir,
 			Out:            outMP4,
 			Timestamps:     tsPath,
 			VisualizerGlow: true,
-		}, func(ev TelemetryEvent) {
+		}}, func(ev TelemetryEvent) {
 			if ev.Kind == EventProgress {
 				sawProgress = true
 			}
@@ -287,12 +287,12 @@ func TestE2EPipeline(t *testing.T) {
 		outMP4 := filepath.Join(workDir, "out_path_d_black.mp4")
 		tsPath := filepath.Join(workDir, "timestamps_d_black.txt")
 		var stdout bytes.Buffer
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:   audioDir,
 			Out:        outMP4,
 			Timestamps: tsPath,
 			Visualizer: "black",
-		}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
 		if err != nil {
 			t.Fatalf("Path D black Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -331,7 +331,7 @@ func TestE2EPipeline(t *testing.T) {
 		outMP4 := filepath.Join(workDir, "out_path_d_ember.mp4")
 		tsPath := filepath.Join(workDir, "timestamps_d_ember.txt")
 		var stdout bytes.Buffer
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:             audioDir,
 			Out:                  outMP4,
 			Timestamps:           tsPath,
@@ -343,7 +343,7 @@ func TestE2EPipeline(t *testing.T) {
 			OverlayTitles:        true,
 			DimTitles:            true,
 			FontName:             "Arial",
-		}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
 		if err != nil {
 			t.Fatalf("Path D ember Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -354,7 +354,7 @@ func TestE2EPipeline(t *testing.T) {
 		outMP4 := filepath.Join(workDir, "out_path_d_1440p.mp4")
 		tsPath := filepath.Join(workDir, "timestamps_d_1440p.txt")
 		var stdout bytes.Buffer
-		err := Run(ctx, Config{
+		err := Run(ctx, MixPlan{Config: Config{
 			AudioDir:             audioDir,
 			Out:                  outMP4,
 			Timestamps:           tsPath,
@@ -364,7 +364,7 @@ func TestE2EPipeline(t *testing.T) {
 			VisualizerGlow:       true,
 			OverlayTitles:        true,
 			FontName:             "Arial",
-		}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
 		if err != nil {
 			t.Fatalf("Path D 1440p waves Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -421,7 +421,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			}
 		}
 
-		tracks, err := ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
 		if err != nil {
 			t.Fatalf("ProbeTracksWithArt failed: %v", err)
 		}
@@ -460,7 +460,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 		var stdout bytes.Buffer
 		var sawProgress bool
 		cliSink := NewCLITelemetry(&stdout, false)
-		err = Run(ctx, cfg, func(ev TelemetryEvent) {
+		err = Run(ctx, MixPlan{Config: cfg}, func(ev TelemetryEvent) {
 			if ev.Kind == EventProgress {
 				sawProgress = true
 			}
@@ -561,7 +561,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			}
 		}
 
-		tracks, err := ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
 		if err != nil {
 			t.Fatalf("ProbeTracksWithArt failed: %v", err)
 		}
@@ -609,7 +609,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 		wantTimestamps := sched.Content
 
 		var stdout bytes.Buffer
-		if err := Run(ctx, cfg, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
+		if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
 			t.Fatalf("ID3/sidecar Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
 		media := assertOutputMP4WithDimensionsAndTimestamps(t, cfg.Out, cfg.Timestamps, 1920, 1080, sched.TotalDuration, wantTimestamps)
@@ -652,7 +652,7 @@ func TestE2ESegmentedAnimatedLoopAndBeatReactive(t *testing.T) {
 		}
 	}
 
-	tracks, err := ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+	tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
 	if err != nil {
 		t.Fatalf("ProbeTracksWithArt: %v", err)
 	}
@@ -675,7 +675,7 @@ func TestE2ESegmentedAnimatedLoopAndBeatReactive(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	if err := Run(ctx, cfg, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
+	if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
 		t.Fatalf("Run(--animate-loops --beat-reactive) failed: %v\nstdout:\n%s", err, stdout.String())
 	}
 

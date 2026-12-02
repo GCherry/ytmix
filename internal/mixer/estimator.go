@@ -44,16 +44,19 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 
 	cfg := req.Config
 	if !req.SkipFileValidation {
-		preparedCfg, pathKind, err := PreflightConfig(cfg, req.LookPath, false)
+		plan, err := BuildPlan(PlanInput{
+			Config:   cfg,
+			LookPath: req.LookPath,
+		})
 		if err != nil {
 			return render.MixEstimate{}, err
 		}
-		cfg = preparedCfg
+		cfg = plan.Config
 		if req.Path == "" {
-			req.Path = pathKind
+			req.Path = plan.Path
 		}
-		if pathKind == render.PathD && req.Runner != nil && (!isExecRunners(req.Runner, nil) || strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black")) {
-			if err := ValidateVisualizerFilters(ctx, cfg, req.Runner, nil); err != nil {
+		if plan.Path == render.PathD && req.Runner != nil && (!isExecRunners(req.Runner, nil) || strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black")) {
+			if err := plan.ValidateVisualizerFilters(ctx, req.Runner, nil); err != nil {
 				return render.MixEstimate{}, err
 			}
 		}
@@ -75,17 +78,18 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 	return est, nil
 }
 
-// EstimateConfig computes a pre-render wall-time estimate for cfg and tracks without mutating files.
+// EstimateConfig computes a pre-render wall-time estimate for plan and tracks without mutating files.
 func EstimateConfig(
 	ctx context.Context,
-	cfg Config,
+	plan MixPlan,
 	tracks []Track,
 	bgMeta *probe.BackgroundMeta,
 	lookPath func(string) (string, error),
 	runner CommandRunner,
 ) (render.MixEstimate, error) {
 	return EstimateTracks(ctx, EstimateRequest{
-		Config:   cfg,
+		Config:   plan.Config,
+		Path:     plan.Path,
 		Tracks:   tracks,
 		BGMeta:   bgMeta,
 		LookPath: lookPath,

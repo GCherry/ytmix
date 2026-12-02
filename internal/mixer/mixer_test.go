@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -136,10 +137,11 @@ func TestValidateConfig(t *testing.T) {
 			Out:        "mix.mp4",
 			Timestamps: "chapters.txt",
 		}
-		resCfg, pathKind, err := PreflightConfig(cfg, okLookPath, false)
+		plan, err := BuildPlan(PlanInput{Config: cfg, LookPath: okLookPath, PrepareOutputs: false})
 		if err != nil {
-			t.Fatalf("PreflightConfig(prepareOutputs=false) error: %v", err)
+			t.Fatalf("BuildPlan(prepareOutputs=false) error: %v", err)
 		}
+		resCfg, pathKind := plan.Config, plan.Path
 		if pathKind != render.PathA {
 			t.Fatalf("pathKind = %q, want %q", pathKind, render.PathA)
 		}
@@ -150,16 +152,21 @@ func TestValidateConfig(t *testing.T) {
 			t.Fatalf("expected outSub not created when prepareOutputs=false, err=%v", err)
 		}
 
-		resCfg, pathKind, err = PreflightConfig(Config{
-			BG:            bg,
-			OutDir:        outSub,
-			Out:           "mix.mp4",
-			Timestamps:    "chapters.txt",
-			OverlayTitles: true,
-		}, okLookPath, true)
+		plan, err = BuildPlan(PlanInput{
+			Config: Config{
+				BG:            bg,
+				OutDir:        outSub,
+				Out:           "mix.mp4",
+				Timestamps:    "chapters.txt",
+				OverlayTitles: true,
+			},
+			LookPath:       okLookPath,
+			PrepareOutputs: true,
+		})
 		if err != nil {
-			t.Fatalf("PreflightConfig(prepareOutputs=true) error: %v", err)
+			t.Fatalf("BuildPlan(prepareOutputs=true) error: %v", err)
 		}
+		resCfg, pathKind = plan.Config, plan.Path
 		if pathKind != render.PathB {
 			t.Fatalf("pathKind = %q, want %q", pathKind, render.PathB)
 		}
@@ -188,17 +195,17 @@ func TestProbeTracks(t *testing.T) {
 		if name != "ffprobe" {
 			return nil, errors.New("unexpected binary: " + name)
 		}
+		target := args[len(args)-1]
 		mu.Lock()
 		calls = append(calls, args)
 		mu.Unlock()
-		target := args[len(args)-1]
 		if strings.HasSuffix(target, "01 - First.mp3") {
 			return []byte(`{"format":{"duration":"125.500000","tags":{"TITLE":"  Dawn Horizon  "}}}`), nil
 		}
 		return []byte(`{"format":{"duration":"90.250000","tags":{}}}`), nil
 	}
 
-	tracks, err := ProbeTracks(context.Background(), dir, false, nil, stubRunner)
+	tracks, err := probe.ProbeTracks(context.Background(), dir, false, nil, stubRunner)
 	if err != nil {
 		t.Fatalf("ProbeTracks error: %v", err)
 	}
@@ -273,7 +280,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		sink := func(ev TelemetryEvent) {
 			events = append(events, ev)
 		}
-		if err := Run(context.Background(), cfg, sink, okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, sink, okLookPath, runner, nil); err != nil {
 			t.Fatalf("Run Path A error: %v", err)
 		}
 
@@ -367,7 +374,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), cfg, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
 			t.Fatalf("Run Path B error: %v", err)
 		}
 		if len(renderArgs) == 0 {
@@ -413,7 +420,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var events []TelemetryEvent
-		if err := Run(context.Background(), cfg, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
 			t.Fatalf("Run Path C error: %v", err)
 		}
 		joined := strings.Join(lastStreamArgs, " ")
@@ -467,7 +474,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 			t.Fatal("runner should not be invoked when context is cancelled")
 			return nil, nil
 		}
-		if err := Run(ctx, cfg, nil, okLookPath, runner, nil); !errors.Is(err, context.Canceled) {
+		if err := Run(ctx, MixPlan{Config: cfg}, nil, okLookPath, runner, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got: %v", err)
 		}
 	})
@@ -519,7 +526,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), cfg, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
 			t.Fatalf("Run Path D error: %v", err)
 		}
 		if len(renderArgs) == 0 {
@@ -556,7 +563,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 			}
 			return nil, nil
 		}
-		err := Run(context.Background(), cfg, nil, okLookPath, runner, nil)
+		err := Run(context.Background(), MixPlan{Config: cfg}, nil, okLookPath, runner, nil)
 		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
 			t.Fatalf("expected missing a3dscope error, got: %v", err)
 		}
@@ -651,7 +658,7 @@ func TestFormatEstimateHelpers(t *testing.T) {
 	})
 
 	t.Run("FormatEstimateReport covers Path A, Path C, and calibrated Path D", func(t *testing.T) {
-		repA := FormatEstimateReport(Config{BG: "/tmp/loop.mp4", Crossfade: 2.5}, 4, render.MixEstimate{
+		repA := FormatEstimateReport(MixPlan{Config: Config{BG: "/tmp/loop.mp4", Crossfade: 2.5}}, 4, render.MixEstimate{
 			Path:            render.PathA,
 			EncoderName:     "libx264",
 			MixDurationSec:  360,
@@ -674,7 +681,7 @@ func TestFormatEstimateHelpers(t *testing.T) {
 			}
 		}
 
-		repC := FormatEstimateReport(Config{BG: "cover.png", OverlayTitles: true}, 2, render.MixEstimate{
+		repC := FormatEstimateReport(MixPlan{Config: Config{BG: "cover.png", OverlayTitles: true}}, 2, render.MixEstimate{
 			Path:           render.PathC,
 			EncoderName:    "libx264",
 			MixDurationSec: 90,
@@ -719,7 +726,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			return []byte(`{"format":{"duration":"8.250000","tags":{}}}`), nil
 		}
 
-		tracks, err := ProbeTrackFiles(context.Background(), []string{pZ, pA}, stubRunner)
+		tracks, err := probe.ProbeTrackFiles(context.Background(), []string{pZ, pA}, stubRunner)
 		if err != nil {
 			t.Fatalf("ProbeTrackFiles error: %v", err)
 		}
@@ -733,7 +740,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			t.Fatalf("unexpected tracks[1]: %+v", tracks[1])
 		}
 
-		namedTracks, err := ProbeNamedTrackFiles(context.Background(), []NamedTrackFile{
+		namedTracks, err := probe.ProbeNamedTrackFiles(context.Background(), []NamedTrackFile{
 			{Path: pZ, FileName: "09 - Custom Upload Name.mp3"},
 		}, stubRunner)
 		if err != nil {
@@ -776,7 +783,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := RunWithTracks(context.Background(), cfg, tracks, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
 			t.Fatalf("RunWithTracks error: %v", err)
 		}
 
@@ -819,7 +826,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return nil, nil
 		}
-		if err := RunWithTracks(context.Background(), cfg, tracks, nil, okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner, nil); err != nil {
 			t.Fatalf("RunWithTracks error: %v", err)
 		}
 		tsBytes, err := os.ReadFile(tsPath)
@@ -834,7 +841,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 	t.Run("RunWithTracks rejects empty Track slice", func(t *testing.T) {
 		workDir, _, bgPath := setupStubMixWorkspace(t, "cover.png")
 		cfg := Config{BG: bgPath, Out: filepath.Join(workDir, "out.mp4"), Timestamps: filepath.Join(workDir, "ts.txt")}
-		err := RunWithTracks(context.Background(), cfg, nil, nil, okLookPath, func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+		err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, nil, nil, okLookPath, func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return nil, nil
 		}, nil)
 		if err == nil {
@@ -867,7 +874,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			return nil, nil
 		}
 
-		est, err := EstimateConfig(context.Background(), cfg, tracks, nil, okLookPath, runner)
+		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner)
 		if err != nil {
 			t.Fatalf("EstimateConfig error: %v", err)
 		}
@@ -895,7 +902,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			}
 			return nil
 		}
-		if err := RunWithTracks(context.Background(), cfg, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
 			t.Fatalf("RunWithTracks long Path A error: %v", err)
 		}
 
@@ -1118,7 +1125,7 @@ func TestResolveAndPrepareOutputTargets(t *testing.T) {
 			Out:        workDir,
 			Timestamps: filepath.Join(workDir, "ts.txt"),
 		}
-		if err := Run(context.Background(), badCfg, nil, okLookPath, runner, nil); err == nil {
+		if err := Run(context.Background(), MixPlan{Config: badCfg}, nil, okLookPath, runner, nil); err == nil {
 			t.Fatal("expected upfront error for directory --out")
 		}
 		if probeCalled.Load() {
@@ -1134,7 +1141,7 @@ func TestResolveAndPrepareOutputTargets(t *testing.T) {
 			Timestamps: "chapters.txt",
 		}
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), goodCfg, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: goodCfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
 			t.Fatalf("Run with OutDir error: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(outDir, "chapters.txt")); err != nil {
@@ -1248,7 +1255,8 @@ func TestTrackMediaValidationAndPreflight(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		resCfg, pathKind, err := PreflightConfig(Config{TrackMedia: manifestPath}, okLookPath, false)
+		plan, err := BuildPlan(PlanInput{Config: Config{TrackMedia: manifestPath}, LookPath: okLookPath})
+		resCfg, pathKind := plan.Config, plan.Path
 		if err != nil {
 			t.Fatalf("PreflightConfig manifest error: %v", err)
 		}
@@ -1256,7 +1264,8 @@ func TestTrackMediaValidationAndPreflight(t *testing.T) {
 			t.Fatalf("unexpected preflight result: cfg=%+v path=%q", resCfg, pathKind)
 		}
 
-		offCfg, _, err := PreflightConfig(Config{TrackMedia: "off"}, okLookPath, false)
+		offPlan, err := BuildPlan(PlanInput{Config: Config{TrackMedia: "off"}, LookPath: okLookPath})
+		offCfg := offPlan.Config
 		if err != nil {
 			t.Fatalf("PreflightConfig off error: %v", err)
 		}
@@ -1623,7 +1632,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 			TrackTransition: "dip",
 		}
 
-		est, err := EstimateConfig(context.Background(), cfg, tracks, nil, okLookPath, runner)
+		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner)
 		if err != nil {
 			t.Fatalf("EstimateConfig segmented error: %v", err)
 		}
@@ -1632,7 +1641,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 		}
 
 		var events []TelemetryEvent
-		if err := RunWithTracks(context.Background(), cfg, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
 			t.Fatalf("RunWithTracks segmented error: %v", err)
 		}
 
@@ -1680,7 +1689,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 			return nil, nil
 		}
 		var events []TelemetryEvent
-		if err := Run(context.Background(), cfg, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
 			t.Fatalf("Run TrackMedia=off error: %v", err)
 		}
 		if sawSegConcat {

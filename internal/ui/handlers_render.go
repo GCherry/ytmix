@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/subtitle"
 )
@@ -87,7 +88,7 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 
 	localAllowed := s.localPathsAllowed(r)
-	bgMode, err := resolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
+	bgMode, err := mixer.ResolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -167,25 +168,6 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	maxFadeMinutes := float64(math.MaxInt64) / float64(time.Minute)
-	if math.IsNaN(req.FadeToBlackMinutes) || math.IsInf(req.FadeToBlackMinutes, 0) || req.FadeToBlackMinutes < 0 || req.FadeToBlackMinutes > maxFadeMinutes {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("fadeToBlackMinutes must be between 0 and %g (got %v)", maxFadeMinutes, req.FadeToBlackMinutes))
-		return
-	}
-	vizGlow := true
-	if req.VisualizerGlow != nil {
-		vizGlow = *req.VisualizerGlow
-	}
-	vizBrightness := render.DefaultVisualizerBrightness
-	if req.VisualizerBrightness != nil {
-		vizBrightness = *req.VisualizerBrightness
-		if vizBrightness < render.MinVisualizerBrightness || vizBrightness > render.MaxVisualizerBrightness {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("visualizerBrightness must be between %d and %d (got %d)", render.MinVisualizerBrightness, render.MaxVisualizerBrightness, vizBrightness))
-			return
-		}
-	}
-	fadeToBlack := time.Duration(math.Round(req.FadeToBlackMinutes * float64(time.Minute)))
-
 	var safeAudioDir string
 	if localAllowed && strings.TrimSpace(req.AudioDir) != "" {
 		safeAudioDir, err = s.resolveAllowedPath(req.AudioDir, true)
@@ -208,9 +190,9 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if localAllowed && safeAudioDir != "" {
 		if resolveIsSegmented(req.Segmented, req.TrackOverrides, nil) {
-			tracks, err = mixer.ProbeTracksWithArt(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
+			tracks, err = probe.ProbeTracksWithArt(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
 		} else {
-			tracks, err = mixer.ProbeTracks(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
+			tracks, err = probe.ProbeTracks(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
 		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -218,17 +200,6 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		writeError(w, http.StatusBadRequest, "sessionId and trackIds are required (probe Tracks first)")
-		return
-	}
-
-	if strings.TrimSpace(req.TrackTransition) != "" {
-		if _, err := render.ValidateTrackTransition(render.TrackTransition(req.TrackTransition)); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if _, err := mixer.ValidateTrackMediaLayout(req.TrackMediaLayout); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -293,64 +264,69 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		tsName = sanitizeBaseName(tsPath, s.cfg.Timestamps)
 	}
 
-	fontName := strings.TrimSpace(req.FontName)
-	if fontName == "" {
-		fontName = "Arial"
-	}
-
-	mixCfg := mixer.Config{
-		AudioDir:             safeAudioDir,
-		BG:                   bgPath,
-		Out:                  outPath,
-		Timestamps:           tsPath,
-		Crossfade:            req.Crossfade,
-		Normalize:            req.Normalize,
-		OverlayTitles:        req.OverlayTitles,
-		TitleDuration:        req.TitleDuration,
-		FontName:             fontName,
-		Shuffle:              req.Shuffle,
-		Visualizer:           effectiveVisualizer,
-		VisualizerTheme:      req.VisualizerTheme,
-		VisualizerPrimary:    req.VisualizerPrimary,
-		VisualizerSecondary:  req.VisualizerSecondary,
-		VisualizerBG:         req.VisualizerBG,
-		VisualizerResolution: req.VisualizerResolution,
-		VisualizerPosition:   req.VisualizerPosition,
-		VisualizerSize:       req.VisualizerSize,
-		VisualizerGlow:       vizGlow,
-		VisualizerBrightness: vizBrightness,
-		FadeToBlack:          fadeToBlack,
-		DimTitles:            req.DimTitles,
-		TrackMedia:           trackMediaMode,
-		TrackMediaLayout:     req.TrackMediaLayout,
-		TrackTransition:      req.TrackTransition,
-		TrackOverrides:       trackOverrides,
-		Segmented:            isSegmented,
-		BeatReactive:         req.BeatReactive,
-		MotionSubtlety:       req.MotionSubtlety,
-	}
-
-	preparedCfg, pathKind, err := mixer.PreflightConfig(mixCfg, s.cfg.LookPath, false)
+	plan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config: mixer.Config{
+			AudioDir:             safeAudioDir,
+			BG:                   bgPath,
+			Out:                  outPath,
+			Timestamps:           tsPath,
+			Crossfade:            req.Crossfade,
+			Normalize:            req.Normalize,
+			OverlayTitles:        req.OverlayTitles,
+			TitleDuration:        req.TitleDuration,
+			FontName:             req.FontName,
+			Shuffle:              req.Shuffle,
+			Visualizer:           effectiveVisualizer,
+			VisualizerTheme:      req.VisualizerTheme,
+			VisualizerPrimary:    req.VisualizerPrimary,
+			VisualizerSecondary:  req.VisualizerSecondary,
+			VisualizerBG:         req.VisualizerBG,
+			VisualizerResolution: req.VisualizerResolution,
+			VisualizerPosition:   req.VisualizerPosition,
+			VisualizerSize:       req.VisualizerSize,
+			DimTitles:            req.DimTitles,
+			TrackMedia:           trackMediaMode,
+			TrackMediaLayout:     req.TrackMediaLayout,
+			TrackTransition:      req.TrackTransition,
+			TrackOverrides:       trackOverrides,
+			Segmented:            isSegmented,
+			BeatReactive:         req.BeatReactive,
+			MotionSubtlety:       req.MotionSubtlety,
+		},
+		BGMode:                bgMode,
+		Layer0Mode:            req.Layer0Mode,
+		VisualizerGlow:        req.VisualizerGlow,
+		DefaultVisualizerGlow: true,
+		VisualizerBrightness:  req.VisualizerBrightness,
+		FadeToBlackMinutes:    &req.FadeToBlackMinutes,
+		Segmented:             &isSegmented,
+		LookPath:              s.cfg.LookPath,
+		PrepareOutputs:        false,
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	pathKind := plan.Path
 	if pathKind == render.PathD {
-		if err := mixer.ValidateVisualizerFilters(r.Context(), preparedCfg, s.cfg.Runner, s.detectFilters(r.Context())); err != nil {
+		if err := plan.ValidateVisualizerFilters(r.Context(), s.cfg.Runner, s.detectFilters(r.Context())); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	if localAllowed {
-		preparedCfg, err = mixer.PrepareOutputTargets(preparedCfg)
+		preparedCfg, err := mixer.PrepareOutputTargets(plan.Config)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		plan.Config = preparedCfg
+		plan.OutPath = preparedCfg.Out
+		plan.TimestampsPath = preparedCfg.Timestamps
+		plan.OutputsPrepared = true
 	}
-	mixCfg = preparedCfg
-	outPath = preparedCfg.Out
-	tsPath = preparedCfg.Timestamps
+	outPath = plan.OutPath
+	tsPath = plan.TimestampsPath
 
 	jobID, err := newOpaqueID("job")
 	if err != nil {
@@ -374,37 +350,15 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 	keepJobDir = true
 
 	s.wg.Go(func() {
-		s.runRenderJob(jobCtx, job, mixCfg, tracks)
+		s.runRenderJob(jobCtx, job, plan, tracks)
 	})
 
 	writeJSON(w, http.StatusAccepted, renderStartResponse{
 		JobID:         jobID,
 		RenderingPath: string(pathKind),
 		EventsURL:     fmt.Sprintf("/api/render/%s/events", jobID),
-		Segmented:     mixCfg.Segmented,
+		Segmented:     plan.Segmented,
 	})
-}
-
-func resolveEffectiveBGMode(bgModeRaw, layer0ModeRaw string) (string, error) {
-	bgMode := strings.ToLower(strings.TrimSpace(bgModeRaw))
-	switch bgMode {
-	case "", "black", "upload", "local", "visualizer":
-	default:
-		return "", fmt.Errorf("unsupported bgMode %q (expected black, upload, local, or visualizer)", bgModeRaw)
-	}
-	l0Mode := strings.ToLower(strings.TrimSpace(layer0ModeRaw))
-	switch l0Mode {
-	case "", "black", "upload", "local", "visualizer":
-	default:
-		return "", fmt.Errorf("unsupported layer0Mode %q (expected black, upload, local, or visualizer)", layer0ModeRaw)
-	}
-	if bgMode != "" && l0Mode != "" && bgMode != l0Mode {
-		return "", fmt.Errorf("conflicting bgMode %q and layer0Mode %q", bgModeRaw, layer0ModeRaw)
-	}
-	if l0Mode != "" {
-		return l0Mode, nil
-	}
-	return bgMode, nil
 }
 
 func hasSessionMediaOverrides(media []sessionTrackMedia) bool {
@@ -907,7 +861,7 @@ func (s *Server) parseRenderRequest(w http.ResponseWriter, r *http.Request, jobD
 	return req, bgPath, http.StatusOK, nil
 }
 
-func (s *Server) runRenderJob(ctx context.Context, job *renderJob, cfg mixer.Config, tracks []mixer.Track) {
+func (s *Server) runRenderJob(ctx context.Context, job *renderJob, plan mixer.MixPlan, tracks []mixer.Track) {
 	defer s.store.releaseActive(job.id)
 	defer job.cancel()
 
@@ -980,7 +934,7 @@ func (s *Server) runRenderJob(ctx context.Context, job *renderJob, cfg mixer.Con
 		}
 	}
 
-	err := mixer.RunWithTracks(ctx, cfg, tracks, sink, s.cfg.LookPath, s.cfg.Runner, s.cfg.StreamRunner)
+	err := mixer.RunWithTracks(ctx, plan, tracks, sink, s.cfg.LookPath, s.cfg.Runner, s.cfg.StreamRunner)
 	if err != nil {
 		job.finish(jobFailed, err.Error(), "error", map[string]any{
 			"jobId":   job.id,
