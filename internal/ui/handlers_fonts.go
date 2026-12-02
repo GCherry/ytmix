@@ -67,5 +67,5 @@ func (s *Server) handleBundledFontFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = w.Write(data) // #nosec G705 -- static allowlisted font/ttf bytes from embed.FS with X-Content-Type-Options: nosniff
 }
