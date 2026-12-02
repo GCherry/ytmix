@@ -1771,6 +1771,7 @@
       if (allowZero ? (pct < 0 || pct > 100) : (pct <= 0 || pct > 100)) return null;
       return Math.round((canvasDim * pct) / 100);
     }
+    if (!/^-?\d+$/.test(tok)) return null;
     const v = parseInt(tok, 10);
     if (Number.isNaN(v)) return null;
     return v;

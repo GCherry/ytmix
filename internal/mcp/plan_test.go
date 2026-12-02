@@ -764,10 +764,49 @@ func TestPlanMixTrackMedia(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected properties type: %T", schema["properties"])
 		}
-		for _, key := range []string{"trackMedia", "manifest", "trackMediaLayout", "trackTransition", "trackOverrides"} {
+		for _, key := range []string{"trackMedia", "manifest", "trackMediaLayout", "artCardPosition", "artCardSize", "trackTransition", "trackOverrides"} {
 			if _, exists := props[key]; !exists {
 				t.Fatalf("plan_mix schema missing property %q", key)
 			}
+		}
+	})
+
+	t.Run("plan_mix accepts valid and rejects invalid artCardPosition/artCardSize", func(t *testing.T) {
+		okReq, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "plan_mix",
+				"arguments": map[string]any{
+					"tracks":           []map[string]any{{"fileName": "01_intro.mp3", "durationSec": 120}},
+					"trackMedia":       "auto",
+					"trackMediaLayout": "card",
+					"artCardPosition":  "10%,15%",
+					"artCardSize":      "35%x50%",
+				},
+			},
+		})
+		okResp := reg.HandleMessage(context.Background(), okReq)
+		if strings.Contains(string(okResp), `"error"`) {
+			t.Fatalf("expected plan_mix to accept valid artCardPosition/artCardSize, got: %s", string(okResp))
+		}
+
+		badReq, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "plan_mix",
+				"arguments": map[string]any{
+					"tracks":          []map[string]any{{"fileName": "01_intro.mp3", "durationSec": 120}},
+					"artCardPosition": "nowhere",
+				},
+			},
+		})
+		badResp := reg.HandleMessage(context.Background(), badReq)
+		if !strings.Contains(string(badResp), `"error"`) {
+			t.Fatalf("expected plan_mix to reject invalid artCardPosition, got: %s", string(badResp))
 		}
 	})
 

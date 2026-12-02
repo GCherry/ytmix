@@ -325,7 +325,27 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 				return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
 			}
 		}
+		canvasW, canvasH := 1920, 1080
+		if resSpec, ok := render.LookupResolution(l0.VisualizerResolution); ok {
+			canvasW, canvasH = resSpec.Width, resSpec.Height
+		}
+		if _, _, _, normPos, err := render.ParseArtCardPosition(l0.ArtCardPosition, canvasW, canvasH); err != nil {
+			return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
+		} else if _, _, _, _, err := render.ParseArtCardSize(l0.ArtCardSize, normPos, canvasW, canvasH); err != nil {
+			return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
+		}
 		manifest.Layer0 = &l0
+	}
+
+	manifestCanvasW, manifestCanvasH := 1920, 1080
+	defaultArtPos := render.DefaultArtCardPosition
+	if manifest.Layer0 != nil {
+		if resSpec, ok := render.LookupResolution(manifest.Layer0.VisualizerResolution); ok {
+			manifestCanvasW, manifestCanvasH = resSpec.Width, resSpec.Height
+		}
+		if strings.TrimSpace(manifest.Layer0.ArtCardPosition) != "" {
+			defaultArtPos = manifest.Layer0.ArtCardPosition
+		}
 	}
 
 	seenFiles := make(map[string]struct{}, len(manifest.Tracks))
@@ -346,6 +366,19 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 		mode, err := resolveManifestEntryLayerMode(entry)
 		if err != nil {
 			return TrackMediaManifest{}, err
+		}
+		entryArtPos := defaultArtPos
+		if strings.TrimSpace(entry.ArtCardPosition) != "" {
+			_, _, _, parsedPos, err := render.ParseArtCardPosition(entry.ArtCardPosition, manifestCanvasW, manifestCanvasH)
+			if err != nil {
+				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
+			}
+			entryArtPos = parsedPos
+		}
+		if strings.TrimSpace(entry.ArtCardSize) != "" {
+			if _, _, _, _, err := render.ParseArtCardSize(entry.ArtCardSize, entryArtPos, manifestCanvasW, manifestCanvasH); err != nil {
+				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
+			}
 		}
 		mediaRef := strings.TrimSpace(entry.Media)
 		if mediaRef != "" {
