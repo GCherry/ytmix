@@ -61,6 +61,9 @@ type sessionState struct {
 	tracks           map[string]mixer.Track
 	trackMedia       map[string]sessionTrackMedia
 	order            []string
+	nextTrackSeq     int
+	nextFileSeq      int
+	uploadedBytes    int64
 }
 
 type sseEvent struct {
@@ -297,6 +300,69 @@ func (st *jobStore) resolveTrackWithDir(sessionID, trackID string) (mixer.Track,
 		return mixer.Track{}, "", "", fmt.Errorf("unknown trackId %q in session", trackID)
 	}
 	return tr, sess.source, sess.tempDir, nil
+}
+
+func (st *jobStore) prepareUploadAppend(sessionID string, maxUploadBytes int64) (tempDir string, remainingBytes int64, status int, err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[sessionID]
+	if !ok {
+		return "", 0, 404, errors.New("unknown or expired sessionId; re-probe Tracks first")
+	}
+	if sess.source != "upload" {
+		return "", 0, 400, errors.New("cannot append uploaded Tracks to a local folder session")
+	}
+	if sess.tempDir == "" {
+		return "", 0, 500, errors.New("upload session workspace unavailable")
+	}
+	remaining := maxUploadBytes - sess.uploadedBytes
+	if remaining <= 0 {
+		return "", 0, 413, fmt.Errorf("session upload limit (%d bytes) exceeded", maxUploadBytes)
+	}
+	return sess.tempDir, remaining, 200, nil
+}
+
+func (st *jobStore) nextUploadFileName(sessionID string) (string, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[sessionID]
+	if !ok {
+		return "", errors.New("unknown or expired sessionId; re-probe Tracks first")
+	}
+	sess.nextFileSeq++
+	return fmt.Sprintf("track_%04d.mp3", sess.nextFileSeq), nil
+}
+
+func (st *jobStore) appendUploadTracks(sessionID string, tracks []mixer.Track, addedBytes int64, maxUploadBytes int64, buildMedia func(mixer.Track) sessionTrackMedia) ([]string, int, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess, ok := st.sessions[sessionID]
+	if !ok {
+		return nil, 404, errors.New("unknown or expired sessionId; re-probe Tracks first")
+	}
+	if sess.source != "upload" {
+		return nil, 400, errors.New("cannot append uploaded Tracks to a local folder session")
+	}
+	if maxUploadBytes > 0 && sess.uploadedBytes+addedBytes > maxUploadBytes {
+		return nil, 413, fmt.Errorf("session upload limit (%d bytes) exceeded", maxUploadBytes)
+	}
+	if sess.tracks == nil {
+		sess.tracks = make(map[string]mixer.Track, len(tracks))
+	}
+	if sess.trackMedia == nil {
+		sess.trackMedia = make(map[string]sessionTrackMedia, len(tracks))
+	}
+	addedIDs := make([]string, 0, len(tracks))
+	for _, tr := range tracks {
+		sess.nextTrackSeq++
+		tid := fmt.Sprintf("trk_%d", sess.nextTrackSeq)
+		sess.tracks[tid] = tr
+		sess.order = append(sess.order, tid)
+		sess.trackMedia[tid] = buildMedia(tr)
+		addedIDs = append(addedIDs, tid)
+	}
+	sess.uploadedBytes += addedBytes
+	return addedIDs, 200, nil
 }
 
 func (st *jobStore) ensureSessionTempDir(sessionID string) (string, error) {

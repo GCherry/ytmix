@@ -43,10 +43,10 @@ func TestVisualizerCatalogAndValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("ListThemes returns all 7 themes cleanly", func(t *testing.T) {
+	t.Run("ListThemes returns all 12 themes cleanly", func(t *testing.T) {
 		themes := ListThemes()
-		if len(themes) != 7 {
-			t.Fatalf("expected 7 themes, got %d", len(themes))
+		if len(themes) != 12 {
+			t.Fatalf("expected 12 themes, got %d", len(themes))
 		}
 		seen := make(map[string]bool, len(themes))
 		for _, th := range themes {
@@ -56,6 +56,11 @@ func TestVisualizerCatalogAndValidation(t *testing.T) {
 			seen[th.ID] = true
 			if _, ok := LookupTheme(strings.ToUpper(th.ID)); !ok {
 				t.Fatalf("LookupTheme failed for %q", th.ID)
+			}
+		}
+		for _, wantID := range []string{"gold-white", "summer-vibe", "fall-vibe", "winter-vibe", "spring-vibe"} {
+			if !seen[wantID] {
+				t.Fatalf("expected built-in theme %q in ListThemes()", wantID)
 			}
 		}
 	})
@@ -124,6 +129,10 @@ func TestVisualizerCatalogAndValidation(t *testing.T) {
 			{"brightness 101 above max", VisualizerConfig{Brightness: 101}, "--visualizer-brightness"},
 			{"brightness negative", VisualizerConfig{Brightness: -5}, "--visualizer-brightness"},
 			{"negative fade-to-black", VisualizerConfig{FadeToBlack: -1 * time.Second}, "--fade-to-black"},
+			{"invalid primary short hex", VisualizerConfig{PrimaryColor: "#FFF"}, "--visualizer-primary"},
+			{"invalid primary non-hex", VisualizerConfig{PrimaryColor: "#GGGGGG"}, "--visualizer-primary"},
+			{"invalid secondary named", VisualizerConfig{SecondaryColor: "red"}, "--visualizer-secondary"},
+			{"invalid bg length", VisualizerConfig{BGColor: "#12345"}, "--visualizer-bg"},
 		} {
 			t.Run(bad.name, func(t *testing.T) {
 				_, err := ValidateVisualizerConfig(bad.cfg)
@@ -138,6 +147,78 @@ func TestVisualizerCatalogAndValidation(t *testing.T) {
 			if err != nil || norm.Brightness != validB {
 				t.Fatalf("Brightness=%d unexpected: norm=%+v err=%v", validB, norm, err)
 			}
+		}
+
+		normCustom, err := ValidateVisualizerConfig(VisualizerConfig{
+			Theme:          "gold-white",
+			PrimaryColor:   " #000000 ",
+			SecondaryColor: "ffffff",
+			BGColor:        "#1a2b3c",
+		})
+		if err != nil {
+			t.Fatalf("ValidateVisualizerConfig(custom hex) error: %v", err)
+		}
+		if normCustom.PrimaryColor != "#000000" || normCustom.SecondaryColor != "#FFFFFF" || normCustom.BGColor != "#1A2B3C" {
+			t.Fatalf("unexpected normalized custom colors: %+v", normCustom)
+		}
+	})
+}
+
+func TestResolveThemeCustomColors(t *testing.T) {
+	t.Run("no overrides preserves base preset", func(t *testing.T) {
+		th := ResolveTheme(VisualizerConfig{Theme: "summer-vibe"})
+		if th.ID != "summer-vibe" || th.Primary != "#FACC15" || th.Secondary != "#FF6B6B" || th.BG != "#081116" {
+			t.Fatalf("unexpected base theme: %+v", th)
+		}
+	})
+
+	t.Run("partial override inherits unset channels from base preset", func(t *testing.T) {
+		th := ResolveTheme(VisualizerConfig{
+			Theme:        "gold-white",
+			PrimaryColor: "ff55aa",
+		})
+		if th.ID != "custom" || th.Name != "Custom" {
+			t.Fatalf("expected custom identity, got ID=%q Name=%q", th.ID, th.Name)
+		}
+		if th.Primary != "#FF55AA" || th.primaryHex != "0xFF55AA" || th.r != 255 || th.g != 85 || th.b != 170 {
+			t.Fatalf("unexpected primary fields: %+v", th)
+		}
+		if th.Glow != "rgba(255, 85, 170, 0.45)" {
+			t.Fatalf("expected derived Glow, got %q", th.Glow)
+		}
+		if th.Secondary != "#EAB308" || th.BG != "#0C0B09" {
+			t.Fatalf("expected inherited Secondary/BG from gold-white, got Secondary=%q BG=%q", th.Secondary, th.BG)
+		}
+		if th.spectrumColor != "intensity" {
+			t.Fatalf("expected spectrumColor=intensity for custom theme, got %q", th.spectrumColor)
+		}
+	})
+
+	t.Run("full override propagates to FFmpeg filtergraph and pure-Go renderer", func(t *testing.T) {
+		cfg := VisualizerConfig{
+			Preset:         "bars",
+			Theme:          "studio-mint",
+			PrimaryColor:   "#FF55AA",
+			SecondaryColor: "#55FFAA",
+			BGColor:        "#050510",
+		}
+		fc, err := BuildPathDFilterComplex("", false, 60, cfg)
+		if err != nil {
+			t.Fatalf("BuildPathDFilterComplex error: %v", err)
+		}
+		if !strings.Contains(fc, "colors=0xFF55AA|0x55FFAA") {
+			t.Fatalf("expected custom colors in filter_complex, got: %s", fc)
+		}
+
+		r := newVisualizerRenderer(cfg, 64, 36)
+		if r.priCol.R != 0xFF || r.priCol.G != 0x55 || r.priCol.B != 0xAA {
+			t.Fatalf("unexpected renderer priCol: %+v", r.priCol)
+		}
+		if r.secCol.R != 0x55 || r.secCol.G != 0xFF || r.secCol.B != 0xAA {
+			t.Fatalf("unexpected renderer secCol: %+v", r.secCol)
+		}
+		if r.bgCol.R != 0x05 || r.bgCol.G != 0x05 || r.bgCol.B != 0x10 {
+			t.Fatalf("unexpected renderer bgCol: %+v", r.bgCol)
 		}
 	})
 }

@@ -52,10 +52,7 @@ func newVisualizerRenderer(cfg VisualizerConfig, width, height int) *visualizerR
 	if err != nil {
 		normCfg = DefaultVisualizerConfig()
 	}
-	theme, ok := LookupTheme(normCfg.Theme)
-	if !ok {
-		theme, _ = LookupTheme(DefaultVisualizerTheme)
-	}
+	theme := ResolveTheme(normCfg)
 	spec, _ := LookupVisualizer(normCfg.Preset)
 	rect := ResolveVisualizerRect(width, height, normCfg.Position, normCfg.Size)
 	isSubRect := rect.X != 0 || rect.Y != 0 || rect.Width != width || rect.Height != height

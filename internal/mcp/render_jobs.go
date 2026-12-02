@@ -158,6 +158,9 @@ type startRenderArgs struct {
 	Shuffle              bool                 `json:"shuffle"`
 	Visualizer           string               `json:"visualizer"`
 	VisualizerTheme      string               `json:"visualizerTheme"`
+	VisualizerPrimary    string               `json:"visualizerPrimary"`
+	VisualizerSecondary  string               `json:"visualizerSecondary"`
+	VisualizerBG         string               `json:"visualizerBg"`
 	VisualizerResolution string               `json:"visualizerResolution"`
 	VisualizerPosition   string               `json:"visualizerPosition"`
 	VisualizerSize       string               `json:"visualizerSize"`
@@ -522,6 +525,18 @@ func startRenderToolDefinition() Tool {
 		"visualizerTheme": map[string]any{
 			"type":        "string",
 			"description": "Path D Color Theme ID (default studio-mint).",
+		},
+		"visualizerPrimary": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D primary hex color (e.g. #3EE6B5) overriding visualizerTheme.",
+		},
+		"visualizerSecondary": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D secondary hex color (e.g. #E8BE5A) overriding visualizerTheme.",
+		},
+		"visualizerBg": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D background hex color (e.g. #0B0C0D) overriding visualizerTheme.",
 		},
 		"visualizerResolution": map[string]any{
 			"type":        "string",
@@ -996,6 +1011,9 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		Shuffle:              in.Shuffle,
 		Visualizer:           viz,
 		VisualizerTheme:      in.VisualizerTheme,
+		VisualizerPrimary:    in.VisualizerPrimary,
+		VisualizerSecondary:  in.VisualizerSecondary,
+		VisualizerBG:         in.VisualizerBG,
 		VisualizerResolution: in.VisualizerResolution,
 		VisualizerPosition:   in.VisualizerPosition,
 		VisualizerSize:       in.VisualizerSize,

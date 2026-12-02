@@ -37,6 +37,9 @@ type renderConfigRequest struct {
 	Shuffle              bool               `json:"shuffle"`
 	Visualizer           string             `json:"visualizer"`
 	VisualizerTheme      string             `json:"visualizerTheme"`
+	VisualizerPrimary    string             `json:"visualizerPrimary"`
+	VisualizerSecondary  string             `json:"visualizerSecondary"`
+	VisualizerBG         string             `json:"visualizerBg"`
 	VisualizerResolution string             `json:"visualizerResolution"`
 	VisualizerPosition   string             `json:"visualizerPosition"`
 	VisualizerSize       string             `json:"visualizerSize"`
@@ -308,6 +311,9 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		Shuffle:              req.Shuffle,
 		Visualizer:           effectiveVisualizer,
 		VisualizerTheme:      req.VisualizerTheme,
+		VisualizerPrimary:    req.VisualizerPrimary,
+		VisualizerSecondary:  req.VisualizerSecondary,
+		VisualizerBG:         req.VisualizerBG,
 		VisualizerResolution: req.VisualizerResolution,
 		VisualizerPosition:   req.VisualizerPosition,
 		VisualizerSize:       req.VisualizerSize,

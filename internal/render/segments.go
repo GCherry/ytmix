@@ -394,7 +394,7 @@ func buildSegmentPostFilters(seg TrackSegmentSpec, layer0 Layer0Spec, transition
 
 func buildLayer0VisualizerChain(cfg VisualizerConfig, width, height, fps int) (string, string) {
 	spec, _ := LookupVisualizer(cfg.Preset)
-	theme, _ := LookupTheme(cfg.Theme)
+	theme := ResolveTheme(cfg)
 	res := ResolutionSpec{Width: width, Height: height}
 	rect := ResolveVisualizerRect(width, height, cfg.Position, cfg.Size)
 

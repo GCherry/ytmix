@@ -47,6 +47,9 @@ type planMixArgs struct {
 	Shuffle              bool                 `json:"shuffle"`
 	Visualizer           string               `json:"visualizer"`
 	VisualizerTheme      string               `json:"visualizerTheme"`
+	VisualizerPrimary    string               `json:"visualizerPrimary"`
+	VisualizerSecondary  string               `json:"visualizerSecondary"`
+	VisualizerBG         string               `json:"visualizerBg"`
 	VisualizerResolution string               `json:"visualizerResolution"`
 	VisualizerGlow       *bool                `json:"visualizerGlow"`
 	VisualizerBrightness *int                 `json:"visualizerBrightness"`
@@ -99,19 +102,22 @@ type PlanMixResult struct {
 }
 
 type previewVisualizerFrameArgs struct {
-	Preset        string   `json:"preset"`
-	Theme         string   `json:"theme"`
-	Resolution    string   `json:"resolution"`
-	Position      string   `json:"position"`
-	Size          string   `json:"size"`
-	Glow          *bool    `json:"glow"`
-	Brightness    *int     `json:"brightness"`
-	DimTitles     bool     `json:"dimTitles"`
-	OverlayTitles bool     `json:"overlayTitles"`
-	TitleText     string   `json:"titleText"`
-	FadeToBlack   string   `json:"fadeToBlack"`
-	AudioPath     string   `json:"audioPath"`
-	OffsetSec     *float64 `json:"offsetSec"`
+	Preset              string   `json:"preset"`
+	Theme               string   `json:"theme"`
+	VisualizerPrimary   string   `json:"visualizerPrimary"`
+	VisualizerSecondary string   `json:"visualizerSecondary"`
+	VisualizerBG        string   `json:"visualizerBg"`
+	Resolution          string   `json:"resolution"`
+	Position            string   `json:"position"`
+	Size                string   `json:"size"`
+	Glow                *bool    `json:"glow"`
+	Brightness          *int     `json:"brightness"`
+	DimTitles           bool     `json:"dimTitles"`
+	OverlayTitles       bool     `json:"overlayTitles"`
+	TitleText           string   `json:"titleText"`
+	FadeToBlack         string   `json:"fadeToBlack"`
+	AudioPath           string   `json:"audioPath"`
+	OffsetSec           *float64 `json:"offsetSec"`
 }
 
 // PreviewVisualizerResult is the structured metadata returned alongside the PNG frame by preview_visualizer_frame.
@@ -236,6 +242,18 @@ func planMixToolDefinition() Tool {
 			"type":        "string",
 			"description": "Path D Color Theme ID (default studio-mint).",
 		},
+		"visualizerPrimary": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D primary hex color (e.g. #3EE6B5) overriding visualizerTheme.",
+		},
+		"visualizerSecondary": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D secondary hex color (e.g. #E8BE5A) overriding visualizerTheme.",
+		},
+		"visualizerBg": map[string]any{
+			"type":        "string",
+			"description": "Optional custom Path D background hex color (e.g. #0B0C0D) overriding visualizerTheme.",
+		},
 		"visualizerResolution": map[string]any{
 			"type":        "string",
 			"description": "Path D output resolution (1080p, 1440p, 4k; default 1080p).",
@@ -291,6 +309,18 @@ func previewVisualizerToolDefinition() Tool {
 					"type":        "string",
 					"description": "Path D Color Theme ID (default studio-mint).",
 					"default":     render.DefaultVisualizerTheme,
+				},
+				"visualizerPrimary": map[string]any{
+					"type":        "string",
+					"description": "Optional custom Path D primary hex color (e.g. #3EE6B5) overriding theme.",
+				},
+				"visualizerSecondary": map[string]any{
+					"type":        "string",
+					"description": "Optional custom Path D secondary hex color (e.g. #E8BE5A) overriding theme.",
+				},
+				"visualizerBg": map[string]any{
+					"type":        "string",
+					"description": "Optional custom Path D background hex color (e.g. #0B0C0D) overriding theme.",
 				},
 				"resolution": map[string]any{
 					"type":        "string",
@@ -574,6 +604,9 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 		Shuffle:              in.Shuffle,
 		Visualizer:           viz,
 		VisualizerTheme:      in.VisualizerTheme,
+		VisualizerPrimary:    in.VisualizerPrimary,
+		VisualizerSecondary:  in.VisualizerSecondary,
+		VisualizerBG:         in.VisualizerBG,
 		VisualizerResolution: in.VisualizerResolution,
 		VisualizerGlow:       vizGlow,
 		VisualizerBrightness: vizBrightness,
@@ -844,14 +877,17 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 	}
 
 	normCfg, err := render.ValidateVisualizerConfig(render.VisualizerConfig{
-		Preset:      in.Preset,
-		Theme:       in.Theme,
-		Resolution:  in.Resolution,
-		Position:    in.Position,
-		Size:        in.Size,
-		Glow:        glow,
-		Brightness:  brightness,
-		FadeToBlack: fadeToBlack,
+		Preset:         in.Preset,
+		Theme:          in.Theme,
+		PrimaryColor:   in.VisualizerPrimary,
+		SecondaryColor: in.VisualizerSecondary,
+		BGColor:        in.VisualizerBG,
+		Resolution:     in.Resolution,
+		Position:       in.Position,
+		Size:           in.Size,
+		Glow:           glow,
+		Brightness:     brightness,
+		FadeToBlack:    fadeToBlack,
 	})
 	if err != nil {
 		return CallToolResult{}, InvalidParamsError(err.Error())
