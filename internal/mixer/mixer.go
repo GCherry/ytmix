@@ -53,7 +53,7 @@ const (
 	TrackMediaLayoutCard TrackMediaLayout = "card"
 )
 
-// TrackMediaOverride configures a per-Track visual override for programmatic callers and ytmix ui.
+// TrackMediaOverride configures a per-Track visual and overlay override for programmatic callers and ytmix ui.
 type TrackMediaOverride struct {
 	TrackIndex     int
 	TrackFile      string
@@ -61,6 +61,12 @@ type TrackMediaOverride struct {
 	MediaKind      render.BackgroundKind
 	LayerMode      render.TrackLayerMode
 	ExplicitEmpty  bool
+	Visualizer     *render.VisualizerConfig
+	OverlayTitles  *bool
+	DimTitles      *bool
+	FontName       string
+	TitleDuration  *int
+	Transition     render.TrackTransition
 	BeatReactive   bool
 	TrackBPM       float64
 	MotionSubtlety int
@@ -685,6 +691,19 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 		}
 		if ov.MediaKind != "" && ov.MediaKind != render.BackgroundKindImage && ov.MediaKind != render.BackgroundKindVideo {
 			return fmt.Errorf("track override %d invalid media kind %q", i, ov.MediaKind)
+		}
+		if ov.Visualizer != nil {
+			if _, err := render.ValidateVisualizerConfig(*ov.Visualizer); err != nil {
+				return fmt.Errorf("track override %d visualizer: %w", i, err)
+			}
+		}
+		if strings.TrimSpace(string(ov.Transition)) != "" {
+			if _, err := render.ValidateTrackTransition(ov.Transition); err != nil {
+				return fmt.Errorf("track override %d transition: %w", i, err)
+			}
+		}
+		if ov.TitleDuration != nil && *ov.TitleDuration < 0 {
+			return fmt.Errorf("track override %d titleDuration must be >= 0 (got %d)", i, *ov.TitleDuration)
 		}
 	}
 	if math.IsNaN(cfg.Crossfade) || math.IsInf(cfg.Crossfade, 0) || cfg.Crossfade < 0 {
@@ -1311,6 +1330,8 @@ func resolveTrackSegmentsWithMeta(
 			mediaKind     render.BackgroundKind
 			layerMode     render.TrackLayerMode
 			overrideMode  render.TrackLayerMode
+			segViz        *render.VisualizerConfig
+			segTransition render.TrackTransition
 			isEmbeddedID3 bool
 			mediaW        int
 			mediaH        int
@@ -1319,6 +1340,20 @@ func resolveTrackSegmentsWithMeta(
 
 		ov, hasOv := overridesByIdx[i]
 		if hasOv {
+			if ov.Visualizer != nil {
+				normViz, err := render.ValidateVisualizerConfig(*ov.Visualizer)
+				if err != nil {
+					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) visualizer: %w", i+1, tr.FileName, err)
+				}
+				segViz = &normViz
+			}
+			if strings.TrimSpace(string(ov.Transition)) != "" {
+				normTr, err := render.ValidateTrackTransition(ov.Transition)
+				if err != nil {
+					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) transition: %w", i+1, tr.FileName, err)
+				}
+				segTransition = normTr
+			}
 			if ov.ExplicitEmpty || ov.LayerMode == render.LayerBackdrop {
 				layerMode = render.LayerBackdrop
 			} else if strings.TrimSpace(ov.MediaPath) != "" {
@@ -1341,7 +1376,7 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
-		if layerMode != render.LayerBackdrop && mediaPath == "" && autoDiscover {
+		if segViz == nil && layerMode != render.LayerBackdrop && mediaPath == "" && autoDiscover {
 			if sidecarPath, sidecarKind, ok := probe.DiscoverSidecarMedia(tr.Path); ok {
 				mediaPath = sidecarPath
 				mediaKind = render.BackgroundKind(sidecarKind)
@@ -1375,7 +1410,9 @@ func resolveTrackSegmentsWithMeta(
 		}
 
 		if layerMode == "" {
-			if mediaPath == "" && !isEmbeddedID3 {
+			if segViz != nil && mediaPath == "" {
+				layerMode = render.LayerBackdrop
+			} else if mediaPath == "" && !isEmbeddedID3 {
 				if overrideMode == render.LayerFullscreen || overrideMode == render.LayerArtCard {
 					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) requires visual media for layer mode %q", i+1, tr.FileName, overrideMode)
 				}
@@ -1411,17 +1448,42 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
+		segOverlayTitles := cfg.OverlayTitles
+		segDimTitles := cfg.DimTitles
+		segFontName := cfg.FontName
+		segTitleDuration := cfg.TitleDuration
+		if hasOv {
+			if ov.OverlayTitles != nil {
+				segOverlayTitles = *ov.OverlayTitles
+			}
+			if ov.DimTitles != nil {
+				segDimTitles = *ov.DimTitles
+			}
+			if strings.TrimSpace(ov.FontName) != "" {
+				segFontName = strings.TrimSpace(ov.FontName)
+			}
+			if ov.TitleDuration != nil {
+				segTitleDuration = *ov.TitleDuration
+			}
+		}
+
 		var segASSPath string
-		if cfg.OverlayTitles && tempDir != "" {
+		if segOverlayTitles && tempDir != "" {
 			segASSPath = filepath.Join(tempDir, fmt.Sprintf("seg_%d.ass", i))
-			topAlign := layer0.Mode == render.Layer0Visualizer &&
-				layerMode != render.LayerFullscreen &&
-				!strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black") &&
-				render.VisualizerUsesTopTitleOverlay(layer0.Visualizer.Position, layer0.Visualizer.Size)
+			var topAlign bool
+			if segViz != nil {
+				topAlign = !strings.EqualFold(strings.TrimSpace(segViz.Preset), "black") &&
+					render.VisualizerUsesTopTitleOverlay(segViz.Position, segViz.Size)
+			} else {
+				topAlign = layer0.Mode == render.Layer0Visualizer &&
+					layerMode != render.LayerFullscreen &&
+					!strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black") &&
+					render.VisualizerUsesTopTitleOverlay(layer0.Visualizer.Position, layer0.Visualizer.Size)
+			}
 			if err := subtitle.WriteSegmentASSWithOptions(segASSPath, tr.DisplayTitle, slotDur, subtitle.ASSOptions{
-				TitleDuration: cfg.TitleDuration,
-				FontName:      cfg.FontName,
-				DimTitles:     cfg.DimTitles,
+				TitleDuration: segTitleDuration,
+				FontName:      segFontName,
+				DimTitles:     segDimTitles,
 				TopAlign:      topAlign,
 			}); err != nil {
 				return render.Layer0Spec{}, nil, nil, "", err
@@ -1471,8 +1533,10 @@ func resolveTrackSegmentsWithMeta(
 			MediaPath:      mediaPath,
 			MediaKind:      mediaKind,
 			LayerMode:      layerMode,
+			Visualizer:     segViz,
+			Transition:     segTransition,
 			SegmentASSPath: segASSPath,
-			OverlayTitles:  cfg.OverlayTitles,
+			OverlayTitles:  segOverlayTitles,
 			BeatReactive:   beatReactive,
 			TrackBPM:       trackBPM,
 			MotionSubtlety: motionSubtlety,
@@ -1481,7 +1545,7 @@ func resolveTrackSegmentsWithMeta(
 			SlotDurationSec: slotDur,
 			LayerMode:       layerMode,
 			MediaKind:       mediaKind,
-			OverlayTitles:   cfg.OverlayTitles,
+			OverlayTitles:   segOverlayTitles,
 			MediaFPS:        mediaFPS,
 			MediaWidth:      mediaW,
 			MediaHeight:     mediaH,

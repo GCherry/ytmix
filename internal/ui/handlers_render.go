@@ -429,11 +429,46 @@ func resolveIsSegmented(segmented *bool, overrides []trackOverrideDTO, sessMedia
 func validateOverrideSource(raw string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch norm {
-	case "", "upload", "local", "sidecar", "id3", "inherit", "backdrop", "auto":
+	case "", "upload", "local", "sidecar", "id3", "inherit", "backdrop", "auto", "visualizer":
 		return norm, nil
 	default:
 		return "", fmt.Errorf("unsupported track override source %q", raw)
 	}
+}
+
+func parseTrackVisualizerOverride(dto *trackVisualizerOverrideDTO, defaultResolution string) (*render.VisualizerConfig, error) {
+	if dto == nil {
+		return nil, nil
+	}
+	glow := true
+	if dto.Glow != nil {
+		glow = *dto.Glow
+	}
+	brightness := render.MaxVisualizerBrightness
+	if dto.Brightness != nil {
+		brightness = *dto.Brightness
+	}
+	theme := strings.TrimSpace(dto.Theme)
+	if strings.EqualFold(theme, "custom") {
+		theme = ""
+	}
+	cfg := render.VisualizerConfig{
+		Preset:         strings.TrimSpace(dto.Preset),
+		Theme:          theme,
+		PrimaryColor:   strings.TrimSpace(dto.PrimaryColor),
+		SecondaryColor: strings.TrimSpace(dto.SecondaryColor),
+		BGColor:        strings.TrimSpace(dto.BGColor),
+		Resolution:     defaultResolution,
+		Position:       strings.TrimSpace(dto.Position),
+		Size:           strings.TrimSpace(dto.Size),
+		Glow:           glow,
+		Brightness:     brightness,
+	}
+	validated, err := render.ValidateVisualizerConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &validated, nil
 }
 
 func indexTrackOverrides(trackIDs []string, overrides []trackOverrideDTO) (map[string]trackOverrideDTO, error) {
@@ -462,6 +497,19 @@ func indexTrackOverrides(trackIDs []string, overrides []trackOverrideDTO) (map[s
 			if _, err := render.ValidateTrackLayerMode(render.TrackLayerMode(ov.LayerMode)); err != nil {
 				return nil, err
 			}
+		}
+		if ov.Visualizer != nil {
+			if _, err := parseTrackVisualizerOverride(ov.Visualizer, ""); err != nil {
+				return nil, fmt.Errorf("track %q visualizer: %w", tid, err)
+			}
+		}
+		if strings.TrimSpace(ov.Transition) != "" {
+			if _, err := render.ValidateTrackTransition(render.TrackTransition(ov.Transition)); err != nil {
+				return nil, fmt.Errorf("track %q transition: %w", tid, err)
+			}
+		}
+		if ov.TitleDuration != nil && *ov.TitleDuration < 0 {
+			return nil, fmt.Errorf("track %q titleDuration must be >= 0 (got %d)", tid, *ov.TitleDuration)
 		}
 		byID[tid] = ov
 	}
@@ -531,6 +579,11 @@ func resolveUITrackItem(
 	case isExplicitEmpty:
 		res.layerMode = render.LayerBackdrop
 		res.explicitEmpty = true
+	case effSource == "visualizer":
+		if hasOv && ov.Visualizer == nil {
+			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q visualizer config is required when source is visualizer", tr.DisplayTitle)
+		}
+		res.layerMode = render.LayerBackdrop
 	case effSource == "upload":
 		if tm.source != "upload" || tm.filePath == "" || (checkUploadFile && tempDir == "") {
 			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q has no uploaded visual media", tr.DisplayTitle)
@@ -651,6 +704,18 @@ func buildEstimateSegments(
 			}
 		}
 
+		var segViz *render.VisualizerConfig
+		if hasOv && resolved.effSource == "visualizer" && ov.Visualizer != nil {
+			segViz, err = parseTrackVisualizerOverride(ov.Visualizer, "")
+			if err != nil {
+				return nil, nil, http.StatusBadRequest, err
+			}
+		}
+		segOverlayTitles := overlayTitles
+		if hasOv && ov.OverlayTitles != nil {
+			segOverlayTitles = *ov.OverlayTitles
+		}
+
 		var segFPS float64
 		var segW, segH int
 		switch {
@@ -674,7 +739,8 @@ func buildEstimateSegments(
 			MediaPath:      resolved.mediaPath,
 			MediaKind:      resolved.mediaKind,
 			LayerMode:      layerMode,
-			OverlayTitles:  overlayTitles,
+			Visualizer:     segViz,
+			OverlayTitles:  segOverlayTitles,
 			BeatReactive:   tm.beatReactive,
 			TrackBPM:       tm.trackBPM,
 			MotionSubtlety: tm.motionSubtlety,
@@ -683,7 +749,7 @@ func buildEstimateSegments(
 			SlotDurationSec: slotDur,
 			LayerMode:       layerMode,
 			MediaKind:       resolved.mediaKind,
-			OverlayTitles:   overlayTitles,
+			OverlayTitles:   segOverlayTitles,
 			MediaFPS:        segFPS,
 			MediaWidth:      segW,
 			MediaHeight:     segH,
@@ -730,12 +796,34 @@ func (s *Server) resolveRenderTrackOverrides(
 			mediaPath = artPath
 		}
 
+		var segViz *render.VisualizerConfig
+		if hasOv && resolved.effSource == "visualizer" && ov.Visualizer != nil {
+			segViz, err = parseTrackVisualizerOverride(ov.Visualizer, "")
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+
+		var segTransition render.TrackTransition
+		if hasOv && strings.TrimSpace(ov.Transition) != "" {
+			segTransition, err = render.ValidateTrackTransition(render.TrackTransition(ov.Transition))
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+
 		out[i] = mixer.TrackMediaOverride{
 			TrackIndex:     i,
 			MediaPath:      mediaPath,
 			MediaKind:      resolved.mediaKind,
 			LayerMode:      resolved.layerMode,
 			ExplicitEmpty:  resolved.explicitEmpty,
+			Visualizer:     segViz,
+			OverlayTitles:  ov.OverlayTitles,
+			DimTitles:      ov.DimTitles,
+			FontName:       strings.TrimSpace(ov.FontName),
+			TitleDuration:  ov.TitleDuration,
+			Transition:     segTransition,
 			BeatReactive:   tm.beatReactive,
 			TrackBPM:       tm.trackBPM,
 			MotionSubtlety: tm.motionSubtlety,

@@ -1691,3 +1691,69 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 		}
 	})
 }
+
+func TestPerTrackVisualizerAndOverlayOverridesMixer(t *testing.T) {
+	tmp := t.TempDir()
+	tracks := []Track{
+		{Path: filepath.Join(tmp, "01.mp3"), FileName: "01.mp3", Duration: 10.0, DisplayTitle: "Track One"},
+		{Path: filepath.Join(tmp, "02.mp3"), FileName: "02.mp3", Duration: 12.0, DisplayTitle: "Track Two"},
+	}
+	hideTitle := false
+	dimTitle := true
+	titleDur := 8
+	cfg := Config{
+		OverlayTitles: true,
+		FontName:      "Arial",
+		TrackMedia:    "off",
+		Segmented:     true,
+		TrackOverrides: []TrackMediaOverride{
+			{
+				TrackIndex: 0,
+				Visualizer: &render.VisualizerConfig{
+					Preset:     "bars",
+					Theme:      "gold-white",
+					Position:   "bottom",
+					Size:       "compact-bar",
+					Glow:       true,
+					Brightness: 90,
+				},
+				DimTitles:     &dimTitle,
+				FontName:      "Georgia",
+				TitleDuration: &titleDur,
+				Transition:    render.TransitionDip,
+			},
+			{
+				TrackIndex:    1,
+				OverlayTitles: &hideTitle,
+			},
+		},
+	}
+
+	_, segs, err := ResolveTrackSegments(context.Background(), cfg, tracks, tmp, nil)
+	if err != nil {
+		t.Fatalf("ResolveTrackSegments failed: %v", err)
+	}
+	if len(segs) != 2 {
+		t.Fatalf("expected 2 segments, got %d", len(segs))
+	}
+	if segs[0].Visualizer == nil || segs[0].Visualizer.Preset != "bars" || segs[0].Visualizer.Position != "bottom" {
+		t.Fatalf("expected Track 0 per-Track visualizer override, got %+v", segs[0].Visualizer)
+	}
+	if segs[0].Transition != render.TransitionDip {
+		t.Fatalf("expected Track 0 TransitionDip, got %q", segs[0].Transition)
+	}
+	if !segs[0].OverlayTitles || segs[0].SegmentASSPath == "" {
+		t.Fatalf("expected Track 0 to have segment ASS subtitle, got %+v", segs[0])
+	}
+	assBytes, err := os.ReadFile(segs[0].SegmentASSPath)
+	if err != nil {
+		t.Fatalf("read seg 0 ASS failed: %v", err)
+	}
+	assText := string(assBytes)
+	if !strings.Contains(assText, "Style: Default,Georgia,42,&H789EB2AF") || !strings.Contains(assText, ",7,60,60,55,1") {
+		t.Fatalf("expected dimmed Georgia TopAlign (Alignment=7) ASS style for bottom-placed Track visualizer, got:\n%s", assText)
+	}
+	if segs[1].OverlayTitles || segs[1].SegmentASSPath != "" {
+		t.Fatalf("expected Track 1 OverlayTitles=false override to suppress ASS generation, got %+v", segs[1])
+	}
+}

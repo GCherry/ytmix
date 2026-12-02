@@ -1172,22 +1172,31 @@
       const subDiv = document.createElement("div");
       subDiv.className = "track-media-sub";
       const srcPill = document.createElement("span");
-      const srcType = !tr.explicitEmpty && tr.layerMode !== "backdrop" ? tr.mediaSource : "inherit";
+      const isTrackViz = tr.mediaSource === "visualizer";
+      const srcType = isTrackViz ? "visualizer" : (!tr.explicitEmpty && tr.layerMode !== "backdrop" ? tr.mediaSource : "inherit");
       srcPill.className = `source-pill mono is-${srcType}`;
-      srcPill.textContent = trackSourceLabel(tr);
+      srcPill.textContent = isTrackViz ? `Viz · ${tr.vizOverride?.preset || "bars"}` : trackSourceLabel(tr);
       const mediaNameSpan = document.createElement("span");
       mediaNameSpan.className = "track-media-name mono";
-      mediaNameSpan.textContent = (!tr.explicitEmpty && tr.layerMode !== "backdrop" && tr.mediaName)
-        ? tr.mediaName
-        : "Layer 0 Mix Backdrop";
+      mediaNameSpan.textContent = isTrackViz
+        ? `${tr.vizOverride?.theme || "studio-mint"} · ${tr.vizOverride?.position || "center"}`
+        : ((!tr.explicitEmpty && tr.layerMode !== "backdrop" && tr.mediaName)
+          ? tr.mediaName
+          : "Layer 0 Mix Backdrop");
       subDiv.append(srcPill, mediaNameSpan);
-      if (tr.isLoop && !tr.explicitEmpty && tr.layerMode !== "backdrop") {
+      if (tr.isLoop && !isTrackViz && !tr.explicitEmpty && tr.layerMode !== "backdrop") {
         const loopBadge = document.createElement("span");
         loopBadge.className = "source-pill mono is-upload";
         loopBadge.textContent = tr.beatReactive && tr.trackBpm > 0
           ? `Loop · ${Math.round(tr.trackBpm)} BPM`
           : "Loop";
         subDiv.append(loopBadge);
+      }
+      if (hasTrackOverlayOverride(tr)) {
+        const ovBadge = document.createElement("span");
+        ovBadge.className = "source-pill mono is-overlay-custom";
+        ovBadge.textContent = tr.overlayOverride?.show === "hide" ? "No Title" : "Overlay Custom";
+        subDiv.append(ovBadge);
       }
 
       metaDiv.append(titleSpan, subDiv);
@@ -1618,6 +1627,103 @@
     }
   }
 
+  function ensureTrackOverrides(tr) {
+    if (!tr) return null;
+    if (!tr.vizOverride) {
+      tr.vizOverride = {
+        preset: state.visualizer || "bars",
+        theme: state.visualizerTheme || "studio-mint",
+        primaryColor: state.visualizerPrimary || "#3EE6B5",
+        secondaryColor: state.visualizerSecondary || "#E8BE5A",
+        bgColor: state.visualizerBg || "#0B0C0D",
+        position: state.visualizerPosition || "center",
+        size: state.visualizerSize || "full",
+        customW: state.visualizerCustomW || 1200,
+        customH: state.visualizerCustomH || 260,
+        glow: state.visualizerGlow !== false,
+        brightness: Number(state.visualizerBrightness) || 100,
+      };
+    }
+    if (!tr.overlayOverride) {
+      tr.overlayOverride = {
+        show: "inherit",
+        dim: "inherit",
+        font: "",
+        duration: "",
+        transition: "",
+      };
+    }
+    return tr;
+  }
+
+  function hasTrackOverlayOverride(tr) {
+    if (!tr || !tr.overlayOverride) return false;
+    const o = tr.overlayOverride;
+    return o.show !== "inherit" ||
+      o.dim !== "inherit" ||
+      String(o.font || "").trim() !== "" ||
+      String(o.duration ?? "").trim() !== "" ||
+      String(o.transition || "").trim() !== "";
+  }
+
+  function isTrackCustomized(tr) {
+    if (!tr) return false;
+    return tr.mediaSource === "visualizer" ||
+      tr.mediaSource === "upload" ||
+      tr.mediaSource === "local" ||
+      Boolean(tr.isLoop) ||
+      Boolean(tr.layerModePinned) ||
+      Boolean(tr.explicitEmpty) ||
+      hasTrackOverlayOverride(tr);
+  }
+
+  function effectiveTrackVisualizerSize(viz) {
+    if (!viz) return "full";
+    if (viz.size === "custom") {
+      const res = getResolution(state.visualizerResolution);
+      const cw = Math.min(res.width, Math.max(160, Math.floor((Number(viz.customW) || 1200) / 2) * 2));
+      const ch = Math.min(res.height, Math.max(90, Math.floor((Number(viz.customH) || 260) / 2) * 2));
+      return `${cw}x${ch}`;
+    }
+    return viz.size || "full";
+  }
+
+  function getEffectiveStageVisualizer() {
+    const tr = state.tracks[state.selectedTrackIdx];
+    if (state.perTrackEnabled && tr && tr.mediaSource === "visualizer") {
+      ensureTrackOverrides(tr);
+      const v = tr.vizOverride;
+      return {
+        isTrackOverride: true,
+        preset: v.preset || "bars",
+        theme: v.theme || "studio-mint",
+        primaryColor: v.primaryColor || "#3EE6B5",
+        secondaryColor: v.secondaryColor || "#E8BE5A",
+        bgColor: v.bgColor || "#0B0C0D",
+        position: v.position || "center",
+        size: v.size || "full",
+        customW: v.customW || 1200,
+        customH: v.customH || 260,
+        glow: v.glow !== false,
+        brightness: Number(v.brightness) || 100,
+      };
+    }
+    return {
+      isTrackOverride: false,
+      preset: state.visualizer || "bars",
+      theme: state.visualizerTheme || "studio-mint",
+      primaryColor: state.visualizerPrimary || "#3EE6B5",
+      secondaryColor: state.visualizerSecondary || "#E8BE5A",
+      bgColor: state.visualizerBg || "#0B0C0D",
+      position: state.visualizerPosition || "center",
+      size: state.visualizerSize || "full",
+      customW: state.visualizerCustomW || 1200,
+      customH: state.visualizerCustomH || 260,
+      glow: state.visualizerGlow !== false,
+      brightness: Number(state.visualizerBrightness) || 100,
+    };
+  }
+
   function renderStage() {
     const info = detectRenderingPath();
     const frame = $("stage-frame");
@@ -1634,13 +1740,14 @@
     const l1CardVid = $("stage-l1-card-video");
 
     const tr = state.tracks[state.selectedTrackIdx];
+    const trackVizActive = Boolean(state.perTrackEnabled && tr && tr.mediaSource === "visualizer");
     const resolvedMode = effectiveTrackLayerMode(tr);
-    const l1Active = Boolean(state.perTrackEnabled && tr && !tr.explicitEmpty && resolvedMode !== "backdrop" && tr.previewSrc);
+    const l1Active = Boolean(state.perTrackEnabled && tr && !trackVizActive && !tr.explicitEmpty && resolvedMode !== "backdrop" && tr.previewSrc);
     const l1Mode = l1Active ? (resolvedMode === "card" ? "card" : "fullscreen") : "backdrop";
     const showL0 = !(l1Active && l1Mode === "fullscreen");
 
     if (frame) {
-      frame.classList.toggle("is-black-l0", showL0 && state.bgMode === "black");
+      frame.classList.toggle("is-black-l0", showL0 && !trackVizActive && state.bgMode === "black");
     }
 
     if (l1CardEl) {
@@ -1670,7 +1777,7 @@
       setStageMediaSlot(l1CardImg, l1CardVid, "", "");
     }
 
-    if (showL0 && state.bgMode === "visualizer") {
+    if (trackVizActive || (showL0 && state.bgMode === "visualizer")) {
       setStageMediaSlot(img, vid, "", "");
       empty.hidden = true;
       canvas.hidden = false;
@@ -1713,13 +1820,24 @@
     }
 
     if (state.perTrackEnabled && tr) {
-      const modeLabel = l1Mode === "card" ? "Art Card" : l1Mode === "fullscreen" ? "Fullscreen" : "L0 Only";
-      const l0Label = state.bgMode === "visualizer" ? `viz: ${getPreset(state.visualizer).id}` : state.bgMode === "black" ? "Black" : (activeBgName() ? baseName(activeBgName()) : "L0");
-      $("stage-bg-badge").textContent = `${modeLabel} · ${l0Label}`;
-      $("stage-path-badge").textContent = "Option A";
-      const metaEl = $("stage-fps-meta");
-      if (metaEl) {
-        metaEl.textContent = `Track ${state.selectedTrackIdx + 1}: ${modeLabel} · ${state.trackTransition === "dip" ? "0.5s Dip" : "Cut"} (Segmented Option A)`;
+      const effTrans = (tr.overlayOverride && tr.overlayOverride.transition) || state.trackTransition;
+      if (trackVizActive) {
+        const effViz = getEffectiveStageVisualizer();
+        $("stage-bg-badge").textContent = `Track Viz: ${effViz.preset}`;
+        $("stage-path-badge").textContent = "Option A";
+        const metaEl = $("stage-fps-meta");
+        if (metaEl) {
+          metaEl.textContent = `Track ${state.selectedTrackIdx + 1}: Per-Track Auto Visualizer (${effViz.preset} · ${effViz.position}) · ${effTrans === "dip" ? "0.5s Dip" : "Cut"}`;
+        }
+      } else {
+        const modeLabel = l1Mode === "card" ? "Art Card" : l1Mode === "fullscreen" ? "Fullscreen" : "L0 Only";
+        const l0Label = state.bgMode === "visualizer" ? `viz: ${getPreset(state.visualizer).id}` : state.bgMode === "black" ? "Black" : (activeBgName() ? baseName(activeBgName()) : "L0");
+        $("stage-bg-badge").textContent = `${modeLabel} · ${l0Label}`;
+        $("stage-path-badge").textContent = "Option A";
+        const metaEl = $("stage-fps-meta");
+        if (metaEl) {
+          metaEl.textContent = `Track ${state.selectedTrackIdx + 1}: ${modeLabel} · ${effTrans === "dip" ? "0.5s Dip" : "Cut"} (Segmented Option A)`;
+        }
       }
     } else if (state.bgMode === "visualizer") {
       const preset = getPreset(state.visualizer);
@@ -1755,8 +1873,9 @@
     return pos === "bottom" || pos === "bottom-left" || pos === "bottom-right";
   }
 
-  function resolveVisualizerRectJS(W, H) {
-    const size = state.visualizerSize || "full";
+  function resolveVisualizerRectJS(W, H, vizCfg) {
+    const cfg = vizCfg || getEffectiveStageVisualizer();
+    const size = cfg.size || "full";
     if (size === "full") {
       return { x: 0, y: 0, w: W, h: H, isSub: false };
     }
@@ -1771,8 +1890,8 @@
     let boxH = H;
     if (size === "custom") {
       const res = getResolution(state.visualizerResolution);
-      const cw = Math.min(res.width, Math.max(160, even(Number(state.visualizerCustomW) || 1200)));
-      const ch = Math.min(res.height, Math.max(90, even(Number(state.visualizerCustomH) || 260)));
+      const cw = Math.min(res.width, Math.max(160, even(Number(cfg.customW) || 1200)));
+      const ch = Math.min(res.height, Math.max(90, even(Number(cfg.customH) || 260)));
       boxW = Math.min(W, even(Math.round((cw / res.width) * W)));
       boxH = Math.min(H, even(Math.round((ch / res.height) * H)));
     } else if (sizeRatios[size]) {
@@ -1786,7 +1905,7 @@
     const marginY = even(Math.round(H * 0.05));
     let x = Math.floor((W - boxW) / 2);
     let y = Math.floor((H - boxH) / 2);
-    const pos = state.visualizerPosition || "center";
+    const pos = cfg.position || "center";
     if (pos === "top") {
       y = marginY;
     } else if (pos === "bottom") {
@@ -1806,19 +1925,31 @@
   function renderStageOverlay() {
     const overlayEl = $("stage-overlay");
     const overlayText = $("stage-overlay-text");
-    const enabled = $("overlay-toggle").checked;
+    const tr = state.tracks[state.selectedTrackIdx];
+    const ov = (state.perTrackEnabled && tr && tr.overlayOverride) ? tr.overlayOverride : null;
+
+    let enabled = $("overlay-toggle").checked;
+    if (ov && ov.show === "show") enabled = true;
+    if (ov && ov.show === "hide") enabled = false;
     if (!enabled) {
       overlayEl.hidden = true;
       return;
     }
-    const tr = state.tracks[state.selectedTrackIdx];
     const title = tr ? tr.displayTitle : "Display Title";
     overlayText.textContent = `♪ ${title}`;
-    overlayText.style.fontFamily = $("font-name-input").value.trim() || "Arial";
-    overlayEl.classList.toggle("is-dim", Boolean(state.dimTitles));
-    const useTop = state.bgMode === "visualizer" &&
-      state.visualizer !== "black" &&
-      visualizerUsesTopTitleOverlay(state.visualizerPosition, effectiveVisualizerSize());
+    const effFont = (ov && String(ov.font || "").trim()) || $("font-name-input").value.trim() || "Arial";
+    overlayText.style.fontFamily = effFont;
+    let effDim = Boolean(state.dimTitles);
+    if (ov && ov.dim === "on") effDim = true;
+    if (ov && ov.dim === "off") effDim = false;
+    overlayEl.classList.toggle("is-dim", effDim);
+
+    const effViz = getEffectiveStageVisualizer();
+    const vizActive = effViz.isTrackOverride || state.bgMode === "visualizer";
+    const effSizeStr = effViz.isTrackOverride ? effectiveTrackVisualizerSize(effViz) : effectiveVisualizerSize();
+    const useTop = vizActive &&
+      effViz.preset !== "black" &&
+      visualizerUsesTopTitleOverlay(effViz.position, effSizeStr);
     overlayEl.classList.toggle("is-top", useTop);
     overlayEl.hidden = false;
   }
@@ -2047,11 +2178,48 @@
 
   function buildTrackOverridesPayload() {
     if (!state.perTrackEnabled || !state.sessionId) return [];
-    return state.tracks.map((tr) => ({
-      trackId: tr.id,
-      layerMode: tr.explicitEmpty ? "backdrop" : (tr.layerModePinned ? (tr.layerMode || "") : ""),
-      source: tr.explicitEmpty ? "backdrop" : (tr.mediaSource || "inherit"),
-    }));
+    return state.tracks.map((tr) => {
+      const dto = {
+        trackId: tr.id,
+        layerMode: tr.explicitEmpty ? "backdrop" : (tr.layerModePinned ? (tr.layerMode || "") : ""),
+        source: tr.explicitEmpty ? "backdrop" : (tr.mediaSource || "inherit"),
+      };
+      if (tr.mediaSource === "visualizer") {
+        ensureTrackOverrides(tr);
+        const v = tr.vizOverride;
+        dto.source = "visualizer";
+        dto.layerMode = "backdrop";
+        dto.visualizer = {
+          preset: v.preset || "bars",
+          theme: v.theme === "custom" ? "" : (v.theme || "studio-mint"),
+          position: v.position || "center",
+          size: effectiveTrackVisualizerSize(v),
+          glow: v.glow !== false,
+          brightness: Number(v.brightness) || 100,
+        };
+        if (v.theme === "custom") {
+          dto.visualizer.primaryColor = v.primaryColor || "#3EE6B5";
+          dto.visualizer.secondaryColor = v.secondaryColor || "#E8BE5A";
+          dto.visualizer.bgColor = v.bgColor || "#0B0C0D";
+        }
+      }
+      if (tr.overlayOverride) {
+        const o = tr.overlayOverride;
+        if (o.show === "show") dto.overlayTitles = true;
+        else if (o.show === "hide") dto.overlayTitles = false;
+        if (o.dim === "on") dto.dimTitles = true;
+        else if (o.dim === "off") dto.dimTitles = false;
+        if (String(o.font || "").trim() !== "") dto.fontName = String(o.font).trim();
+        if (String(o.duration ?? "").trim() !== "") {
+          const parsedDur = parseInt(String(o.duration).trim(), 10);
+          if (!Number.isNaN(parsedDur) && parsedDur >= 0) {
+            dto.titleDuration = parsedDur;
+          }
+        }
+        if (String(o.transition || "").trim() !== "") dto.transition = String(o.transition).trim();
+      }
+      return dto;
+    });
   }
 
   function buildEstimatePayload(sched) {
@@ -3137,7 +3305,8 @@
   }
 
   function stageFrameLoop(nowMs) {
-    if (state.bgMode !== "visualizer") {
+    const effViz = getEffectiveStageVisualizer();
+    if (!effViz.isTrackOverride && state.bgMode !== "visualizer") {
       stageAnimId = 0;
       return;
     }
@@ -3147,14 +3316,22 @@
     const H = canvas.height;
     const t = nowMs * 0.001;
 
-    if (state.visualizer === "black") {
+    if (effViz.preset === "black") {
       renderPresetBlack(ctx, W, H);
       $("stage-fade-pill").hidden = true;
     } else {
-      const th = getTheme(state.visualizerTheme);
+      const th = effViz.theme === "custom"
+        ? {
+            id: "custom",
+            name: "Custom Colors",
+            primary: effViz.primaryColor || "#3EE6B5",
+            secondary: effViz.secondaryColor || "#E8BE5A",
+            bg: effViz.bgColor || "#0B0C0D",
+          }
+        : getTheme(effViz.theme);
       const audio = sampleAudio(t);
-      const isDarkPreset = state.visualizer === "ember" || state.visualizer === "night-line" ||
-        state.visualizer === "night-fog" || state.visualizer === "lunar-halo";
+      const isDarkPreset = effViz.preset === "ember" || effViz.preset === "night-line" ||
+        effViz.preset === "night-fog" || effViz.preset === "lunar-halo";
       if (isDarkPreset) {
         ctx.fillStyle = "#000000";
         ctx.fillRect(0, 0, W, H);
@@ -3162,7 +3339,7 @@
         drawStageBackground(ctx, th, W, H);
       }
 
-      const rect = resolveVisualizerRectJS(W, H);
+      const rect = resolveVisualizerRectJS(W, H, effViz);
       ctx.save();
       if (rect.isSub) {
         ctx.beginPath();
@@ -3171,7 +3348,7 @@
         ctx.translate(rect.x, rect.y);
         ctx.scale(rect.w / W, rect.h / H);
       }
-      switch (state.visualizer) {
+      switch (effViz.preset) {
         case "ember": renderPresetEmber(ctx, audio, W, H, t); break;
         case "night-line": renderPresetNightLine(ctx, audio, th, W, H); break;
         case "night-fog": renderPresetNightFog(ctx, audio, W, H, t); break;
@@ -3210,7 +3387,7 @@
         fadePill.hidden = true;
       }
 
-      const effectiveBrightness = (state.visualizerBrightness / 100) * state.fadePreviewFactor;
+      const effectiveBrightness = (effViz.brightness / 100) * state.fadePreviewFactor;
       if (effectiveBrightness < 0.999) {
         ctx.fillStyle = `rgba(0, 0, 0, ${(1 - effectiveBrightness).toFixed(3)})`;
         ctx.fillRect(0, 0, W, H);
@@ -4031,12 +4208,177 @@
       });
     };
 
+    const populateTrackVizDropdowns = () => {
+      const presetSel = $("track-viz-preset");
+      if (presetSel && PRESETS.length > 0 && presetSel.options.length !== PRESETS.length) {
+        const prev = presetSel.value;
+        presetSel.innerHTML = "";
+        PRESETS.forEach((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.name || p.id;
+          if (p.available === false) opt.disabled = true;
+          presetSel.appendChild(opt);
+        });
+        if (prev) presetSel.value = prev;
+      }
+      const themeSel = $("track-viz-theme");
+      if (themeSel && THEMES.length > 0 && themeSel.options.length !== THEMES.length + 1) {
+        const prev = themeSel.value;
+        themeSel.innerHTML = "";
+        THEMES.forEach((th) => {
+          const opt = document.createElement("option");
+          opt.value = th.id;
+          opt.textContent = th.name || th.id;
+          themeSel.appendChild(opt);
+        });
+        const customOpt = document.createElement("option");
+        customOpt.value = "custom";
+        customOpt.textContent = "Custom Colors…";
+        themeSel.appendChild(customOpt);
+        if (prev) themeSel.value = prev;
+      }
+    };
+
+    const syncPerTrackSections = (tr) => {
+      populateTrackVizDropdowns();
+      const statusBadge = $("track-override-status-badge");
+      const resetBtn = $("track-reset-defaults-btn");
+      const sumSource = $("dock-sum-source");
+      const sumViz = $("dock-sum-viz");
+      const sumLoop = $("dock-sum-loop");
+      const sumOverlay = $("dock-sum-overlay");
+      const secSource = $("dock-sec-source");
+      const secViz = $("dock-sec-viz");
+      const secLoop = $("dock-sec-loop");
+      const secOverlay = $("dock-sec-overlay");
+
+      if (!tr) {
+        if (statusBadge) {
+          statusBadge.textContent = "Inherits Mix Default";
+          statusBadge.classList.remove("is-custom");
+        }
+        if (resetBtn) resetBtn.disabled = true;
+        if (sumSource) { sumSource.textContent = "Inherit Mix Default"; sumSource.classList.remove("is-custom"); }
+        if (sumViz) { sumViz.textContent = "Inactive (Inherit)"; sumViz.classList.remove("is-custom"); }
+        if (sumLoop) { sumLoop.textContent = "Static File"; sumLoop.classList.remove("is-custom"); }
+        if (sumOverlay) { sumOverlay.textContent = "Inherit Mix Default"; sumOverlay.classList.remove("is-custom"); }
+        [secSource, secViz, secLoop, secOverlay].forEach((s) => s && s.classList.remove("is-overridden"));
+        return;
+      }
+
+      ensureTrackOverrides(tr);
+      const custom = isTrackCustomized(tr);
+      if (statusBadge) {
+        statusBadge.textContent = custom ? "Custom Override" : "Inherits Mix Default";
+        statusBadge.classList.toggle("is-custom", custom);
+      }
+      if (resetBtn) resetBtn.disabled = state.rendering || !custom;
+
+      const srcGroup = tr.mediaSource === "visualizer"
+        ? "visualizer"
+        : (tr.mediaSource === "upload" || tr.mediaSource === "local" || tr.mediaSource === "sidecar" || tr.mediaSource === "id3") && !tr.explicitEmpty
+          ? "file"
+          : "inherit";
+
+      const srcPills = $("track-source-pills");
+      if (srcPills) {
+        srcPills.querySelectorAll(".mode-pill").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.trackSource === srcGroup);
+          b.disabled = state.rendering;
+        });
+      }
+
+      const framingRow = $("track-framing-row");
+      if (framingRow) framingRow.hidden = srcGroup === "visualizer";
+
+      const vizActive = srcGroup === "visualizer";
+      const vizInactiveEl = $("track-viz-inactive");
+      const vizControlsEl = $("track-viz-controls");
+      if (vizInactiveEl) vizInactiveEl.hidden = vizActive;
+      if (vizControlsEl) vizControlsEl.hidden = !vizActive;
+
+      const v = tr.vizOverride;
+      if ($("track-viz-preset")) $("track-viz-preset").value = v.preset || "bars";
+      if ($("track-viz-theme")) $("track-viz-theme").value = v.theme || "studio-mint";
+      if ($("track-viz-custom-colors")) $("track-viz-custom-colors").hidden = v.theme !== "custom";
+      if ($("track-viz-primary")) $("track-viz-primary").value = v.primaryColor || "#3EE6B5";
+      if ($("track-viz-primary-hex")) $("track-viz-primary-hex").value = v.primaryColor || "#3EE6B5";
+      if ($("track-viz-secondary")) $("track-viz-secondary").value = v.secondaryColor || "#E8BE5A";
+      if ($("track-viz-secondary-hex")) $("track-viz-secondary-hex").value = v.secondaryColor || "#E8BE5A";
+      if ($("track-viz-bg")) $("track-viz-bg").value = v.bgColor || "#0B0C0D";
+      if ($("track-viz-bg-hex")) $("track-viz-bg-hex").value = v.bgColor || "#0B0C0D";
+      if ($("track-viz-position")) $("track-viz-position").value = v.position || "center";
+      if ($("track-viz-size")) $("track-viz-size").value = v.size || "full";
+      if ($("track-viz-custom-size-row")) $("track-viz-custom-size-row").hidden = v.size !== "custom";
+      if ($("track-viz-custom-w") && document.activeElement !== $("track-viz-custom-w")) $("track-viz-custom-w").value = String(v.customW || 1200);
+      if ($("track-viz-custom-h") && document.activeElement !== $("track-viz-custom-h")) $("track-viz-custom-h").value = String(v.customH || 260);
+      if ($("track-viz-brightness")) $("track-viz-brightness").value = String(v.brightness || 100);
+      if ($("track-viz-brightness-val")) $("track-viz-brightness-val").textContent = `${v.brightness || 100}%`;
+      if ($("track-viz-glow")) $("track-viz-glow").checked = v.glow !== false;
+
+      const o = tr.overlayOverride;
+      const showPills = $("track-ov-show-pills");
+      if (showPills) {
+        showPills.querySelectorAll(".mode-pill").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.ovShow === (o.show || "inherit"));
+          b.disabled = state.rendering;
+        });
+      }
+      const dimPills = $("track-ov-dim-pills");
+      if (dimPills) {
+        dimPills.querySelectorAll(".mode-pill").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.ovDim === (o.dim || "inherit"));
+          b.disabled = state.rendering;
+        });
+      }
+      if ($("track-ov-font") && document.activeElement !== $("track-ov-font")) $("track-ov-font").value = o.font || "";
+      if ($("track-ov-duration") && document.activeElement !== $("track-ov-duration")) $("track-ov-duration").value = o.duration ?? "";
+      if ($("track-ov-transition")) $("track-ov-transition").value = o.transition || "";
+
+      // Section summary pills & gold override accents
+      const modeLbl = effectiveTrackLayerMode(tr) === "card" ? "Art Card" : effectiveTrackLayerMode(tr) === "fullscreen" ? "Fullscreen" : "L0 Only";
+      const srcSummary = srcGroup === "inherit" ? "Inherit Mix Default" : (srcGroup === "visualizer" ? `Auto Viz · ${v.preset}` : `File · ${modeLbl}`);
+      if (sumSource) {
+        sumSource.textContent = srcSummary;
+        sumSource.classList.toggle("is-custom", srcGroup !== "inherit" || Boolean(tr.layerModePinned));
+      }
+      if (secSource) secSource.classList.toggle("is-overridden", srcGroup !== "inherit" || Boolean(tr.layerModePinned));
+
+      if (sumViz) {
+        sumViz.textContent = vizActive ? `${v.preset} · ${v.theme} · ${v.position} · ${v.brightness}%` : "Inactive (Inherit)";
+        sumViz.classList.toggle("is-custom", vizActive);
+      }
+      if (secViz) secViz.classList.toggle("is-overridden", vizActive);
+
+      const loopCustom = Boolean(tr.isLoop) || loopState.mode === "animate";
+      if (sumLoop) {
+        sumLoop.textContent = tr.isLoop ? `Loop · ${tr.effectStyle || "warm-glow"}` : (loopState.mode === "animate" ? `Animate · ${loopState.effectStyle}` : "Static File");
+        sumLoop.classList.toggle("is-custom", loopCustom);
+      }
+      if (secLoop) secLoop.classList.toggle("is-overridden", Boolean(tr.isLoop));
+
+      const ovCustom = hasTrackOverlayOverride(tr);
+      const ovParts = [];
+      if (o.show && o.show !== "inherit") ovParts.push(o.show === "hide" ? "Hidden" : "Shown");
+      if (o.dim && o.dim !== "inherit") ovParts.push(o.dim === "on" ? "Dim" : "Bright");
+      if (String(o.font || "").trim()) ovParts.push(String(o.font).trim());
+      if (String(o.duration ?? "").trim()) ovParts.push(`${o.duration}s`);
+      if (o.transition) ovParts.push(o.transition === "dip" ? "0.5s Dip" : "Cut");
+      if (sumOverlay) {
+        sumOverlay.textContent = ovParts.length ? ovParts.join(" · ") : "Inherit Mix Default";
+        sumOverlay.classList.toggle("is-custom", ovCustom);
+      }
+      if (secOverlay) secOverlay.classList.toggle("is-overridden", ovCustom);
+    };
+
     const syncDockToTrack = () => {
       const tr = getActiveTrack();
       const label = $("loop-dock-track-label");
       const btn = $("track-loop-generate-btn");
       syncDockFraming(tr);
       syncPromptVisibility();
+      syncPerTrackSections(tr);
       if (!tr) {
         label.textContent = "Select a Track above";
         btn.disabled = true;
@@ -4077,6 +4419,174 @@
 
     state.syncLoopDock = syncDockToTrack;
 
+    const refreshAfterTrackOverride = () => {
+      if (!state.perTrackEnabled) {
+        state.perTrackEnabled = true;
+        const toggle = $("per-track-toggle");
+        if (toggle) toggle.checked = true;
+      }
+      renderAll();
+    };
+
+    const srcPillsWrap = $("track-source-pills");
+    if (srcPillsWrap) {
+      srcPillsWrap.querySelectorAll(".mode-pill").forEach((pillBtn) => {
+        pillBtn.addEventListener("click", () => {
+          const tr = getActiveTrack();
+          if (!tr) return;
+          ensureTrackOverrides(tr);
+          const next = pillBtn.dataset.trackSource;
+          if (next === "inherit") {
+            tr.mediaSource = "inherit";
+            tr.explicitEmpty = false;
+            tr.layerModePinned = false;
+            renderAll();
+          } else if (next === "visualizer") {
+            tr.mediaSource = "visualizer";
+            tr.explicitEmpty = false;
+            tr.layerModePinned = false;
+            const secViz = $("dock-sec-viz");
+            if (secViz) secViz.open = true;
+            refreshAfterTrackOverride();
+          } else if (next === "file") {
+            if (tr.mediaSource === "visualizer") {
+              tr.mediaSource = tr.previewSrc ? "upload" : "inherit";
+            }
+            tr.explicitEmpty = false;
+            refreshAfterTrackOverride();
+          }
+        });
+      });
+    }
+
+    const enableVizBtn = $("track-enable-viz-btn");
+    if (enableVizBtn) {
+      enableVizBtn.addEventListener("click", () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        ensureTrackOverrides(tr);
+        tr.mediaSource = "visualizer";
+        tr.explicitEmpty = false;
+        tr.layerModePinned = false;
+        refreshAfterTrackOverride();
+      });
+    }
+
+    const jumpDefaultsBtn = $("track-jump-defaults-btn");
+    if (jumpDefaultsBtn) {
+      jumpDefaultsBtn.addEventListener("click", () => {
+        const tabBtn = $("left-tab-studio");
+        if (tabBtn) tabBtn.click();
+      });
+    }
+
+    const resetDefaultsBtn = $("track-reset-defaults-btn");
+    if (resetDefaultsBtn) {
+      resetDefaultsBtn.addEventListener("click", () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        tr.mediaSource = "inherit";
+        tr.explicitEmpty = false;
+        tr.layerModePinned = false;
+        tr.layerMode = "";
+        tr.isLoop = false;
+        tr.vizOverride = null;
+        tr.overlayOverride = null;
+        ensureTrackOverrides(tr);
+        renderAll();
+      });
+    }
+
+    const bindTrackVizChange = (id, fn, evt = "change") => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener(evt, () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        ensureTrackOverrides(tr);
+        fn(tr.vizOverride, el);
+        refreshAfterTrackOverride();
+      });
+    };
+    bindTrackVizChange("track-viz-preset", (v, el) => { v.preset = el.value; });
+    bindTrackVizChange("track-viz-theme", (v, el) => { v.theme = el.value; });
+    bindTrackVizChange("track-viz-position", (v, el) => { v.position = el.value; });
+    bindTrackVizChange("track-viz-size", (v, el) => { v.size = el.value; });
+    bindTrackVizChange("track-viz-custom-w", (v, el) => { v.customW = Number(el.value) || 1200; }, "input");
+    bindTrackVizChange("track-viz-custom-h", (v, el) => { v.customH = Number(el.value) || 260; }, "input");
+    bindTrackVizChange("track-viz-brightness", (v, el) => { v.brightness = Number(el.value) || 100; }, "input");
+    bindTrackVizChange("track-viz-glow", (v, el) => { v.glow = el.checked; });
+
+    [
+      ["track-viz-primary", "track-viz-primary-hex", "primaryColor"],
+      ["track-viz-secondary", "track-viz-secondary-hex", "secondaryColor"],
+      ["track-viz-bg", "track-viz-bg-hex", "bgColor"],
+    ].forEach(([swatchId, hexId, prop]) => {
+      const swatch = $(swatchId);
+      const hex = $(hexId);
+      if (swatch) {
+        swatch.addEventListener("input", () => {
+          const tr = getActiveTrack();
+          if (!tr) return;
+          ensureTrackOverrides(tr);
+          tr.vizOverride[prop] = swatch.value.toUpperCase();
+          if (hex) hex.value = swatch.value.toUpperCase();
+          refreshAfterTrackOverride();
+        });
+      }
+      if (hex) {
+        hex.addEventListener("input", () => {
+          const val = hex.value.trim();
+          if (!/^#[0-9a-fA-F]{6}$/.test(val)) return;
+          const tr = getActiveTrack();
+          if (!tr) return;
+          ensureTrackOverrides(tr);
+          tr.vizOverride[prop] = val.toUpperCase();
+          if (swatch) swatch.value = val.toUpperCase();
+          refreshAfterTrackOverride();
+        });
+      }
+    });
+
+    const ovShowWrap = $("track-ov-show-pills");
+    if (ovShowWrap) {
+      ovShowWrap.querySelectorAll(".mode-pill").forEach((pillBtn) => {
+        pillBtn.addEventListener("click", () => {
+          const tr = getActiveTrack();
+          if (!tr) return;
+          ensureTrackOverrides(tr);
+          tr.overlayOverride.show = pillBtn.dataset.ovShow || "inherit";
+          refreshAfterTrackOverride();
+        });
+      });
+    }
+    const ovDimWrap = $("track-ov-dim-pills");
+    if (ovDimWrap) {
+      ovDimWrap.querySelectorAll(".mode-pill").forEach((pillBtn) => {
+        pillBtn.addEventListener("click", () => {
+          const tr = getActiveTrack();
+          if (!tr) return;
+          ensureTrackOverrides(tr);
+          tr.overlayOverride.dim = pillBtn.dataset.ovDim || "inherit";
+          refreshAfterTrackOverride();
+        });
+      });
+    }
+    const bindTrackOvChange = (id, fn, evt = "input") => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener(evt, () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        ensureTrackOverrides(tr);
+        fn(tr.overlayOverride, el);
+        refreshAfterTrackOverride();
+      });
+    };
+    bindTrackOvChange("track-ov-font", (o, el) => { o.font = el.value; }, "input");
+    bindTrackOvChange("track-ov-duration", (o, el) => { o.duration = el.value; }, "input");
+    bindTrackOvChange("track-ov-transition", (o, el) => { o.transition = el.value; }, "change");
+
     const framingWrap = $("loop-dock-framing");
     if (framingWrap) {
       framingWrap.querySelectorAll(".mode-pill").forEach((pillBtn) => {
@@ -4095,6 +4605,7 @@
       $("loop-mode-static").setAttribute("aria-selected", String(mode === "static"));
       $("loop-mode-animate").setAttribute("aria-selected", String(mode === "animate"));
       $("loop-dock-animate-body").hidden = mode !== "animate";
+      syncPerTrackSections(getActiveTrack());
       if (mode === "animate") {
         const tr = getActiveTrack();
         if (tr) ensureTrackBPM(tr);

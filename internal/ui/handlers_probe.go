@@ -36,10 +36,28 @@ type trackDTO struct {
 	PreviewURL         string  `json:"previewUrl"`
 }
 
+type trackVisualizerOverrideDTO struct {
+	Preset         string `json:"preset,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+	PrimaryColor   string `json:"primaryColor,omitempty"`
+	SecondaryColor string `json:"secondaryColor,omitempty"`
+	BGColor        string `json:"bgColor,omitempty"`
+	Position       string `json:"position,omitempty"`
+	Size           string `json:"size,omitempty"`
+	Glow           *bool  `json:"glow,omitempty"`
+	Brightness     *int   `json:"brightness,omitempty"`
+}
+
 type trackOverrideDTO struct {
-	TrackID   string `json:"trackId"`
-	LayerMode string `json:"layerMode"`
-	Source    string `json:"source"`
+	TrackID       string                      `json:"trackId"`
+	LayerMode     string                      `json:"layerMode"`
+	Source        string                      `json:"source"`
+	Visualizer    *trackVisualizerOverrideDTO `json:"visualizer,omitempty"`
+	OverlayTitles *bool                       `json:"overlayTitles,omitempty"`
+	DimTitles     *bool                       `json:"dimTitles,omitempty"`
+	FontName      string                      `json:"fontName,omitempty"`
+	TitleDuration *int                        `json:"titleDuration,omitempty"`
+	Transition    string                      `json:"transition,omitempty"`
 }
 
 type trackMediaUpdateRequest struct {

@@ -2223,3 +2223,153 @@ body {
   color: var(--ink);
   user-select: none;
 }
+
+/* Layout A: Multi-Open Collapsible Per-Track Visuals & Overlays Dock (#78) */
+.dock-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dock-section {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--chassis);
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+
+.dock-section[open] {
+  border-color: var(--hairline-strong);
+}
+
+.dock-section.is-overridden {
+  border-left: 2px solid var(--gold);
+}
+
+.dock-section-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dock-section-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dock-section-summary:hover {
+  background: var(--well);
+}
+
+.dock-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dock-section-title::before {
+  content: "▸";
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.dock-section[open] .dock-section-title::before {
+  transform: rotate(90deg);
+  color: var(--mint);
+}
+
+.dock-section-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--hairline);
+  background: var(--well);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dock-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dock-viz-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dock-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .dock-field-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dock-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dock-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dock-field .select,
+.dock-field .input,
+.dock-field .slider {
+  width: 100%;
+  min-width: 0;
+}
+
+.dock-inline-check {
+  align-self: end;
+  padding-bottom: 4px;
+}
+
+.dock-custom-colors {
+  margin-top: 0;
+}
+
+.dock-status-badge.is-custom,
+.dock-summary-pill.is-custom,
+.source-pill.is-visualizer,
+.source-pill.is-overlay-custom {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.btn-reset-defaults:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn-reset-defaults:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.12);
+}
