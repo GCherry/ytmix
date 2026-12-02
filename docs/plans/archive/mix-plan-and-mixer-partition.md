@@ -199,7 +199,7 @@ Status: Complete <!-- Not Started | In Progress | Complete | Abandoned -->
 
 - [x] Run `gofmt -l .`, `go vet ./...`, and `go test ./...` (including synthetic FFmpeg E2E suite in `internal/mixer/e2e_test.go`). Note: `golangci-lint` is not installed in this container and will run in GitHub Actions CI.
 - [x] Verify `go build ./cmd/ytmix` succeeds cleanly and zero `[DEBUG-` probes remain.
-- [ ] Sync Issue #55 "Done When" checkboxes and open PR with `Closes #55` (handed off to Release).
+- [x] Sync Issue #55 "Done When" checkboxes and open PR with `Closes #55` (handled in Release pre-merge).
 
 #### Verification Plan
 
