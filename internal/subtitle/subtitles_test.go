@@ -377,3 +377,22 @@ func TestBuildAndWriteSegmentASSWithOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildASSWithOptionsTopAlign(t *testing.T) {
+	cues := []TitleCue{{Title: "Midnight Piano", Start: 0.0}}
+
+	bottomASS := BuildASSWithOptions(cues, 60.0, ASSOptions{TopAlign: false})
+	if !strings.Contains(bottomASS, ",2,1,1,60,60,55,1\n") {
+		t.Fatalf("expected Alignment=1 (bottom-left) when TopAlign=false:\n%s", bottomASS)
+	}
+
+	topASS := BuildASSWithOptions(cues, 60.0, ASSOptions{TopAlign: true})
+	if !strings.Contains(topASS, ",2,1,7,60,60,55,1\n") {
+		t.Fatalf("expected Alignment=7 (top-left) when TopAlign=true:\n%s", topASS)
+	}
+
+	segTopASS := BuildSegmentASSWithOptions("Track 01", 30.0, ASSOptions{DimTitles: true, TopAlign: true})
+	if !strings.Contains(segTopASS, ",1,0,7,60,60,55,1\n") {
+		t.Fatalf("expected dimmed Alignment=7 (top-left) in segment ASS:\n%s", segTopASS)
+	}
+}

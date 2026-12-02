@@ -34,6 +34,8 @@
 | `--visualizer` | `string` | `bars` *(when `--bg` omitted)* | Path D Auto Visualizer preset ID (`black`, `ember`, `night-line`, `night-fog`, `lunar-halo`, `bars`, `waves`, `cqt`, `radial`, `spectrogram`, `3dscope`, `histogram`, `phase`, `vu`). |
 | `--visualizer-theme` | `string` | `studio-mint` | Path D Color Theme (`studio-mint`, `midnight-cyan`, `sunset-amber`, `neon-violet`, `monochrome`, `oled-ember`, `night-indigo`). |
 | `--visualizer-resolution` | `string` | `1080p` | Path D output resolution (`1080p` = `1920x1080`, `1440p` = `2560x1440`, `4k` = `3840x2160`). |
+| `--visualizer-position` | `string` | `center` | Path D Auto Visualizer placement anchor (`center`, `bottom`, `top`, `bottom-left`, `bottom-right`). Bottom-anchored non-`full` placements automatically relocate burned-in `.ass` Title Overlays to top-left (`Alignment=7`). |
+| `--visualizer-size` | `string` | `full` | Path D Auto Visualizer size preset (`full`, `large`, `medium`, `small`, `compact-bar`) or custom pixel dimensions (`WxH`, e.g. `1200x260`, min `160x90`, max active resolution, even-aligned). |
 | `--visualizer-glow` | `bool` | `true` | Apply subtle `gblur` glow post-pass / blur stage on Path D audio-reactive presets. |
 | `--visualizer-brightness` | `int` | `100` | Global linear luminance scale percentage (`10..100`) applied via `colorchannelmixer` while preserving `#000000` black. |
 | `--fade-to-black` | `duration` | `0` | Fade video and burned Title Overlays to `#000000` black after this offset (e.g. `15m`; `0` disables). |

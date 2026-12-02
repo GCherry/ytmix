@@ -19,6 +19,14 @@ const (
 	DefaultVisualizerTheme = "studio-mint"
 	// DefaultVisualizerResolution is the default Path D output resolution preset.
 	DefaultVisualizerResolution = "1080p"
+	// DefaultVisualizerPosition is the default Path D Auto Visualizer placement anchor.
+	DefaultVisualizerPosition = "center"
+	// DefaultVisualizerSize is the default Path D Auto Visualizer size preset.
+	DefaultVisualizerSize = "full"
+	// MinCustomVisualizerWidth is the minimum permitted custom --visualizer-size width in pixels.
+	MinCustomVisualizerWidth = 160
+	// MinCustomVisualizerHeight is the minimum permitted custom --visualizer-size height in pixels.
+	MinCustomVisualizerHeight = 90
 	// Resolution1080p targets 1920x1080 Full HD output.
 	Resolution1080p = "1080p"
 	// Resolution1440p targets 2560x1440 QHD output.
@@ -40,6 +48,31 @@ type ResolutionSpec struct {
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	Description string `json:"description"`
+}
+
+// VisualizerPositionSpec describes one supported Path D Auto Visualizer placement anchor.
+type VisualizerPositionSpec struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// VisualizerSizeSpec describes one built-in Path D Auto Visualizer size preset.
+type VisualizerSizeSpec struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	WidthPct    float64 `json:"widthPct"`
+	HeightPct   float64 `json:"heightPct"`
+	Description string  `json:"description"`
+}
+
+// VisualizerRect represents the resolved even-aligned bounding box of a Path D Auto Visualizer
+// within a full canvas of width × height.
+type VisualizerRect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // VisualizerSpec describes one built-in Path D Auto Visualizer preset.
@@ -69,22 +102,26 @@ type ThemeSpec struct {
 	b             int
 }
 
-// VisualizerConfig configures Path D Auto Visualizer generation and Darkness & Sleep controls.
+// VisualizerConfig configures Path D Auto Visualizer generation, placement/size, and Darkness & Sleep controls.
 type VisualizerConfig struct {
 	Preset      string
 	Theme       string
 	Resolution  string
+	Position    string
+	Size        string
 	Glow        bool
 	Brightness  int
 	FadeToBlack time.Duration
 }
 
-// DefaultVisualizerConfig returns the default Path D Auto Visualizer configuration (bars, studio-mint, 1080p, glow on, 100% brightness).
+// DefaultVisualizerConfig returns the default Path D Auto Visualizer configuration (bars, studio-mint, 1080p, center, full, glow on, 100% brightness).
 func DefaultVisualizerConfig() VisualizerConfig {
 	return VisualizerConfig{
 		Preset:     DefaultVisualizerPreset,
 		Theme:      DefaultVisualizerTheme,
 		Resolution: DefaultVisualizerResolution,
+		Position:   DefaultVisualizerPosition,
+		Size:       DefaultVisualizerSize,
 		Glow:       true,
 		Brightness: DefaultVisualizerBrightness,
 	}
@@ -335,6 +372,249 @@ var resolutionCatalog = []ResolutionSpec{
 	},
 }
 
+var visualizerPositionCatalog = []VisualizerPositionSpec{
+	{
+		ID:          "center",
+		Name:        "Center",
+		Description: "Centered horizontally and vertically (default)",
+	},
+	{
+		ID:          "bottom",
+		Name:        "Bottom Center",
+		Description: "Centered along bottom edge (relocates Title Overlays to top-left)",
+	},
+	{
+		ID:          "top",
+		Name:        "Top Center",
+		Description: "Centered along top edge",
+	},
+	{
+		ID:          "bottom-left",
+		Name:        "Bottom Left",
+		Description: "Anchored to bottom-left corner (relocates Title Overlays to top-left)",
+	},
+	{
+		ID:          "bottom-right",
+		Name:        "Bottom Right",
+		Description: "Anchored to bottom-right corner (relocates Title Overlays to top-left)",
+	},
+}
+
+var visualizerSizeCatalog = []VisualizerSizeSpec{
+	{
+		ID:          "full",
+		Name:        "Full Frame (100%)",
+		WidthPct:    1.00,
+		HeightPct:   1.00,
+		Description: "100% × 100% full canvas (default)",
+	},
+	{
+		ID:          "large",
+		Name:        "Large (75%)",
+		WidthPct:    0.75,
+		HeightPct:   0.75,
+		Description: "75% × 75% framed centerpiece",
+	},
+	{
+		ID:          "medium",
+		Name:        "Medium (55%)",
+		WidthPct:    0.55,
+		HeightPct:   0.55,
+		Description: "55% × 55% balanced focal visualizer",
+	},
+	{
+		ID:          "small",
+		Name:        "Small (35%)",
+		WidthPct:    0.35,
+		HeightPct:   0.35,
+		Description: "35% × 35% compact corner or edge accent",
+	},
+	{
+		ID:          "compact-bar",
+		Name:        "Compact Bar (60% × 22%)",
+		WidthPct:    0.60,
+		HeightPct:   0.22,
+		Description: "60% × 22% low-profile horizontal ribbon",
+	},
+}
+
+// ListVisualizerPositions returns a fresh copy of all supported Path D Auto Visualizer positions.
+func ListVisualizerPositions() []VisualizerPositionSpec {
+	out := make([]VisualizerPositionSpec, len(visualizerPositionCatalog))
+	copy(out, visualizerPositionCatalog)
+	return out
+}
+
+// LookupVisualizerPosition looks up a Path D Auto Visualizer position preset by ID (case-insensitive).
+func LookupVisualizerPosition(id string) (VisualizerPositionSpec, bool) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	for _, spec := range visualizerPositionCatalog {
+		if spec.ID == key {
+			return spec, true
+		}
+	}
+	return VisualizerPositionSpec{}, false
+}
+
+// ListVisualizerSizes returns a fresh copy of all built-in Path D Auto Visualizer size presets.
+func ListVisualizerSizes() []VisualizerSizeSpec {
+	out := make([]VisualizerSizeSpec, len(visualizerSizeCatalog))
+	copy(out, visualizerSizeCatalog)
+	return out
+}
+
+// LookupVisualizerSize looks up a built-in Path D Auto Visualizer size preset by ID (case-insensitive).
+func LookupVisualizerSize(id string) (VisualizerSizeSpec, bool) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	for _, spec := range visualizerSizeCatalog {
+		if spec.ID == key {
+			return spec, true
+		}
+	}
+	return VisualizerSizeSpec{}, false
+}
+
+func validPositionIDs() string {
+	ids := make([]string, len(visualizerPositionCatalog))
+	for i, spec := range visualizerPositionCatalog {
+		ids[i] = spec.ID
+	}
+	return strings.Join(ids, ", ")
+}
+
+func validSizeIDs() string {
+	ids := make([]string, len(visualizerSizeCatalog))
+	for i, spec := range visualizerSizeCatalog {
+		ids[i] = spec.ID
+	}
+	return strings.Join(ids, ", ")
+}
+
+// ParseVisualizerSize parses a named size preset (full, large, medium, small, compact-bar)
+// or a custom WxH pixel size (e.g. "1200x260") against a target canvas of maxW × maxH.
+// Returned dimensions are even-aligned for yuv420p compatibility.
+func ParseVisualizerSize(size string, maxW, maxH int) (w, h int, isCustom bool, normalized string, err error) {
+	if maxW < MinCustomVisualizerWidth || maxH < MinCustomVisualizerHeight {
+		maxW, maxH = 1920, 1080
+	}
+	key := strings.ToLower(strings.TrimSpace(size))
+	if key == "" {
+		key = DefaultVisualizerSize
+	}
+	if spec, ok := LookupVisualizerSize(key); ok {
+		if spec.ID == DefaultVisualizerSize {
+			return evenDim(maxW), evenDim(maxH), false, spec.ID, nil
+		}
+		bw := evenDim(int(math.Round(float64(maxW) * spec.WidthPct)))
+		bh := evenDim(int(math.Round(float64(maxH) * spec.HeightPct)))
+		bw = min(bw, evenDim(maxW))
+		bh = min(bh, evenDim(maxH))
+		return bw, bh, false, spec.ID, nil
+	}
+
+	// Accept custom WxH (ASCII 'x' or Unicode '×').
+	clean := strings.ReplaceAll(key, "×", "x")
+	parts := strings.Split(clean, "x")
+	if len(parts) != 2 {
+		return 0, 0, false, "", fmt.Errorf(
+			"unknown --visualizer-size %q (supported presets: %s; or custom WxH in %dx%d..%dx%d)",
+			size, validSizeIDs(), MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
+		)
+	}
+	rawW, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+	rawH, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errW != nil || errH != nil {
+		return 0, 0, false, "", fmt.Errorf(
+			"invalid custom --visualizer-size %q (expected WxH integers in %dx%d..%dx%d)",
+			size, MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
+		)
+	}
+	if rawW < MinCustomVisualizerWidth || rawH < MinCustomVisualizerHeight || rawW > maxW || rawH > maxH {
+		return 0, 0, false, "", fmt.Errorf(
+			"--visualizer-size %q out of bounds (must be between %dx%d and %dx%d)",
+			size, MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
+		)
+	}
+	ew := evenDim(rawW)
+	eh := evenDim(rawH)
+	if ew < MinCustomVisualizerWidth {
+		ew = MinCustomVisualizerWidth
+	}
+	if eh < MinCustomVisualizerHeight {
+		eh = MinCustomVisualizerHeight
+	}
+	return ew, eh, true, fmt.Sprintf("%dx%d", ew, eh), nil
+}
+
+// VisualizerUsesTopTitleOverlay reports whether burned-in .ass Title Overlays should relocate
+// from bottom-left (Alignment=1) to top-left (Alignment=7) to stay clear of a bottom-anchored
+// non-full Auto Visualizer.
+func VisualizerUsesTopTitleOverlay(position, size string) bool {
+	sz := strings.ToLower(strings.TrimSpace(size))
+	if sz == "" || sz == DefaultVisualizerSize {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(position)) {
+	case "bottom", "bottom-left", "bottom-right":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveVisualizerRect computes the even-aligned bounding box for a Path D Auto Visualizer
+// within a canvasW × canvasH frame. Full-frame configurations return {0, 0, canvasW, canvasH}.
+func ResolveVisualizerRect(canvasW, canvasH int, position, size string) VisualizerRect {
+	w := evenDim(canvasW)
+	h := evenDim(canvasH)
+	sz := strings.ToLower(strings.TrimSpace(size))
+	if sz == "" || sz == DefaultVisualizerSize {
+		return VisualizerRect{X: 0, Y: 0, Width: w, Height: h}
+	}
+	boxW, boxH, _, _, err := ParseVisualizerSize(sz, w, h)
+	if err != nil {
+		return VisualizerRect{X: 0, Y: 0, Width: w, Height: h}
+	}
+	if boxW >= w && boxH >= h {
+		return VisualizerRect{X: 0, Y: 0, Width: w, Height: h}
+	}
+
+	marginX := evenDim(int(math.Round(float64(w) * 0.05)))
+	marginY := evenDim(int(math.Round(float64(h) * 0.05)))
+
+	x := (w - boxW) / 2
+	y := (h - boxH) / 2
+	switch strings.ToLower(strings.TrimSpace(position)) {
+	case "top":
+		y = marginY
+	case "bottom":
+		y = h - boxH - marginY
+	case "bottom-left":
+		x = marginX
+		y = h - boxH - marginY
+	case "bottom-right":
+		x = w - boxW - marginX
+		y = h - boxH - marginY
+	}
+
+	if x < 0 {
+		x = 0
+	}
+	if x > w-boxW {
+		x = w - boxW
+	}
+	if y < 0 {
+		y = 0
+	}
+	if y > h-boxH {
+		y = h - boxH
+	}
+	// Align offsets to even pixels (preserving 0).
+	x = (x / 2) * 2
+	y = (y / 2) * 2
+	return VisualizerRect{X: x, Y: y, Width: boxW, Height: boxH}
+}
+
 // ListResolutions returns a fresh copy of all supported Path D output resolutions.
 func ListResolutions() []ResolutionSpec {
 	out := make([]ResolutionSpec, len(resolutionCatalog))
@@ -439,8 +719,22 @@ func ValidateVisualizerConfig(cfg VisualizerConfig) (VisualizerConfig, error) {
 	if resolution == "" {
 		resolution = DefaultVisualizerResolution
 	}
-	if _, ok := LookupResolution(resolution); !ok {
+	resSpec, ok := LookupResolution(resolution)
+	if !ok {
 		return VisualizerConfig{}, fmt.Errorf("unknown --visualizer-resolution %q (supported: %s)", cfg.Resolution, validResolutionIDs())
+	}
+
+	position := strings.ToLower(strings.TrimSpace(cfg.Position))
+	if position == "" {
+		position = DefaultVisualizerPosition
+	}
+	if _, ok := LookupVisualizerPosition(position); !ok {
+		return VisualizerConfig{}, fmt.Errorf("unknown --visualizer-position %q (supported: %s)", cfg.Position, validPositionIDs())
+	}
+
+	_, _, _, normSize, err := ParseVisualizerSize(cfg.Size, resSpec.Width, resSpec.Height)
+	if err != nil {
+		return VisualizerConfig{}, err
 	}
 
 	brightness := cfg.Brightness
@@ -459,6 +753,8 @@ func ValidateVisualizerConfig(cfg VisualizerConfig) (VisualizerConfig, error) {
 		Preset:      preset,
 		Theme:       theme,
 		Resolution:  resolution,
+		Position:    position,
+		Size:        normSize,
 		Glow:        cfg.Glow,
 		Brightness:  brightness,
 		FadeToBlack: cfg.FadeToBlack,
@@ -623,10 +919,27 @@ func BuildPathDBlackArgs(mergedAudioPath, assPath, outPath string, overlayTitles
 	return args
 }
 
-func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res ResolutionSpec, glow bool) (chain string, hasBuiltInBlur bool) {
+func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res ResolutionSpec, rect VisualizerRect, glow bool) (chain string, hasBuiltInBlur bool) {
 	w, h := res.Width, res.Height
+	isSubRect := rect.X != 0 || rect.Y != 0 || rect.Width != w || rect.Height != h
+	bw, bh := w, h
+	if isSubRect && rect.Width > 0 && rect.Height > 0 {
+		bw, bh = rect.Width, rect.Height
+	}
+	subPad := ""
+	if isSubRect {
+		subPad = fmt.Sprintf(",pad=%d:%d:%d:%d:black", w, h, rect.X, rect.Y)
+	}
+
 	switch spec.ID {
 	case "ember":
+		if isSubRect {
+			blurPart := ""
+			if glow {
+				blurPart = fmt.Sprintf(",gblur=sigma=%d", scaleSigma(18, bh))
+			}
+			return fmt.Sprintf("[0:a]showwaves=s=%dx%d:r=30:mode=cline:colors=0x9A3412|0x5C1E09:scale=cbrt:draw=full,setsar=1,format=gbrp%s%s[vbase]", bw, bh, subPad, blurPart), true
+		}
 		baseW, baseH := w, h
 		if baseW > 1920 || baseH > 1080 {
 			baseW, baseH = 1920, 1080
@@ -645,9 +958,21 @@ func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res Resolutio
 		if theme.ID == "oled-ember" {
 			lineColor = "0x9A3412"
 		}
-		lineH := evenDim(h * 35 / 100)
+		lineH := evenDim(bh * 35 / 100)
+		if isSubRect {
+			padY := rect.Y + ((bh - lineH) / 2)
+			padY = (padY / 2) * 2
+			return fmt.Sprintf("[0:a]showwaves=s=%dx%d:r=30:mode=line:colors=%s:scale=cbrt:draw=full,pad=%d:%d:%d:%d:black,setsar=1,format=gbrp[vbase]", bw, lineH, lineColor, w, h, rect.X, padY), false
+		}
 		return fmt.Sprintf("[0:a]showwaves=s=%dx%d:r=30:mode=line:colors=%s:scale=cbrt:draw=full,pad=%d:%d:0:(oh-ih)/2:black,setsar=1,format=gbrp[vbase]", w, lineH, lineColor, w, h), false
 	case "night-fog":
+		if isSubRect {
+			blurPart := ""
+			if glow {
+				blurPart = fmt.Sprintf(",gblur=sigma=%d", scaleSigma(28, bh))
+			}
+			return fmt.Sprintf("[0:a]showfreqs=s=%dx%d:r=30:mode=bar:fscale=log:ascale=cbrt:win_size=8192:averaging=2:colors=0x7C2D12|0x312E81,setsar=1,format=gbrp%s%s[vbase]", bw, bh, subPad, blurPart), true
+		}
 		baseW, baseH := w, h
 		if baseW > 1920 || baseH > 1080 {
 			baseW, baseH = 1920, 1080
@@ -666,6 +991,16 @@ func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res Resolutio
 		if theme.ID == "night-indigo" {
 			rc, gc, bc = 65, 85, 125
 		}
+		if isSubRect {
+			targetSize := evenDim(min(bw, bh) * 72 / 100)
+			px := ((rect.X + (bw-targetSize)/2) / 2) * 2
+			py := ((rect.Y + (bh-targetSize)/2) / 2) * 2
+			blurPart := ""
+			if glow {
+				blurPart = fmt.Sprintf(",gblur=sigma=%d", scaleSigma(10, targetSize*1080/778))
+			}
+			return fmt.Sprintf("[0:a]avectorscope=s=%dx%d:r=30:mode=polar:draw=line:scale=cbrt:rc=%d:gc=%d:bc=%d:rf=10:gf=10:bf=10,format=gbrp,pad=%d:%d:%d:%d:black%s,setsar=1[vbase]", targetSize, targetSize, rc, gc, bc, w, h, px, py, blurPart), true
+		}
 		targetSize := evenDim(h * 72 / 100)
 		baseSize := targetSize
 		if h > 1440 {
@@ -681,25 +1016,40 @@ func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res Resolutio
 		}
 		return fmt.Sprintf("[0:a]avectorscope=s=%dx%d:r=30:mode=polar:draw=line:scale=cbrt:rc=%d:gc=%d:bc=%d:rf=10:gf=10:bf=10,format=gbrp%s%s,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,setsar=1[vbase]", baseSize, baseSize, rc, gc, bc, blurPart, scalePart, w, h), true
 	case "bars":
-		return fmt.Sprintf("[0:a]showfreqs=s=%dx%d:r=30:mode=bar:fscale=log:ascale=log:win_size=8192:averaging=2:colors=%s|%s,setsar=1,format=gbrp[vbase]", w, h, theme.primaryHex, theme.secondaryHex), false
+		return fmt.Sprintf("[0:a]showfreqs=s=%dx%d:r=30:mode=bar:fscale=log:ascale=log:win_size=8192:averaging=2:colors=%s|%s%s,setsar=1,format=gbrp[vbase]", bw, bh, theme.primaryHex, theme.secondaryHex, subPad), false
 	case "waves":
-		return fmt.Sprintf("[0:a]showwaves=s=%dx%d:r=30:mode=cline:scale=cbrt:draw=full:colors=%s|%s,setsar=1,format=gbrp[vbase]", w, h, theme.primaryHex, theme.secondaryHex), false
+		return fmt.Sprintf("[0:a]showwaves=s=%dx%d:r=30:mode=cline:scale=cbrt:draw=full:colors=%s|%s%s,setsar=1,format=gbrp[vbase]", bw, bh, theme.primaryHex, theme.secondaryHex, subPad), false
 	case "cqt":
-		return fmt.Sprintf("[0:a]showcqt=s=%dx%d:r=30:axis=0:text=0:bar_g=2:sono_g=4:bar_v=9:sono_v=17:csp=bt709,setsar=1,format=gbrp[vbase]", w, h), false
+		return fmt.Sprintf("[0:a]showcqt=s=%dx%d:r=30:axis=0:text=0:bar_g=2:sono_g=4:bar_v=9:sono_v=17:csp=bt709%s,setsar=1,format=gbrp[vbase]", bw, bh, subPad), false
 	case "radial":
+		if isSubRect {
+			sq := evenDim(min(bw, bh))
+			px := ((rect.X + (bw-sq)/2) / 2) * 2
+			py := ((rect.Y + (bh-sq)/2) / 2) * 2
+			return fmt.Sprintf("[0:a]avectorscope=s=%dx%d:r=30:mode=polar:draw=line:scale=cbrt:rc=%d:gc=%d:bc=%d:rf=10:gf=10:bf=10,pad=%d:%d:%d:%d:black,setsar=1,format=gbrp[vbase]", sq, sq, theme.r, theme.g, theme.b, w, h, px, py), false
+		}
 		return fmt.Sprintf("[0:a]avectorscope=s=%dx%d:r=30:mode=polar:draw=line:scale=cbrt:rc=%d:gc=%d:bc=%d:rf=10:gf=10:bf=10,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=gbrp[vbase]", h, h, theme.r, theme.g, theme.b, w, h), false
 	case "spectrogram":
-		return fmt.Sprintf("[0:a]showspectrum=s=%dx%d:mode=combined:color=%s:scale=log:slide=scroll:fps=30,setsar=1,format=gbrp[vbase]", w, h, theme.spectrumColor), false
+		return fmt.Sprintf("[0:a]showspectrum=s=%dx%d:mode=combined:color=%s:scale=log:slide=scroll:fps=30%s,setsar=1,format=gbrp[vbase]", bw, bh, theme.spectrumColor, subPad), false
 	case "3dscope":
-		return fmt.Sprintf("[0:a]a3dscope=s=%dx%d:r=30,setsar=1,format=gbrp[vbase]", w, h), false
+		return fmt.Sprintf("[0:a]a3dscope=s=%dx%d:r=30%s,setsar=1,format=gbrp[vbase]", bw, bh, subPad), false
 	case "histogram":
-		return fmt.Sprintf("[0:a]ahistogram=s=%dx%d:r=30:dmode=separate:scale=log,setsar=1,format=gbrp[vbase]", w, h), false
+		return fmt.Sprintf("[0:a]ahistogram=s=%dx%d:r=30:dmode=separate:scale=log%s,setsar=1,format=gbrp[vbase]", bw, bh, subPad), false
 	case "phase":
-		return fmt.Sprintf("[0:a]aphasemeter=s=%dx%d:r=30:video=1:mpc=%s[aout][vraw];[aout]anullsink;[vraw]setsar=1,format=gbrp[vbase]", w, h, theme.secondaryHex), false
+		return fmt.Sprintf("[0:a]aphasemeter=s=%dx%d:r=30:video=1:mpc=%s[aout][vraw];[aout]anullsink;[vraw]%ssetsar=1,format=gbrp[vbase]", bw, bh, theme.secondaryHex, strings.TrimPrefix(subPad, ",")+func() string {
+			if subPad != "" {
+				return ","
+			}
+			return ""
+		}()), false
 	case "vu":
-		vuW := evenDim(w * 85 / 100)
-		vuH := evenDim(h * 16 / 100)
-		border := max(h/240, 4)
+		vuW := max(evenDim(bw*85/100), 80)
+		vuH := max(evenDim(bh*16/100), 2)
+		if isSubRect {
+			border := min(5, max(bh/240, 2))
+			return fmt.Sprintf("[0:a]showvolume=w=%d:h=%d:r=30:t=0:v=0:b=%d:dm=1.5:dmc=%s,pad=%d:%d:%d+(%d-iw)/2:%d+(%d-ih)/2:black,setsar=1,format=gbrp[vbase]", vuW, vuH, border, theme.secondaryHex, w, h, rect.X, bw, rect.Y, bh), false
+		}
+		border := min(5, max(h/240, 4))
 		return fmt.Sprintf("[0:a]showvolume=w=%d:h=%d:r=30:t=0:v=0:b=%d:dm=1.5:dmc=%s,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=gbrp[vbase]", vuW, vuH, border, theme.secondaryHex, w, h), false
 	default:
 		return "", false
@@ -718,8 +1068,9 @@ func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration f
 	spec, _ := LookupVisualizer(normCfg.Preset)
 	theme, _ := LookupTheme(normCfg.Theme)
 	res := resolveResolutionOrDefault(normCfg.Resolution)
+	rect := ResolveVisualizerRect(res.Width, res.Height, normCfg.Position, normCfg.Size)
 
-	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, normCfg.Glow)
+	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, rect, normCfg.Glow)
 	parts := []string{primary}
 	curLabel := "[vbase]"
 

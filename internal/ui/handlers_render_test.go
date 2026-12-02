@@ -839,3 +839,68 @@ func TestHandleEstimateForwardsSegmentVideoMetadataAndMultipartReset(t *testing.
 		t.Fatalf("expected 4K 60fps segment estimate (%.2f) > reset image estimate (%.2f)", estWith4K60.PointSec, estAfterReset.PointSec)
 	}
 }
+
+func TestHealthAndRenderVisualizerPositionSize(t *testing.T) {
+	ws := t.TempDir()
+	audioDir := filepath.Join(ws, "mix")
+	if err := os.Mkdir(audioDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(audioDir, "01_Track.mp3"), []byte("a1"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: ws,
+		LookPath:     okLookPath,
+		Runner:       stubPipelineRunner(t, map[string]string{"01_Track": "10.0"}),
+		GOOS:         "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// 1. /api/health exposes 5 positions and 5 sizes.
+	hReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	hReq.RemoteAddr = "127.0.0.1:50000"
+	hRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(hRec, hReq)
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("/api/health status = %d: %s", hRec.Code, hRec.Body.String())
+	}
+	var health healthResponse
+	if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if len(health.VisualizerPositions) != 5 || len(health.VisualizerSizes) != 5 {
+		t.Fatalf("expected 5 positions and 5 sizes, got %d and %d", len(health.VisualizerPositions), len(health.VisualizerSizes))
+	}
+
+	// 2. /api/render rejects invalid visualizerPosition and out-of-bounds custom visualizerSize.
+	for _, tc := range []struct {
+		name string
+		pos  string
+		size string
+	}{
+		{"invalid position", "middle", "small"},
+		{"invalid size", "bottom", "9999x100"},
+	} {
+		body, _ := json.Marshal(renderConfigRequest{
+			AudioDir:           audioDir,
+			BGMode:             "visualizer",
+			Visualizer:         "cqt",
+			VisualizerPosition: tc.pos,
+			VisualizerSize:     tc.size,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/render", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "127.0.0.1:50000"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+}

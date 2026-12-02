@@ -13,11 +13,12 @@ import (
 // vizCanvas is a reusable anti-aliased RGBA drawing surface backed by image.RGBA
 // and golang.org/x/image/vector for crisp sub-pixel vector rasterization.
 type vizCanvas struct {
-	img        *image.RGBA
-	w, h       int
-	rast       vector.Rasterizer
-	bgCache    []byte
-	bgCacheCol color.RGBA
+	img           *image.RGBA
+	w, h          int
+	rast          vector.Rasterizer
+	bgCache       []byte
+	bgCacheCol    color.RGBA
+	transparentBG bool
 }
 
 func newVizCanvas(w, h int) *vizCanvas {
@@ -87,7 +88,13 @@ func (c *vizCanvas) ApplyBrightness(brightness int) {
 }
 
 // DrawStageBackground fills a cached subtle radial vignette over the theme background color.
+// When transparentBG is set (sub-rect rendering), clears to #000000 so ScreenBlit composites
+// seamlessly onto the outer stage canvas without a rectangular vignette seam.
 func (c *vizCanvas) DrawStageBackground(bg color.RGBA) {
+	if c.transparentBG {
+		c.Clear(color.RGBA{A: 255})
+		return
+	}
 	if len(c.bgCache) == len(c.img.Pix) && c.bgCacheCol == bg {
 		copy(c.img.Pix, c.bgCache)
 		return
@@ -99,6 +106,46 @@ func (c *vizCanvas) DrawStageBackground(bg color.RGBA) {
 	}
 	copy(c.bgCache, c.img.Pix)
 	c.bgCacheCol = bg
+}
+
+// ScreenBlit screen-composites src onto c at offset (dstX, dstY), clipping safely to bounds.
+func (c *vizCanvas) ScreenBlit(src *vizCanvas, dstX, dstY int) {
+	if src == nil || src.w <= 0 || src.h <= 0 {
+		return
+	}
+	srcStartX, srcStartY := 0, 0
+	if dstX < 0 {
+		srcStartX = -dstX
+		dstX = 0
+	}
+	if dstY < 0 {
+		srcStartY = -dstY
+		dstY = 0
+	}
+	copyW := min(src.w-srcStartX, c.w-dstX)
+	copyH := min(src.h-srcStartY, c.h-dstY)
+	if copyW <= 0 || copyH <= 0 {
+		return
+	}
+	dstPix := c.img.Pix
+	srcPix := src.img.Pix
+	dstStride := c.img.Stride
+	srcStride := src.img.Stride
+	for row := 0; row < copyH; row++ {
+		dOff := (dstY+row)*dstStride + dstX*4
+		sOff := (srcStartY+row)*srcStride + srcStartX*4
+		for col := 0; col < copyW; col++ {
+			sr, sg, sb := srcPix[sOff], srcPix[sOff+1], srcPix[sOff+2]
+			if sr != 0 || sg != 0 || sb != 0 {
+				dstPix[dOff] = screenByte(dstPix[dOff], sr)
+				dstPix[dOff+1] = screenByte(dstPix[dOff+1], sg)
+				dstPix[dOff+2] = screenByte(dstPix[dOff+2], sb)
+			}
+			dstPix[dOff+3] = 255
+			dOff += 4
+			sOff += 4
+		}
+	}
 }
 
 // FillRect draws an alpha-blended, anti-aliased rectangle (supporting sub-pixel edges).

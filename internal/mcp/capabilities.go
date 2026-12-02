@@ -50,17 +50,19 @@ type TrackMediaCapabilities struct {
 
 // CapabilitiesResult is the structured payload returned by the get_capabilities MCP tool.
 type CapabilitiesResult struct {
-	Status                  string                  `json:"status"`
-	FFmpeg                  bool                    `json:"ffmpeg"`
-	FFprobe                 bool                    `json:"ffprobe"`
-	GOOS                    string                  `json:"goos"`
-	Encoder                 EncoderCapability       `json:"encoder"`
-	PathDEncoder            EncoderCapability       `json:"pathDEncoder"`
-	SupportedBackgroundExts render.BackgroundExts   `json:"supportedBackgroundExts"`
-	TrackMedia              TrackMediaCapabilities  `json:"trackMedia"`
-	Visualizers             []VisualizerCapability  `json:"visualizers"`
-	VisualizerThemes        []render.ThemeSpec      `json:"visualizerThemes"`
-	VisualizerResolutions   []render.ResolutionSpec `json:"visualizerResolutions"`
+	Status                  string                          `json:"status"`
+	FFmpeg                  bool                            `json:"ffmpeg"`
+	FFprobe                 bool                            `json:"ffprobe"`
+	GOOS                    string                          `json:"goos"`
+	Encoder                 EncoderCapability               `json:"encoder"`
+	PathDEncoder            EncoderCapability               `json:"pathDEncoder"`
+	SupportedBackgroundExts render.BackgroundExts           `json:"supportedBackgroundExts"`
+	TrackMedia              TrackMediaCapabilities          `json:"trackMedia"`
+	Visualizers             []VisualizerCapability          `json:"visualizers"`
+	VisualizerThemes        []render.ThemeSpec              `json:"visualizerThemes"`
+	VisualizerResolutions   []render.ResolutionSpec         `json:"visualizerResolutions"`
+	VisualizerPositions     []render.VisualizerPositionSpec `json:"visualizerPositions"`
+	VisualizerSizes         []render.VisualizerSizeSpec     `json:"visualizerSizes"`
 }
 
 type capabilitiesProbeCache struct {
@@ -261,5 +263,7 @@ func buildCapabilitiesWithCache(ctx context.Context, deps CapabilitiesDeps, cach
 		Visualizers:           visualizers,
 		VisualizerThemes:      render.ListThemes(),
 		VisualizerResolutions: render.ListResolutions(),
+		VisualizerPositions:   render.ListVisualizerPositions(),
+		VisualizerSizes:       render.ListVisualizerSizes(),
 	}
 }

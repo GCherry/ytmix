@@ -955,3 +955,49 @@ func TestRunUIServerLifecycle(t *testing.T) {
 		t.Fatalf("expected listening banner, got %q", out.String())
 	}
 }
+
+func TestParseVisualizerPositionAndSizeFlags(t *testing.T) {
+	cfg, err := ParseFlags([]string{
+		"--audio-dir", "./mix",
+		"--visualizer", "cqt",
+		"--visualizer-position", "bottom",
+		"--visualizer-size", "compact-bar",
+	})
+	if err != nil {
+		t.Fatalf("ParseFlags valid preset failed: %v", err)
+	}
+	if cfg.VisualizerPosition != "bottom" || cfg.VisualizerSize != "compact-bar" {
+		t.Fatalf("got pos=%q size=%q, want bottom/compact-bar", cfg.VisualizerPosition, cfg.VisualizerSize)
+	}
+
+	cfgCustom, err := ParseFlags([]string{
+		"--audio-dir", "./mix",
+		"--visualizer", "waves",
+		"--visualizer-position", "bottom-right",
+		"--visualizer-size", "1200x260",
+	})
+	if err != nil {
+		t.Fatalf("ParseFlags valid custom WxH failed: %v", err)
+	}
+	if cfgCustom.VisualizerPosition != "bottom-right" || cfgCustom.VisualizerSize != "1200x260" {
+		t.Fatalf("got pos=%q size=%q, want bottom-right/1200x260", cfgCustom.VisualizerPosition, cfgCustom.VisualizerSize)
+	}
+
+	if _, err := ParseFlags([]string{"--audio-dir", "./mix", "--visualizer-position", "middle"}); err == nil {
+		t.Fatal("expected error for invalid --visualizer-position")
+	}
+	if _, err := ParseFlags([]string{"--audio-dir", "./mix", "--visualizer-size", "9999x100"}); err == nil {
+		t.Fatal("expected error for out-of-bounds custom --visualizer-size")
+	}
+
+	var listBuf bytes.Buffer
+	if err := PrintVisualizers(context.Background(), &listBuf, func(string) (string, error) { return "", errors.New("no ffmpeg") }, nil); err != nil {
+		t.Fatalf("PrintVisualizers failed: %v", err)
+	}
+	listed := listBuf.String()
+	for _, want := range []string{"--visualizer-position", "bottom-left", "--visualizer-size", "compact-bar"} {
+		if !strings.Contains(listed, want) {
+			t.Fatalf("PrintVisualizers output missing %q:\n%s", want, listed)
+		}
+	}
+}
