@@ -9,11 +9,13 @@ import (
 )
 
 type trackOverrideInput struct {
-	TrackIndex    *int   `json:"trackIndex,omitempty"`
-	TrackFile     string `json:"trackFile,omitempty"`
-	MediaPath     string `json:"mediaPath,omitempty"`
-	LayerMode     string `json:"layerMode,omitempty"`
-	ExplicitEmpty bool   `json:"explicitEmpty,omitempty"`
+	TrackIndex      *int   `json:"trackIndex,omitempty"`
+	TrackFile       string `json:"trackFile,omitempty"`
+	MediaPath       string `json:"mediaPath,omitempty"`
+	LayerMode       string `json:"layerMode,omitempty"`
+	ArtCardPosition string `json:"artCardPosition,omitempty"`
+	ArtCardSize     string `json:"artCardSize,omitempty"`
+	ExplicitEmpty   bool   `json:"explicitEmpty,omitempty"`
 }
 
 func addTrackMediaSchemaProperties(props map[string]any) {
@@ -35,6 +37,16 @@ func addTrackMediaSchemaProperties(props map[string]any) {
 			string(mixer.TrackMediaLayoutCard),
 		},
 		"default": string(mixer.TrackMediaLayoutAuto),
+	}
+	props["artCardPosition"] = map[string]any{
+		"type":        "string",
+		"description": "Mix-wide default Art Card position preset (center, left-half, right-half, top-left, top-right, bottom-left, bottom-right) or custom X,Y in pixels or percentages (e.g. 120,80 or 10%,15%; default center).",
+		"default":     render.DefaultArtCardPosition,
+	}
+	props["artCardSize"] = map[string]any{
+		"type":        "string",
+		"description": "Mix-wide default Art Card size preset (auto, large, medium, small) or custom WxH / W%xH% (e.g. 600x400 or 35%x50%; default auto).",
+		"default":     render.DefaultArtCardSize,
 	}
 	props["trackTransition"] = map[string]any{
 		"type":        "string",
@@ -72,6 +84,14 @@ func addTrackMediaSchemaProperties(props map[string]any) {
 						string(render.LayerArtCard),
 						string(render.LayerBackdrop),
 					},
+				},
+				"artCardPosition": map[string]any{
+					"type":        "string",
+					"description": "Optional per-Track Art Card position preset or custom X,Y (pixels or percentages).",
+				},
+				"artCardSize": map[string]any{
+					"type":        "string",
+					"description": "Optional per-Track Art Card size preset or custom WxH / W%xH%.",
 				},
 				"explicitEmpty": map[string]any{
 					"type":        "boolean",
@@ -174,12 +194,14 @@ func resolveTrackMediaInputs(
 			}
 			explicitEmpty := ov.ExplicitEmpty || (mediaPath == "" && layerMode == render.LayerBackdrop)
 			resolvedOverrides[i] = mixer.TrackMediaOverride{
-				TrackIndex:    trackIdx,
-				TrackFile:     trackFile,
-				MediaPath:     mediaPath,
-				MediaKind:     mediaKind,
-				LayerMode:     layerMode,
-				ExplicitEmpty: explicitEmpty,
+				TrackIndex:      trackIdx,
+				TrackFile:       trackFile,
+				MediaPath:       mediaPath,
+				MediaKind:       mediaKind,
+				LayerMode:       layerMode,
+				ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
+				ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
+				ExplicitEmpty:   explicitEmpty,
 			}
 		}
 	}

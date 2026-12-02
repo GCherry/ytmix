@@ -108,6 +108,11 @@
     visualizerSize: "full",
     visualizerCustomW: 1200,
     visualizerCustomH: 260,
+    visualizerCustomUnit: "px",
+    artCardPosition: "center",
+    artCardSize: "auto",
+    artCardCustomPos: "120,80",
+    artCardCustomSize: "600x400",
     visualizerGlow: true,
     visualizerBrightness: 100,
     fadeToBlackMin: 0,
@@ -1020,11 +1025,21 @@
     const toggle = $("per-track-toggle");
     const hint = $("per-track-hint");
     const layoutSel = $("track-layout-select");
+    const cardPosSel = $("art-card-position-select");
+    const cardSizeSel = $("art-card-size-select");
+    const cardCustomRow = $("art-card-custom-row");
+    const cardCustomPosWrap = $("art-card-custom-pos-wrap");
+    const cardCustomSizeWrap = $("art-card-custom-size-wrap");
     const transSel = $("track-transition-select");
     if (!toggle || !hint) return;
 
     toggle.checked = state.perTrackEnabled;
     if (layoutSel) layoutSel.value = state.trackMediaLayout;
+    if (cardPosSel) cardPosSel.value = state.artCardPosition;
+    if (cardSizeSel) cardSizeSel.value = state.artCardSize;
+    if (cardCustomPosWrap) cardCustomPosWrap.hidden = state.artCardPosition !== "custom";
+    if (cardCustomSizeWrap) cardCustomSizeWrap.hidden = state.artCardSize !== "custom";
+    if (cardCustomRow) cardCustomRow.hidden = state.artCardPosition !== "custom" && state.artCardSize !== "custom";
     if (transSel) transSel.value = state.trackTransition;
 
     const autoPaired = state.tracks.filter((t) => t.defaultMediaSource === "sidecar" || t.defaultMediaSource === "id3").length;
@@ -1640,8 +1655,17 @@
         size: state.visualizerSize || "full",
         customW: state.visualizerCustomW || 1200,
         customH: state.visualizerCustomH || 260,
+        customUnit: state.visualizerCustomUnit || "px",
         glow: state.visualizerGlow !== false,
         brightness: Number(state.visualizerBrightness) || 100,
+      };
+    }
+    if (!tr.artCardOverride) {
+      tr.artCardOverride = {
+        position: "",
+        size: "",
+        customPos: state.artCardCustomPos || "120,80",
+        customSize: state.artCardCustomSize || "600x400",
       };
     }
     if (!tr.overlayOverride) {
@@ -1654,6 +1678,12 @@
       };
     }
     return tr;
+  }
+
+  function hasTrackArtCardOverride(tr) {
+    if (!tr || !tr.artCardOverride) return false;
+    return String(tr.artCardOverride.position || "").trim() !== "" ||
+      String(tr.artCardOverride.size || "").trim() !== "";
   }
 
   function hasTrackOverlayOverride(tr) {
@@ -1674,18 +1704,165 @@
       Boolean(tr.isLoop) ||
       Boolean(tr.layerModePinned) ||
       Boolean(tr.explicitEmpty) ||
+      hasTrackArtCardOverride(tr) ||
       hasTrackOverlayOverride(tr);
   }
 
   function effectiveTrackVisualizerSize(viz) {
     if (!viz) return "full";
     if (viz.size === "custom") {
+      if (viz.customUnit === "%") {
+        const pw = Math.min(100, Math.max(10, Number(viz.customW) || 50));
+        const ph = Math.min(100, Math.max(10, Number(viz.customH) || 30));
+        return `${pw}%x${ph}%`;
+      }
       const res = getResolution(state.visualizerResolution);
       const cw = Math.min(res.width, Math.max(160, Math.floor((Number(viz.customW) || 1200) / 2) * 2));
       const ch = Math.min(res.height, Math.max(90, Math.floor((Number(viz.customH) || 260) / 2) * 2));
       return `${cw}x${ch}`;
     }
     return viz.size || "full";
+  }
+
+  function effectiveMixArtCardPosition() {
+    if (state.artCardPosition === "custom") {
+      return String(state.artCardCustomPos || "").trim() || "120,80";
+    }
+    return state.artCardPosition || "center";
+  }
+
+  function effectiveMixArtCardSize() {
+    if (state.artCardSize === "custom") {
+      return String(state.artCardCustomSize || "").trim() || "600x400";
+    }
+    return state.artCardSize || "auto";
+  }
+
+  function effectiveTrackArtCardPosition(tr) {
+    if (tr && tr.artCardOverride && tr.artCardOverride.position) {
+      if (tr.artCardOverride.position === "custom") {
+        return String(tr.artCardOverride.customPos || "").trim() || "120,80";
+      }
+      return tr.artCardOverride.position;
+    }
+    return "";
+  }
+
+  function effectiveTrackArtCardSize(tr) {
+    if (tr && tr.artCardOverride && tr.artCardOverride.size) {
+      if (tr.artCardOverride.size === "custom") {
+        return String(tr.artCardOverride.customSize || "").trim() || "600x400";
+      }
+      return tr.artCardOverride.size;
+    }
+    return "";
+  }
+
+  function artCardUsesTopTitleOverlay(pos) {
+    return String(pos || "").trim().toLowerCase() === "bottom-left";
+  }
+
+  function parsePxOrPctTokenJS(raw, canvasDim, allowZero) {
+    const tok = String(raw || "").trim();
+    if (!tok) return null;
+    if (tok.endsWith("%")) {
+      const pct = Number(tok.slice(0, -1).trim());
+      if (!Number.isFinite(pct)) return null;
+      if (allowZero ? (pct < 0 || pct > 100) : (pct <= 0 || pct > 100)) return null;
+      return Math.round((canvasDim * pct) / 100);
+    }
+    const v = parseInt(tok, 10);
+    if (Number.isNaN(v)) return null;
+    return v;
+  }
+
+  function resolveArtCardRectJS(canvasW, canvasH, posStr, sizeStr) {
+    const even = (v) => Math.max(2, Math.floor(v / 2) * 2);
+    const w = even(canvasW || 1920);
+    const h = even(canvasH || 1080);
+    const borderTotal = 4;
+    const minDim = 64;
+    const posKey = String(posStr || "center").trim().toLowerCase() || "center";
+    const sizeKey = String(sizeStr || "auto").trim().toLowerCase() || "auto";
+    const isCorner = ["top-left", "top-right", "bottom-left", "bottom-right"].includes(posKey);
+    const namedPos = ["center", "left-half", "right-half", "top-left", "top-right", "bottom-left", "bottom-right"].includes(posKey);
+
+    let isCustomPos = false;
+    let customX = 0;
+    let customY = 0;
+    if (!namedPos && posKey.includes(",")) {
+      const parts = posKey.split(",");
+      if (parts.length === 2) {
+        const px = parsePxOrPctTokenJS(parts[0], w, true);
+        const py = parsePxOrPctTokenJS(parts[1], h, true);
+        if (px !== null && py !== null && px >= 0 && py >= 0 && px <= w && py <= h) {
+          isCustomPos = true;
+          customX = Math.floor(px / 2) * 2;
+          customY = Math.floor(py / 2) * 2;
+        }
+      }
+    }
+
+    const sizeRatios = { large: 0.64, medium: 0.48, small: 0.30 };
+    let boxW;
+    let boxH;
+    if (sizeKey === "auto" || sizeRatios[sizeKey] !== undefined) {
+      const pct = sizeKey === "auto" ? (isCorner ? 0.30 : 0.64) : sizeRatios[sizeKey];
+      const side = pct === 0.64 ? even(Math.floor((h * 64) / 100)) : even(Math.round(h * pct));
+      boxW = Math.max(minDim, Math.min(side, Math.min(w, h)));
+      boxH = boxW;
+    } else {
+      const parts = sizeKey.replace("×", "x").split("x");
+      const pw = parts.length === 2 ? parsePxOrPctTokenJS(parts[0], w, false) : null;
+      const ph = parts.length === 2 ? parsePxOrPctTokenJS(parts[1], h, false) : null;
+      if (pw !== null && ph !== null && pw >= minDim && ph >= minDim && pw <= w && ph <= h) {
+        boxW = Math.max(minDim, Math.min(w, even(pw)));
+        boxH = Math.max(minDim, Math.min(h, even(ph)));
+      } else {
+        const pct = isCorner ? 0.30 : 0.64;
+        const side = pct === 0.64 ? even(Math.floor((h * 64) / 100)) : even(Math.round(h * pct));
+        boxW = side;
+        boxH = side;
+      }
+    }
+
+    const maxInnerW = even(w - borderTotal);
+    const maxInnerH = even(h - borderTotal);
+    boxW = Math.max(minDim, Math.min(boxW, maxInnerW));
+    boxH = Math.max(minDim, Math.min(boxH, maxInnerH));
+    const outerW = boxW + borderTotal;
+    const outerH = boxH + borderTotal;
+    const marginX = even(Math.round(w * 0.05));
+    const marginY = even(Math.round(h * 0.05));
+
+    let x = Math.floor((w - outerW) / 2);
+    let y = Math.floor((h - outerH) / 2);
+    if (isCustomPos) {
+      x = customX;
+      y = customY;
+    } else if (posKey === "left-half") {
+      x = Math.floor((w / 2 - outerW) / 2);
+    } else if (posKey === "right-half") {
+      x = Math.floor(w / 2 + (w / 2 - outerW) / 2);
+    } else if (posKey === "top-left") {
+      x = marginX;
+      y = marginY;
+    } else if (posKey === "top-right") {
+      x = w - outerW - marginX;
+      y = marginY;
+    } else if (posKey === "bottom-left") {
+      x = marginX;
+      y = h - outerH - marginY;
+    } else if (posKey === "bottom-right") {
+      x = w - outerW - marginX;
+      y = h - outerH - marginY;
+    }
+
+    x = Math.max(0, Math.min(x, w - outerW));
+    y = Math.max(0, Math.min(y, h - outerH));
+    x = Math.floor(x / 2) * 2;
+    y = Math.floor(y / 2) * 2;
+    return { x, y, w: boxW, h: boxH, outerW, outerH, canvasW: w, canvasH: h };
   }
 
   function getEffectiveStageVisualizer() {
@@ -1751,6 +1928,16 @@
     }
 
     if (l1CardEl) {
+      if (l1Active && l1Mode === "card") {
+        const res = getResolution(state.visualizerResolution);
+        const effCardPos = effectiveTrackArtCardPosition(tr) || effectiveMixArtCardPosition();
+        const effCardSize = effectiveTrackArtCardSize(tr) || effectiveMixArtCardSize();
+        const rect = resolveArtCardRectJS(res.width, res.height, effCardPos, effCardSize);
+        l1CardEl.style.left = `${((rect.x / rect.canvasW) * 100).toFixed(4)}%`;
+        l1CardEl.style.top = `${((rect.y / rect.canvasH) * 100).toFixed(4)}%`;
+        l1CardEl.style.width = `${((rect.outerW / rect.canvasW) * 100).toFixed(4)}%`;
+        l1CardEl.style.height = `${((rect.outerH / rect.canvasH) * 100).toFixed(4)}%`;
+      }
       if (l1Active && l1Mode === "card" && (tr.isLoop || tr.beatReactive)) {
         l1CardEl.dataset.loopStyle = tr.effectStyle || "warm-glow";
         const periodSec = tr.trackBpm > 0 ? Math.max(0.3, Math.min(2.0, 60 / tr.trackBpm)) : 1.0;
@@ -1860,6 +2047,11 @@
 
   function effectiveVisualizerSize() {
     if (state.visualizerSize === "custom") {
+      if (state.visualizerCustomUnit === "%") {
+        const pw = Math.min(100, Math.max(10, Number(state.visualizerCustomW) || 50));
+        const ph = Math.min(100, Math.max(10, Number(state.visualizerCustomH) || 30));
+        return `${pw}%x${ph}%`;
+      }
       const res = getResolution(state.visualizerResolution);
       const cw = Math.min(res.width, Math.max(160, Math.floor((Number(state.visualizerCustomW) || 1200) / 2) * 2));
       const ch = Math.min(res.height, Math.max(90, Math.floor((Number(state.visualizerCustomH) || 260) / 2) * 2));
@@ -1889,11 +2081,19 @@
     let boxW = W;
     let boxH = H;
     if (size === "custom") {
-      const res = getResolution(state.visualizerResolution);
-      const cw = Math.min(res.width, Math.max(160, even(Number(cfg.customW) || 1200)));
-      const ch = Math.min(res.height, Math.max(90, even(Number(cfg.customH) || 260)));
-      boxW = Math.min(W, even(Math.round((cw / res.width) * W)));
-      boxH = Math.min(H, even(Math.round((ch / res.height) * H)));
+      const unit = cfg.customUnit || state.visualizerCustomUnit || "px";
+      if (unit === "%") {
+        const pw = Math.min(100, Math.max(10, Number(cfg.customW) || 50));
+        const ph = Math.min(100, Math.max(10, Number(cfg.customH) || 30));
+        boxW = Math.min(W, even(Math.round((pw / 100) * W)));
+        boxH = Math.min(H, even(Math.round((ph / 100) * H)));
+      } else {
+        const res = getResolution(state.visualizerResolution);
+        const cw = Math.min(res.width, Math.max(160, even(Number(cfg.customW) || 1200)));
+        const ch = Math.min(res.height, Math.max(90, even(Number(cfg.customH) || 260)));
+        boxW = Math.min(W, even(Math.round((cw / res.width) * W)));
+        boxH = Math.min(H, even(Math.round((ch / res.height) * H)));
+      }
     } else if (sizeRatios[size]) {
       boxW = even(Math.round(W * sizeRatios[size][0]));
       boxH = even(Math.round(H * sizeRatios[size][1]));
@@ -1947,9 +2147,14 @@
     const effViz = getEffectiveStageVisualizer();
     const vizActive = effViz.isTrackOverride || state.bgMode === "visualizer";
     const effSizeStr = effViz.isTrackOverride ? effectiveTrackVisualizerSize(effViz) : effectiveVisualizerSize();
-    const useTop = vizActive &&
+    const trackVizActive = Boolean(state.perTrackEnabled && tr && tr.mediaSource === "visualizer");
+    const resolvedMode = effectiveTrackLayerMode(tr);
+    const l1CardActive = Boolean(state.perTrackEnabled && tr && !trackVizActive && !tr.explicitEmpty && resolvedMode === "card" && tr.previewSrc);
+    const effCardPos = effectiveTrackArtCardPosition(tr) || effectiveMixArtCardPosition();
+    const useTop = (vizActive &&
       effViz.preset !== "black" &&
-      visualizerUsesTopTitleOverlay(effViz.position, effSizeStr);
+      visualizerUsesTopTitleOverlay(effViz.position, effSizeStr)) ||
+      (l1CardActive && artCardUsesTopTitleOverlay(effCardPos));
     overlayEl.classList.toggle("is-top", useTop);
     overlayEl.hidden = false;
   }
@@ -2078,6 +2283,14 @@
       if (state.trackMediaLayout && state.trackMediaLayout !== "auto") {
         parts.push("--track-media-layout", state.trackMediaLayout);
       }
+      const effCardPos = effectiveMixArtCardPosition();
+      if (effCardPos && effCardPos !== "center") {
+        parts.push("--art-card-position", effCardPos);
+      }
+      const effCardSize = effectiveMixArtCardSize();
+      if (effCardSize && effCardSize !== "auto") {
+        parts.push("--art-card-size", effCardSize);
+      }
       if (state.trackTransition && state.trackTransition !== "cut") {
         parts.push("--track-transition", state.trackTransition);
       }
@@ -2184,6 +2397,10 @@
         layerMode: tr.explicitEmpty ? "backdrop" : (tr.layerModePinned ? (tr.layerMode || "") : ""),
         source: tr.explicitEmpty ? "backdrop" : (tr.mediaSource || "inherit"),
       };
+      const trCardPos = effectiveTrackArtCardPosition(tr);
+      if (trCardPos) dto.artCardPosition = trCardPos;
+      const trCardSize = effectiveTrackArtCardSize(tr);
+      if (trCardSize) dto.artCardSize = trCardSize;
       if (tr.mediaSource === "visualizer") {
         ensureTrackOverrides(tr);
         const v = tr.vizOverride;
@@ -2440,6 +2657,8 @@
       dimTitles: state.dimTitles,
       segmented: state.perTrackEnabled,
       trackMediaLayout: state.trackMediaLayout,
+      artCardPosition: effectiveMixArtCardPosition(),
+      artCardSize: effectiveMixArtCardSize(),
       trackTransition: state.trackTransition,
       trackOverrides: buildTrackOverridesPayload(),
       useBackdropLoop: Boolean(state.backdropLoopActive && state.backdropLoopUrl && (state.bgMode === "upload" || state.bgMode === "local")),
@@ -3732,6 +3951,34 @@
         renderAll();
       });
     }
+    if ($("art-card-position-select")) {
+      $("art-card-position-select").addEventListener("change", (e) => {
+        state.artCardPosition = e.target.value || "center";
+        renderAll();
+      });
+    }
+    if ($("art-card-size-select")) {
+      $("art-card-size-select").addEventListener("change", (e) => {
+        state.artCardSize = e.target.value || "auto";
+        renderAll();
+      });
+    }
+    if ($("art-card-custom-pos")) {
+      $("art-card-custom-pos").addEventListener("input", (e) => {
+        state.artCardCustomPos = e.target.value;
+        state.artCardPosition = "custom";
+        renderStage();
+        renderCLI();
+      });
+    }
+    if ($("art-card-custom-size")) {
+      $("art-card-custom-size").addEventListener("input", (e) => {
+        state.artCardCustomSize = e.target.value;
+        state.artCardSize = "custom";
+        renderStage();
+        renderCLI();
+      });
+    }
     if ($("track-transition-select")) {
       $("track-transition-select").addEventListener("change", (e) => {
         state.trackTransition = e.target.value || "cut";
@@ -3864,14 +4111,22 @@
       });
     }
     const onCustomDimChange = () => {
-      const res = getResolution(state.visualizerResolution);
-      const wVal = parseInt($("viz-custom-w").value, 10);
-      const hVal = parseInt($("viz-custom-h").value, 10);
-      if (!Number.isNaN(wVal)) {
-        state.visualizerCustomW = Math.min(res.width, Math.max(160, Math.floor(wVal / 2) * 2));
-      }
-      if (!Number.isNaN(hVal)) {
-        state.visualizerCustomH = Math.min(res.height, Math.max(90, Math.floor(hVal / 2) * 2));
+      const unitEl = $("viz-custom-unit");
+      const unit = unitEl ? unitEl.value : (state.visualizerCustomUnit || "px");
+      state.visualizerCustomUnit = unit;
+      const wVal = parseFloat($("viz-custom-w").value);
+      const hVal = parseFloat($("viz-custom-h").value);
+      if (unit === "%") {
+        if (!Number.isNaN(wVal)) state.visualizerCustomW = Math.min(100, Math.max(10, wVal));
+        if (!Number.isNaN(hVal)) state.visualizerCustomH = Math.min(100, Math.max(10, hVal));
+      } else {
+        const res = getResolution(state.visualizerResolution);
+        if (!Number.isNaN(wVal)) {
+          state.visualizerCustomW = Math.min(res.width, Math.max(160, Math.floor(wVal / 2) * 2));
+        }
+        if (!Number.isNaN(hVal)) {
+          state.visualizerCustomH = Math.min(res.height, Math.max(90, Math.floor(hVal / 2) * 2));
+        }
       }
       state.visualizerSize = "custom";
       resetStageBuffers();
@@ -3879,8 +4134,30 @@
     };
     const customWInput = $("viz-custom-w");
     const customHInput = $("viz-custom-h");
+    const customUnitSelect = $("viz-custom-unit");
     if (customWInput) customWInput.addEventListener("change", onCustomDimChange);
     if (customHInput) customHInput.addEventListener("change", onCustomDimChange);
+    if (customUnitSelect) {
+      customUnitSelect.addEventListener("change", () => {
+        const nextUnit = customUnitSelect.value || "px";
+        state.visualizerCustomUnit = nextUnit;
+        if (nextUnit === "%") {
+          state.visualizerCustomW = 50;
+          state.visualizerCustomH = 30;
+          if (customWInput) { customWInput.min = "10"; customWInput.max = "100"; customWInput.step = "1"; customWInput.value = "50"; }
+          if (customHInput) { customHInput.min = "10"; customHInput.max = "100"; customHInput.step = "1"; customHInput.value = "30"; }
+        } else {
+          const res = getResolution(state.visualizerResolution);
+          state.visualizerCustomW = 1200;
+          state.visualizerCustomH = 260;
+          if (customWInput) { customWInput.min = "160"; customWInput.max = String(res.width); customWInput.step = "2"; customWInput.value = "1200"; }
+          if (customHInput) { customHInput.min = "90"; customHInput.max = String(res.height); customHInput.step = "2"; customHInput.value = "260"; }
+        }
+        state.visualizerSize = "custom";
+        resetStageBuffers();
+        renderAll();
+      });
+    }
     $("viz-glow-toggle").addEventListener("change", (e) => {
       state.visualizerGlow = e.target.checked;
       renderAll();
@@ -4294,6 +4571,24 @@
       const framingRow = $("track-framing-row");
       if (framingRow) framingRow.hidden = srcGroup === "visualizer";
 
+      const resolvedLayer = effectiveTrackLayerMode(tr);
+      const showTrackArtCard = srcGroup !== "visualizer" && resolvedLayer === "card";
+      const ac = tr.artCardOverride;
+      if ($("track-art-card-row")) $("track-art-card-row").hidden = !showTrackArtCard;
+      if ($("track-art-card-pos")) $("track-art-card-pos").value = ac.position || "";
+      if ($("track-art-card-size")) $("track-art-card-size").value = ac.size || "";
+      const showTrackAcCustomPos = showTrackArtCard && ac.position === "custom";
+      const showTrackAcCustomSize = showTrackArtCard && ac.size === "custom";
+      if ($("track-art-card-custom-pos-wrap")) $("track-art-card-custom-pos-wrap").hidden = !showTrackAcCustomPos;
+      if ($("track-art-card-custom-size-wrap")) $("track-art-card-custom-size-wrap").hidden = !showTrackAcCustomSize;
+      if ($("track-art-card-custom-row")) $("track-art-card-custom-row").hidden = !showTrackAcCustomPos && !showTrackAcCustomSize;
+      if ($("track-art-card-custom-pos") && document.activeElement !== $("track-art-card-custom-pos")) {
+        $("track-art-card-custom-pos").value = ac.customPos || "120,80";
+      }
+      if ($("track-art-card-custom-size") && document.activeElement !== $("track-art-card-custom-size")) {
+        $("track-art-card-custom-size").value = ac.customSize || "600x400";
+      }
+
       const vizActive = srcGroup === "visualizer";
       const vizInactiveEl = $("track-viz-inactive");
       const vizControlsEl = $("track-viz-controls");
@@ -4313,6 +4608,7 @@
       if ($("track-viz-position")) $("track-viz-position").value = v.position || "center";
       if ($("track-viz-size")) $("track-viz-size").value = v.size || "full";
       if ($("track-viz-custom-size-row")) $("track-viz-custom-size-row").hidden = v.size !== "custom";
+      if ($("track-viz-custom-unit")) $("track-viz-custom-unit").value = v.customUnit || "px";
       if ($("track-viz-custom-w") && document.activeElement !== $("track-viz-custom-w")) $("track-viz-custom-w").value = String(v.customW || 1200);
       if ($("track-viz-custom-h") && document.activeElement !== $("track-viz-custom-h")) $("track-viz-custom-h").value = String(v.customH || 260);
       if ($("track-viz-brightness")) $("track-viz-brightness").value = String(v.brightness || 100);
@@ -4493,11 +4789,28 @@
         tr.layerMode = "";
         tr.isLoop = false;
         tr.vizOverride = null;
+        tr.artCardOverride = null;
         tr.overlayOverride = null;
         ensureTrackOverrides(tr);
         renderAll();
       });
     }
+
+    const bindTrackArtCardChange = (id, fn, evt = "change") => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener(evt, () => {
+        const tr = getActiveTrack();
+        if (!tr) return;
+        ensureTrackOverrides(tr);
+        fn(tr.artCardOverride, el);
+        refreshAfterTrackOverride();
+      });
+    };
+    bindTrackArtCardChange("track-art-card-pos", (ac, el) => { ac.position = el.value; });
+    bindTrackArtCardChange("track-art-card-size", (ac, el) => { ac.size = el.value; });
+    bindTrackArtCardChange("track-art-card-custom-pos", (ac, el) => { ac.customPos = el.value; ac.position = "custom"; }, "input");
+    bindTrackArtCardChange("track-art-card-custom-size", (ac, el) => { ac.customSize = el.value; ac.size = "custom"; }, "input");
 
     const bindTrackVizChange = (id, fn, evt = "change") => {
       const el = $(id);
@@ -4514,8 +4827,19 @@
     bindTrackVizChange("track-viz-theme", (v, el) => { v.theme = el.value; });
     bindTrackVizChange("track-viz-position", (v, el) => { v.position = el.value; });
     bindTrackVizChange("track-viz-size", (v, el) => { v.size = el.value; });
-    bindTrackVizChange("track-viz-custom-w", (v, el) => { v.customW = Number(el.value) || 1200; }, "input");
-    bindTrackVizChange("track-viz-custom-h", (v, el) => { v.customH = Number(el.value) || 260; }, "input");
+    bindTrackVizChange("track-viz-custom-w", (v, el) => { v.customW = Number(el.value) || (v.customUnit === "%" ? 50 : 1200); }, "input");
+    bindTrackVizChange("track-viz-custom-h", (v, el) => { v.customH = Number(el.value) || (v.customUnit === "%" ? 30 : 260); }, "input");
+    bindTrackVizChange("track-viz-custom-unit", (v, el) => {
+      v.customUnit = el.value || "px";
+      if (v.customUnit === "%") {
+        v.customW = 50;
+        v.customH = 30;
+      } else {
+        v.customW = 1200;
+        v.customH = 260;
+      }
+      v.size = "custom";
+    });
     bindTrackVizChange("track-viz-brightness", (v, el) => { v.brightness = Number(el.value) || 100; }, "input");
     bindTrackVizChange("track-viz-glow", (v, el) => { v.glow = el.checked; });
 

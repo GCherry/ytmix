@@ -171,6 +171,8 @@ type startRenderArgs struct {
 	TrackMedia           string               `json:"trackMedia"`
 	Manifest             string               `json:"manifest"`
 	TrackMediaLayout     string               `json:"trackMediaLayout"`
+	ArtCardPosition      string               `json:"artCardPosition"`
+	ArtCardSize          string               `json:"artCardSize"`
 	TrackTransition      string               `json:"trackTransition"`
 	TrackOverrides       []trackOverrideInput `json:"trackOverrides"`
 }
@@ -1023,6 +1025,8 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		DimTitles:            in.DimTitles,
 		TrackMedia:           resolvedTrackMedia,
 		TrackMediaLayout:     resolvedLayout,
+		ArtCardPosition:      strings.TrimSpace(in.ArtCardPosition),
+		ArtCardSize:          strings.TrimSpace(in.ArtCardSize),
 		TrackTransition:      resolvedTransition,
 		TrackOverrides:       resolvedOverrides,
 	}

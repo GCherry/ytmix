@@ -815,6 +815,13 @@ func TestParseVisualizerSizeAndValidation(t *testing.T) {
 		{"custom below min rejected", "158x90", 1920, 1080, 0, 0, false, "", true},
 		{"custom above max rejected", "2000x300", 1920, 1080, 0, 0, false, "", true},
 		{"custom valid at 4k", "2400x400", 3840, 2160, 2400, 400, true, "2400x400", false},
+		{"percent 50%x30% 1080p", "50%x30%", 1920, 1080, 960, 324, true, "50%x30%", false},
+		{"percent unicode times 4k", "50%×25%", 3840, 2160, 1920, 540, true, "50%x25%", false},
+		{"percent mixed px", "50%x260", 1920, 1080, 960, 260, true, "50%x260", false},
+		{"percent 100%x100%", "100%x100%", 1920, 1080, 1920, 1080, true, "100%x100%", false},
+		{"percent zero rejected", "0%x50%", 1920, 1080, 0, 0, false, "", true},
+		{"percent over 100 rejected", "105%x50%", 1920, 1080, 0, 0, false, "", true},
+		{"percent below min px rejected", "5%x5%", 1920, 1080, 0, 0, false, "", true},
 		{"unknown preset rejected", "tiny", 1920, 1080, 0, 0, false, "", true},
 		{"malformed custom rejected", "1200xabc", 1920, 1080, 0, 0, false, "", true},
 	}
@@ -849,6 +856,7 @@ func TestVisualizerUsesTopTitleOverlay(t *testing.T) {
 		{"bottom", "compact-bar", true},
 		{"bottom-left", "small", true},
 		{"bottom-right", "1200x260", true},
+		{"bottom", "50%x25%", true},
 		{"top", "small", false},
 		{"center", "medium", false},
 	}
@@ -872,6 +880,7 @@ func TestResolveVisualizerRect(t *testing.T) {
 		{"top small 1080p", 1920, 1080, "top", "small", VisualizerRect{624, 54, 672, 378}},
 		{"bottom-left small 1080p", 1920, 1080, "bottom-left", "small", VisualizerRect{96, 648, 672, 378}},
 		{"bottom-right custom 1080p", 1920, 1080, "bottom-right", "600x200", VisualizerRect{1224, 826, 600, 200}},
+		{"bottom percent 50%x25% 1080p", 1920, 1080, "bottom", "50%x25%", VisualizerRect{480, 756, 960, 270}},
 		{"oversized custom clamps inside canvas", 1920, 1080, "bottom-right", "1900x200", VisualizerRect{0, 826, 1900, 200}},
 	}
 	for _, tc := range cases {

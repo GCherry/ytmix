@@ -49,15 +49,17 @@ type trackVisualizerOverrideDTO struct {
 }
 
 type trackOverrideDTO struct {
-	TrackID       string                      `json:"trackId"`
-	LayerMode     string                      `json:"layerMode"`
-	Source        string                      `json:"source"`
-	Visualizer    *trackVisualizerOverrideDTO `json:"visualizer,omitempty"`
-	OverlayTitles *bool                       `json:"overlayTitles,omitempty"`
-	DimTitles     *bool                       `json:"dimTitles,omitempty"`
-	FontName      string                      `json:"fontName,omitempty"`
-	TitleDuration *int                        `json:"titleDuration,omitempty"`
-	Transition    string                      `json:"transition,omitempty"`
+	TrackID         string                      `json:"trackId"`
+	LayerMode       string                      `json:"layerMode"`
+	ArtCardPosition string                      `json:"artCardPosition,omitempty"`
+	ArtCardSize     string                      `json:"artCardSize,omitempty"`
+	Source          string                      `json:"source"`
+	Visualizer      *trackVisualizerOverrideDTO `json:"visualizer,omitempty"`
+	OverlayTitles   *bool                       `json:"overlayTitles,omitempty"`
+	DimTitles       *bool                       `json:"dimTitles,omitempty"`
+	FontName        string                      `json:"fontName,omitempty"`
+	TitleDuration   *int                        `json:"titleDuration,omitempty"`
+	Transition      string                      `json:"transition,omitempty"`
 }
 
 type trackMediaUpdateRequest struct {

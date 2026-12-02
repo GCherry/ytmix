@@ -334,7 +334,7 @@ func previewVisualizerToolDefinition() Tool {
 				},
 				"size": map[string]any{
 					"type":        "string",
-					"description": "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260; default full).",
+					"description": "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH / W%xH% (e.g. 1200x260 or 50%x30%; default full).",
 					"default":     render.DefaultVisualizerSize,
 				},
 				"glow": map[string]any{

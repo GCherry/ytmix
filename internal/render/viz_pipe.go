@@ -248,12 +248,12 @@ func BuildSegmentRawVideoArgs(
 			return nil, fmt.Errorf("segment %d media: %w", seg.Index, err)
 		}
 		args = append(args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
-		cardSize := evenDim(height * 64 / 100)
+		cardRect := ResolveArtCardRect(width, height, seg.ArtCardPosition, seg.ArtCardSize)
 		post := buildSegmentPostFilters(seg, layer0, normTransition, fadeToBlack, totalMixDuration, true)
 		fcParts := []string{
 			"[0:v]setsar=1,format=gbrp[l0]",
-			buildArtCardFilter(cardSize, fps, seg.BeatReactive),
-			fmt.Sprintf("[l0][card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", strings.Join(post, ",")),
+			buildArtCardFilter(cardRect.Width, cardRect.Height, fps, seg.BeatReactive),
+			fmt.Sprintf("[l0][card]overlay=%d:%d:shortest=1:format=gbrp,%s[vout]", cardRect.X, cardRect.Y, strings.Join(post, ",")),
 		}
 		args = append(args, "-filter_complex", strings.Join(fcParts, ";"), "-map", "[vout]")
 	}

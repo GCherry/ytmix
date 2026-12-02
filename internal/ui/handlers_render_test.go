@@ -877,15 +877,24 @@ func TestHealthAndRenderVisualizerPositionSize(t *testing.T) {
 	if len(health.VisualizerPositions) != 5 || len(health.VisualizerSizes) != 5 {
 		t.Fatalf("expected 5 positions and 5 sizes, got %d and %d", len(health.VisualizerPositions), len(health.VisualizerSizes))
 	}
+	if len(health.ArtCardPositions) != 7 || len(health.ArtCardSizes) != 4 {
+		t.Fatalf("expected 7 artCardPositions and 4 artCardSizes, got %d and %d", len(health.ArtCardPositions), len(health.ArtCardSizes))
+	}
 
-	// 2. /api/render rejects invalid visualizerPosition and out-of-bounds custom visualizerSize.
+	// 2. /api/render rejects invalid visualizerPosition, out-of-bounds custom visualizerSize,
+	//    and invalid artCardPosition / artCardSize.
 	for _, tc := range []struct {
-		name string
-		pos  string
-		size string
+		name     string
+		pos      string
+		size     string
+		cardPos  string
+		cardSize string
 	}{
-		{"invalid position", "middle", "small"},
-		{"invalid size", "bottom", "9999x100"},
+		{"invalid position", "middle", "small", "", ""},
+		{"invalid size", "bottom", "9999x100", "", ""},
+		{"invalid percent size", "bottom", "120%x30%", "", ""},
+		{"invalid art card position", "center", "full", "nowhere", ""},
+		{"invalid art card size", "center", "full", "center", "20x20"},
 	} {
 		body, _ := json.Marshal(renderConfigRequest{
 			AudioDir:           audioDir,
@@ -893,6 +902,8 @@ func TestHealthAndRenderVisualizerPositionSize(t *testing.T) {
 			Visualizer:         "cqt",
 			VisualizerPosition: tc.pos,
 			VisualizerSize:     tc.size,
+			ArtCardPosition:    tc.cardPos,
+			ArtCardSize:        tc.cardSize,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/render", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

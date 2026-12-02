@@ -564,7 +564,7 @@ func validSizeIDs() string {
 }
 
 // ParseVisualizerSize parses a named size preset (full, large, medium, small, compact-bar)
-// or a custom WxH pixel size (e.g. "1200x260") against a target canvas of maxW × maxH.
+// or a custom WxH pixel/percentage size (e.g. "1200x260" or "50%x30%") against a target canvas of maxW × maxH.
 // Returned dimensions are even-aligned for yuv420p compatibility.
 func ParseVisualizerSize(size string, maxW, maxH int) (w, h int, isCustom bool, normalized string, err error) {
 	if maxW < MinCustomVisualizerWidth || maxH < MinCustomVisualizerHeight {
@@ -585,20 +585,20 @@ func ParseVisualizerSize(size string, maxW, maxH int) (w, h int, isCustom bool, 
 		return bw, bh, false, spec.ID, nil
 	}
 
-	// Accept custom WxH (ASCII 'x' or Unicode '×').
+	// Accept custom WxH or W%xH% (ASCII 'x' or Unicode '×').
 	clean := strings.ReplaceAll(key, "×", "x")
 	parts := strings.Split(clean, "x")
 	if len(parts) != 2 {
 		return 0, 0, false, "", fmt.Errorf(
-			"unknown --visualizer-size %q (supported presets: %s; or custom WxH in %dx%d..%dx%d)",
+			"unknown --visualizer-size %q (supported presets: %s; or custom WxH / W%%xH%% in %dx%d..%dx%d)",
 			size, validSizeIDs(), MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
 		)
 	}
-	rawW, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
-	rawH, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	rawW, isPctW, normW, errW := parsePixelOrPercentToken(parts[0], maxW, false)
+	rawH, isPctH, normH, errH := parsePixelOrPercentToken(parts[1], maxH, false)
 	if errW != nil || errH != nil {
 		return 0, 0, false, "", fmt.Errorf(
-			"invalid custom --visualizer-size %q (expected WxH integers in %dx%d..%dx%d)",
+			"invalid custom --visualizer-size %q (expected WxH integers or W%%xH%% percentages in %dx%d..%dx%d)",
 			size, MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
 		)
 	}
@@ -616,7 +616,19 @@ func ParseVisualizerSize(size string, maxW, maxH int) (w, h int, isCustom bool, 
 	if eh < MinCustomVisualizerHeight {
 		eh = MinCustomVisualizerHeight
 	}
-	return ew, eh, true, fmt.Sprintf("%dx%d", ew, eh), nil
+	if ew > evenDim(maxW) {
+		ew = evenDim(maxW)
+	}
+	if eh > evenDim(maxH) {
+		eh = evenDim(maxH)
+	}
+	if !isPctW {
+		normW = strconv.Itoa(ew)
+	}
+	if !isPctH {
+		normH = strconv.Itoa(eh)
+	}
+	return ew, eh, true, normW + "x" + normH, nil
 }
 
 // VisualizerUsesTopTitleOverlay reports whether burned-in .ass Title Overlays should relocate

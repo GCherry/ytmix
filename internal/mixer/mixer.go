@@ -55,21 +55,23 @@ const (
 
 // TrackMediaOverride configures a per-Track visual and overlay override for programmatic callers and ytmix ui.
 type TrackMediaOverride struct {
-	TrackIndex     int
-	TrackFile      string
-	MediaPath      string
-	MediaKind      render.BackgroundKind
-	LayerMode      render.TrackLayerMode
-	ExplicitEmpty  bool
-	Visualizer     *render.VisualizerConfig
-	OverlayTitles  *bool
-	DimTitles      *bool
-	FontName       string
-	TitleDuration  *int
-	Transition     render.TrackTransition
-	BeatReactive   bool
-	TrackBPM       float64
-	MotionSubtlety int
+	TrackIndex      int
+	TrackFile       string
+	MediaPath       string
+	MediaKind       render.BackgroundKind
+	LayerMode       render.TrackLayerMode
+	ArtCardPosition string
+	ArtCardSize     string
+	ExplicitEmpty   bool
+	Visualizer      *render.VisualizerConfig
+	OverlayTitles   *bool
+	DimTitles       *bool
+	FontName        string
+	TitleDuration   *int
+	Transition      render.TrackTransition
+	BeatReactive    bool
+	TrackBPM        float64
+	MotionSubtlety  int
 }
 
 // ManifestLayer0 configures optional Mix Backdrop (Layer 0) settings inside a track-media JSON manifest.
@@ -86,6 +88,8 @@ type ManifestLayer0 struct {
 	VisualizerSize       string        `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool         `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int          `json:"visualizerBrightness,omitempty"`
+	ArtCardPosition      string        `json:"artCardPosition,omitempty"`
+	ArtCardSize          string        `json:"artCardSize,omitempty"`
 	FadeToBlack          time.Duration `json:"-"`
 }
 
@@ -102,6 +106,8 @@ type manifestLayer0JSON struct {
 	VisualizerSize       string          `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool           `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int            `json:"visualizerBrightness,omitempty"`
+	ArtCardPosition      string          `json:"artCardPosition,omitempty"`
+	ArtCardSize          string          `json:"artCardSize,omitempty"`
 	FadeToBlack          json.RawMessage `json:"fadeToBlack,omitempty"`
 }
 
@@ -120,6 +126,8 @@ func (m ManifestLayer0) MarshalJSON() ([]byte, error) {
 		VisualizerSize:       m.VisualizerSize,
 		VisualizerGlow:       m.VisualizerGlow,
 		VisualizerBrightness: m.VisualizerBrightness,
+		ArtCardPosition:      m.ArtCardPosition,
+		ArtCardSize:          m.ArtCardSize,
 	}
 	if m.FadeToBlack > 0 {
 		raw, err := json.Marshal(m.FadeToBlack.String())
@@ -149,6 +157,8 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 	m.VisualizerSize = raw.VisualizerSize
 	m.VisualizerGlow = raw.VisualizerGlow
 	m.VisualizerBrightness = raw.VisualizerBrightness
+	m.ArtCardPosition = raw.ArtCardPosition
+	m.ArtCardSize = raw.ArtCardSize
 	m.FadeToBlack = 0
 	if len(raw.FadeToBlack) > 0 && string(raw.FadeToBlack) != "null" {
 		var durStr string
@@ -174,10 +184,12 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 
 // ManifestTrackEntry configures a single Track's visual attachment in a track-media JSON manifest.
 type ManifestTrackEntry struct {
-	File      string `json:"file"`
-	Media     string `json:"media,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	LayerMode string `json:"layerMode,omitempty"`
+	File            string `json:"file"`
+	Media           string `json:"media,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	LayerMode       string `json:"layerMode,omitempty"`
+	ArtCardPosition string `json:"artCardPosition,omitempty"`
+	ArtCardSize     string `json:"artCardSize,omitempty"`
 }
 
 // TrackMediaManifest is the JSON manifest schema loaded by `--track-media <manifest.json>`.
@@ -216,6 +228,8 @@ type Config struct {
 	DimTitles            bool
 	TrackMedia           string
 	TrackMediaLayout     string
+	ArtCardPosition      string
+	ArtCardSize          string
 	TrackTransition      string
 	TrackOverrides       []TrackMediaOverride
 	Segmented            bool
@@ -675,9 +689,33 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 	if _, err := render.ValidateTrackTransition(render.TrackTransition(cfg.TrackTransition)); err != nil {
 		return err
 	}
+	canvasW, canvasH := 1920, 1080
+	if resSpec, ok := render.LookupResolution(cfg.VisualizerResolution); ok {
+		canvasW, canvasH = resSpec.Width, resSpec.Height
+	}
+	_, _, _, normArtPos, err := render.ParseArtCardPosition(cfg.ArtCardPosition, canvasW, canvasH)
+	if err != nil {
+		return err
+	}
+	if _, _, _, _, err := render.ParseArtCardSize(cfg.ArtCardSize, normArtPos, canvasW, canvasH); err != nil {
+		return err
+	}
 	for i, ov := range cfg.TrackOverrides {
 		if ov.LayerMode != "" {
 			if _, err := render.ValidateTrackLayerMode(ov.LayerMode); err != nil {
+				return fmt.Errorf("track override %d: %w", i, err)
+			}
+		}
+		ovArtPos := normArtPos
+		if strings.TrimSpace(ov.ArtCardPosition) != "" {
+			_, _, _, parsedPos, err := render.ParseArtCardPosition(ov.ArtCardPosition, canvasW, canvasH)
+			if err != nil {
+				return fmt.Errorf("track override %d: %w", i, err)
+			}
+			ovArtPos = parsedPos
+		}
+		if strings.TrimSpace(ov.ArtCardSize) != "" {
+			if _, _, _, _, err := render.ParseArtCardSize(ov.ArtCardSize, ovArtPos, canvasW, canvasH); err != nil {
 				return fmt.Errorf("track override %d: %w", i, err)
 			}
 		}
@@ -921,6 +959,12 @@ func applyManifestLayer0(cfg Config, l0 *ManifestLayer0) Config {
 	}
 	if l0.FadeToBlack > 0 && cfg.FadeToBlack == 0 {
 		cfg.FadeToBlack = l0.FadeToBlack
+	}
+	if strings.TrimSpace(l0.ArtCardPosition) != "" && (strings.TrimSpace(cfg.ArtCardPosition) == "" || cfg.ArtCardPosition == render.DefaultArtCardPosition) {
+		cfg.ArtCardPosition = l0.ArtCardPosition
+	}
+	if strings.TrimSpace(l0.ArtCardSize) != "" && (strings.TrimSpace(cfg.ArtCardSize) == "" || cfg.ArtCardSize == render.DefaultArtCardSize) {
+		cfg.ArtCardSize = l0.ArtCardSize
 	}
 	if strings.TrimSpace(cfg.BG) != "" || strings.TrimSpace(cfg.Visualizer) != "" {
 		return cfg
@@ -1277,12 +1321,14 @@ func resolveTrackSegmentsWithMeta(
 			kind = k
 		}
 		overridesByIdx[idx] = TrackMediaOverride{
-			TrackIndex:    idx,
-			TrackFile:     entry.File,
-			MediaPath:     entry.Media,
-			MediaKind:     kind,
-			LayerMode:     layerMode,
-			ExplicitEmpty: strings.TrimSpace(entry.Media) == "" && layerMode == render.LayerBackdrop,
+			TrackIndex:      idx,
+			TrackFile:       entry.File,
+			MediaPath:       entry.Media,
+			MediaKind:       kind,
+			LayerMode:       layerMode,
+			ArtCardPosition: strings.TrimSpace(entry.ArtCardPosition),
+			ArtCardSize:     strings.TrimSpace(entry.ArtCardSize),
+			ExplicitEmpty:   strings.TrimSpace(entry.Media) == "" && layerMode == render.LayerBackdrop,
 		}
 	}
 
@@ -1467,6 +1513,17 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
+		effArtCardPos := strings.TrimSpace(cfg.ArtCardPosition)
+		effArtCardSize := strings.TrimSpace(cfg.ArtCardSize)
+		if hasOv {
+			if strings.TrimSpace(ov.ArtCardPosition) != "" {
+				effArtCardPos = strings.TrimSpace(ov.ArtCardPosition)
+			}
+			if strings.TrimSpace(ov.ArtCardSize) != "" {
+				effArtCardSize = strings.TrimSpace(ov.ArtCardSize)
+			}
+		}
+
 		var segASSPath string
 		if segOverlayTitles && tempDir != "" {
 			segASSPath = filepath.Join(tempDir, fmt.Sprintf("seg_%d.ass", i))
@@ -1479,6 +1536,9 @@ func resolveTrackSegmentsWithMeta(
 					layerMode != render.LayerFullscreen &&
 					!strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black") &&
 					render.VisualizerUsesTopTitleOverlay(layer0.Visualizer.Position, layer0.Visualizer.Size)
+			}
+			if layerMode == render.LayerArtCard && render.ArtCardUsesTopTitleOverlay(effArtCardPos) {
+				topAlign = true
 			}
 			if err := subtitle.WriteSegmentASSWithOptions(segASSPath, tr.DisplayTitle, slotDur, subtitle.ASSOptions{
 				TitleDuration: segTitleDuration,
@@ -1527,19 +1587,21 @@ func resolveTrackSegmentsWithMeta(
 		}
 
 		segments[i] = render.TrackSegmentSpec{
-			Index:          i,
-			StartSec:       sched.Starts[i],
-			SlotDuration:   slotDur,
-			MediaPath:      mediaPath,
-			MediaKind:      mediaKind,
-			LayerMode:      layerMode,
-			Visualizer:     segViz,
-			Transition:     segTransition,
-			SegmentASSPath: segASSPath,
-			OverlayTitles:  segOverlayTitles,
-			BeatReactive:   beatReactive,
-			TrackBPM:       trackBPM,
-			MotionSubtlety: motionSubtlety,
+			Index:           i,
+			StartSec:        sched.Starts[i],
+			SlotDuration:    slotDur,
+			MediaPath:       mediaPath,
+			MediaKind:       mediaKind,
+			LayerMode:       layerMode,
+			ArtCardPosition: effArtCardPos,
+			ArtCardSize:     effArtCardSize,
+			Visualizer:      segViz,
+			Transition:      segTransition,
+			SegmentASSPath:  segASSPath,
+			OverlayTitles:   segOverlayTitles,
+			BeatReactive:    beatReactive,
+			TrackBPM:        trackBPM,
+			MotionSubtlety:  motionSubtlety,
 		}
 		estInputs[i] = render.SegmentEstimateInput{
 			SlotDurationSec: slotDur,

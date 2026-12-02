@@ -50,6 +50,8 @@ type renderConfigRequest struct {
 	Segmented            *bool              `json:"segmented"`
 	TrackTransition      string             `json:"trackTransition"`
 	TrackMediaLayout     string             `json:"trackMediaLayout"`
+	ArtCardPosition      string             `json:"artCardPosition"`
+	ArtCardSize          string             `json:"artCardSize"`
 	TrackOverrides       []trackOverrideDTO `json:"trackOverrides"`
 	UseBackdropLoop      bool               `json:"useBackdropLoop"`
 	BeatReactive         bool               `json:"beatReactive"`
@@ -323,6 +325,8 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		DimTitles:            req.DimTitles,
 		TrackMedia:           trackMediaMode,
 		TrackMediaLayout:     req.TrackMediaLayout,
+		ArtCardPosition:      strings.TrimSpace(req.ArtCardPosition),
+		ArtCardSize:          strings.TrimSpace(req.ArtCardSize),
 		TrackTransition:      req.TrackTransition,
 		TrackOverrides:       trackOverrides,
 		Segmented:            isSegmented,
@@ -813,20 +817,22 @@ func (s *Server) resolveRenderTrackOverrides(
 		}
 
 		out[i] = mixer.TrackMediaOverride{
-			TrackIndex:     i,
-			MediaPath:      mediaPath,
-			MediaKind:      resolved.mediaKind,
-			LayerMode:      resolved.layerMode,
-			ExplicitEmpty:  resolved.explicitEmpty,
-			Visualizer:     segViz,
-			OverlayTitles:  ov.OverlayTitles,
-			DimTitles:      ov.DimTitles,
-			FontName:       strings.TrimSpace(ov.FontName),
-			TitleDuration:  ov.TitleDuration,
-			Transition:     segTransition,
-			BeatReactive:   tm.beatReactive,
-			TrackBPM:       tm.trackBPM,
-			MotionSubtlety: tm.motionSubtlety,
+			TrackIndex:      i,
+			MediaPath:       mediaPath,
+			MediaKind:       resolved.mediaKind,
+			LayerMode:       resolved.layerMode,
+			ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
+			ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
+			ExplicitEmpty:   resolved.explicitEmpty,
+			Visualizer:      segViz,
+			OverlayTitles:   ov.OverlayTitles,
+			DimTitles:       ov.DimTitles,
+			FontName:        strings.TrimSpace(ov.FontName),
+			TitleDuration:   ov.TitleDuration,
+			Transition:      segTransition,
+			BeatReactive:    tm.beatReactive,
+			TrackBPM:        tm.trackBPM,
+			MotionSubtlety:  tm.motionSubtlety,
 		}
 	}
 	return out, http.StatusOK, nil

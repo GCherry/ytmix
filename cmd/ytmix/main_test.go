@@ -91,12 +91,24 @@ func TestParseFlags(t *testing.T) {
 			"--track-media", "mix.json",
 			"--track-media-layout", "fullscreen",
 			"--track-transition", "cut",
+			"--art-card-position", "10%,15%",
+			"--art-card-size", "35%x50%",
+			"--visualizer-size", "50%x30%",
 		})
 		if err != nil {
 			t.Fatalf("ParseFlags --track-media manifest error: %v", err)
 		}
-		if tmManifestCfg.TrackMedia != "mix.json" || tmManifestCfg.TrackMediaLayout != "fullscreen" || tmManifestCfg.TrackTransition != "cut" || !tmManifestCfg.Segmented {
+		if tmManifestCfg.TrackMedia != "mix.json" || tmManifestCfg.TrackMediaLayout != "fullscreen" ||
+			tmManifestCfg.TrackTransition != "cut" || !tmManifestCfg.Segmented ||
+			tmManifestCfg.ArtCardPosition != "10%,15%" || tmManifestCfg.ArtCardSize != "35%x50%" ||
+			tmManifestCfg.VisualizerSize != "50%x30%" {
 			t.Fatalf("unexpected --track-media manifest config: %+v", tmManifestCfg)
+		}
+		if _, err := ParseFlags([]string{"--art-card-position", "invalid-pos"}); err == nil {
+			t.Fatal("expected error for invalid --art-card-position")
+		}
+		if _, err := ParseFlags([]string{"--art-card-size", "10x10"}); err == nil {
+			t.Fatal("expected error for below-min --art-card-size")
 		}
 
 		vizCfg, listViz, err := ParseCLIFlags([]string{

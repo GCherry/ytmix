@@ -63,6 +63,8 @@ type CapabilitiesResult struct {
 	VisualizerResolutions   []render.ResolutionSpec         `json:"visualizerResolutions"`
 	VisualizerPositions     []render.VisualizerPositionSpec `json:"visualizerPositions"`
 	VisualizerSizes         []render.VisualizerSizeSpec     `json:"visualizerSizes"`
+	ArtCardPositions        []render.ArtCardPositionSpec    `json:"artCardPositions"`
+	ArtCardSizes            []render.ArtCardSizeSpec        `json:"artCardSizes"`
 }
 
 type capabilitiesProbeCache struct {
@@ -265,5 +267,7 @@ func buildCapabilitiesWithCache(ctx context.Context, deps CapabilitiesDeps, cach
 		VisualizerResolutions: render.ListResolutions(),
 		VisualizerPositions:   render.ListVisualizerPositions(),
 		VisualizerSizes:       render.ListVisualizerSizes(),
+		ArtCardPositions:      render.ListArtCardPositions(),
+		ArtCardSizes:          render.ListArtCardSizes(),
 	}
 }

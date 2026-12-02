@@ -247,13 +247,15 @@ func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, estimate *bool, out
 	fs.StringVar(&cfg.VisualizerBG, "visualizer-bg", "", "Optional custom Path D background hex color (e.g. #0B0C0D) overriding --visualizer-theme.")
 	fs.StringVar(&cfg.VisualizerResolution, "visualizer-resolution", render.DefaultVisualizerResolution, "Path D output resolution (1080p, 1440p, 4k).")
 	fs.StringVar(&cfg.VisualizerPosition, "visualizer-position", render.DefaultVisualizerPosition, "Path D visualizer placement (center, bottom, top, bottom-left, bottom-right).")
-	fs.StringVar(&cfg.VisualizerSize, "visualizer-size", render.DefaultVisualizerSize, "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260).")
+	fs.StringVar(&cfg.VisualizerSize, "visualizer-size", render.DefaultVisualizerSize, "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH / W%xH% (e.g. 1200x260 or 50%x30%).")
 	fs.BoolVar(&cfg.VisualizerGlow, "visualizer-glow", true, "Apply subtle glow blur on Path D Auto Visualizer presets.")
 	fs.IntVar(&cfg.VisualizerBrightness, "visualizer-brightness", render.DefaultVisualizerBrightness, "Global Path D visualizer brightness percentage in 10..100.")
 	fs.DurationVar(&cfg.FadeToBlack, "fade-to-black", 0, "Fade Path D video and burned Title Overlays to #000000 black after this duration (e.g. 15m; 0 disables).")
 	fs.BoolVar(&cfg.DimTitles, "dim-titles", false, "Use low-luminance translucent warm-gray ASS styling for Title Overlays.")
 	fs.StringVar(&cfg.TrackMedia, "track-media", string(mixer.TrackMediaOff), "Per-Track visual attachment mode: off, auto (sidecar/ID3), or <manifest.json>.")
 	fs.StringVar(&cfg.TrackMediaLayout, "track-media-layout", string(mixer.TrackMediaLayoutAuto), "Default layout for per-Track visuals: auto, fullscreen, or card.")
+	fs.StringVar(&cfg.ArtCardPosition, "art-card-position", render.DefaultArtCardPosition, "Art Card layout preset (center, left-half, right-half, top-left, top-right, bottom-left, bottom-right) or custom X,Y in pixels or percentages (e.g. 120,80 or 10%,15%).")
+	fs.StringVar(&cfg.ArtCardSize, "art-card-size", render.DefaultArtCardSize, "Art Card size preset (auto, large, medium, small) or custom WxH / W%xH% (e.g. 600x400 or 35%x50%).")
 	fs.StringVar(&cfg.TrackTransition, "track-transition", string(render.TransitionCut), "Visual transition across Track segment boundaries: cut or dip.")
 	fs.BoolVar(&cfg.AnimateLoops, "animate-loops", false, "Convert static Background Visual / Track Visual images into cached 30fps seamless loops before rendering.")
 	fs.BoolVar(&cfg.BeatReactive, "beat-reactive", false, "Detect Track BPM and apply subtle beat-synced luminance pulse & musical-bar loop snapping.")
@@ -312,6 +314,11 @@ func parseCLIOptions(args []string, helpOut io.Writer) (mixer.Config, CLIOptions
 		return mixer.Config{}, CLIOptions{}, fmt.Errorf("unknown --visualizer-position %q (supported: center, bottom, top, bottom-left, bottom-right)", cfg.VisualizerPosition)
 	}
 	if _, _, _, _, err := render.ParseVisualizerSize(cfg.VisualizerSize, resSpec.Width, resSpec.Height); err != nil {
+		return mixer.Config{}, CLIOptions{}, err
+	}
+	if _, _, _, normArtPos, err := render.ParseArtCardPosition(cfg.ArtCardPosition, resSpec.Width, resSpec.Height); err != nil {
+		return mixer.Config{}, CLIOptions{}, err
+	} else if _, _, _, _, err := render.ParseArtCardSize(cfg.ArtCardSize, normArtPos, resSpec.Width, resSpec.Height); err != nil {
 		return mixer.Config{}, CLIOptions{}, err
 	}
 	if cfg.VisualizerBrightness < render.MinVisualizerBrightness || cfg.VisualizerBrightness > render.MaxVisualizerBrightness {

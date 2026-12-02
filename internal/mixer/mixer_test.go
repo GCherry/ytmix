@@ -1757,3 +1757,78 @@ func TestPerTrackVisualizerAndOverlayOverridesMixer(t *testing.T) {
 		t.Fatalf("expected Track 1 OverlayTitles=false override to suppress ASS generation, got %+v", segs[1])
 	}
 }
+
+func TestResolveTrackSegmentsArtCardGeometryAndTopAlign(t *testing.T) {
+	tmp := t.TempDir()
+	img1 := filepath.Join(tmp, "a.png")
+	img2 := filepath.Join(tmp, "b.png")
+	img3 := filepath.Join(tmp, "c.png")
+	for _, p := range []string{img1, img2, img3} {
+		if err := os.WriteFile(p, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tracks := []Track{
+		{Path: filepath.Join(tmp, "01.mp3"), FileName: "01.mp3", DisplayTitle: "One", Duration: 30},
+		{Path: filepath.Join(tmp, "02.mp3"), FileName: "02.mp3", DisplayTitle: "Two", Duration: 30},
+		{Path: filepath.Join(tmp, "03.mp3"), FileName: "03.mp3", DisplayTitle: "Three", Duration: 30},
+	}
+
+	cfg := Config{
+		Visualizer:       "bars",
+		OverlayTitles:    true,
+		TrackMediaLayout: string(TrackMediaLayoutCard),
+		ArtCardPosition:  "bottom-left",
+		ArtCardSize:      "30%x30%",
+		TrackOverrides: []TrackMediaOverride{
+			{TrackIndex: 0, MediaPath: img1, MediaKind: render.BackgroundKindImage, LayerMode: render.LayerArtCard},
+			{TrackIndex: 1, MediaPath: img2, MediaKind: render.BackgroundKindImage, LayerMode: render.LayerArtCard, ArtCardPosition: "96,700", ArtCardSize: "400x300"},
+			{TrackIndex: 2, MediaPath: img3, MediaKind: render.BackgroundKindImage, LayerMode: render.LayerArtCard, ArtCardPosition: "right-half", ArtCardSize: "medium"},
+		},
+	}
+
+	_, segs, err := ResolveTrackSegments(context.Background(), cfg, tracks, tmp, nil)
+	if err != nil {
+		t.Fatalf("ResolveTrackSegments failed: %v", err)
+	}
+	if len(segs) != 3 {
+		t.Fatalf("expected 3 segments, got %d", len(segs))
+	}
+
+	// Track 0 inherits Mix default bottom-left + 30%x30% -> relocates ASS Title Overlay to Alignment=7.
+	if segs[0].ArtCardPosition != "bottom-left" || segs[0].ArtCardSize != "30%x30%" {
+		t.Fatalf("Track 0 Art Card = (%q, %q), want (bottom-left, 30%%x30%%)", segs[0].ArtCardPosition, segs[0].ArtCardSize)
+	}
+	ass0, err := os.ReadFile(segs[0].SegmentASSPath)
+	if err != nil {
+		t.Fatalf("read seg 0 ASS failed: %v", err)
+	}
+	if !strings.Contains(string(ass0), ",7,60,60,55,1") {
+		t.Fatalf("expected Alignment=7 (top-left) for bottom-left Art Card, got:\n%s", string(ass0))
+	}
+
+	// Track 1 overrides to explicit X,Y -> stays manual (Alignment=1 bottom-left).
+	if segs[1].ArtCardPosition != "96,700" || segs[1].ArtCardSize != "400x300" {
+		t.Fatalf("Track 1 Art Card = (%q, %q), want (96,700, 400x300)", segs[1].ArtCardPosition, segs[1].ArtCardSize)
+	}
+	ass1, err := os.ReadFile(segs[1].SegmentASSPath)
+	if err != nil {
+		t.Fatalf("read seg 1 ASS failed: %v", err)
+	}
+	if !strings.Contains(string(ass1), ",1,60,60,55,1") {
+		t.Fatalf("expected Alignment=1 (bottom-left) for explicit custom X,Y Art Card, got:\n%s", string(ass1))
+	}
+
+	// Track 2 overrides to right-half + medium -> Alignment=1 bottom-left.
+	if segs[2].ArtCardPosition != "right-half" || segs[2].ArtCardSize != "medium" {
+		t.Fatalf("Track 2 Art Card = (%q, %q), want (right-half, medium)", segs[2].ArtCardPosition, segs[2].ArtCardSize)
+	}
+	ass2, err := os.ReadFile(segs[2].SegmentASSPath)
+	if err != nil {
+		t.Fatalf("read seg 2 ASS failed: %v", err)
+	}
+	if !strings.Contains(string(ass2), ",1,60,60,55,1") {
+		t.Fatalf("expected Alignment=1 (bottom-left) for right-half Art Card, got:\n%s", string(ass2))
+	}
+}
