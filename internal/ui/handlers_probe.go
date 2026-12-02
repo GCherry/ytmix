@@ -1092,13 +1092,28 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	rawBGPath := strings.TrimSpace(req.BGPath)
 	rawBGName := strings.TrimSpace(req.BGName)
 	rawViz := strings.TrimSpace(req.Visualizer)
-	effectiveBG := rawBGPath
-	if effectiveBG == "" {
-		effectiveBG = rawBGName
-	}
+	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && rawBGPath == "" && rawBGName == "" && rawViz != "")
 
-	skipFileCheck := bgMode == "black" || bgMode == "visualizer" || bgMode == "upload" || (bgMode == "" && rawBGPath == "" && rawBGName == "" && rawViz != "")
-	if !skipFileCheck && bgMode != "upload" {
+	var effectiveBG string
+	skipFileCheck := bgMode == "black" || isVisualizerMode || bgMode == "upload"
+	switch {
+	case bgMode == "black":
+		if rawBGPath != "" || rawBGName != "" {
+			writeError(w, http.StatusBadRequest, "--bg cannot be used with black backdrop mode")
+			return
+		}
+	case isVisualizerMode:
+		if rawBGPath != "" || rawBGName != "" {
+			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
+			return
+		}
+	case bgMode == "upload":
+		if rawBGName == "" {
+			writeError(w, http.StatusBadRequest, "bgName is required in upload mode")
+			return
+		}
+		effectiveBG = filepath.Base(rawBGName)
+	default:
 		if !s.localPathsAllowed(r) {
 			writeError(w, http.StatusForbidden, "local Background Visual paths are disabled on non-loopback or --host 0.0.0.0 sessions")
 			return
@@ -1117,9 +1132,6 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		effectiveBG = safeBG
-	} else if bgMode == "upload" && rawBGName == "" {
-		writeError(w, http.StatusBadRequest, "bgName is required in upload mode")
-		return
 	}
 
 	plan, err := mixer.BuildPlan(mixer.PlanInput{
