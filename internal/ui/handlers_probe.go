@@ -1087,158 +1087,103 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.TrackTransition) != "" {
-		if _, err := render.ValidateTrackTransition(render.TrackTransition(req.TrackTransition)); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	layoutMode, err := mixer.ValidateTrackMediaLayout(req.TrackMediaLayout)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
 	isSegmented := resolveIsSegmented(req.Segmented, req.TrackOverrides, sessMedia)
 
 	rawBGPath := strings.TrimSpace(req.BGPath)
 	rawBGName := strings.TrimSpace(req.BGName)
 	rawViz := strings.TrimSpace(req.Visualizer)
-	isBlackMode := bgMode == "black"
-	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && rawBGPath == "" && rawBGName == "" && rawViz != "")
+	effectiveBG := rawBGPath
+	if effectiveBG == "" {
+		effectiveBG = rawBGName
+	}
+
+	skipFileCheck := bgMode == "black" || bgMode == "visualizer" || bgMode == "upload" || (bgMode == "" && rawBGPath == "" && rawBGName == "" && rawViz != "")
+	if !skipFileCheck && bgMode != "upload" {
+		if !s.localPathsAllowed(r) {
+			writeError(w, http.StatusForbidden, "local Background Visual paths are disabled on non-loopback or --host 0.0.0.0 sessions")
+			return
+		}
+		if rawBGPath == "" {
+			writeError(w, http.StatusBadRequest, "bgPath is required in local mode")
+			return
+		}
+		if _, ok := render.CanonicalBackgroundExt(filepath.Ext(rawBGPath)); !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported Background Visual extension %q", filepath.Ext(rawBGPath)))
+			return
+		}
+		safeBG, err := s.resolveAllowedPath(rawBGPath, true)
+		if err != nil {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		effectiveBG = safeBG
+	} else if bgMode == "upload" && rawBGName == "" {
+		writeError(w, http.StatusBadRequest, "bgName is required in upload mode")
+		return
+	}
+
+	plan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config: mixer.Config{
+			BG:                   effectiveBG,
+			Crossfade:            req.Crossfade,
+			Normalize:            req.Normalize,
+			OverlayTitles:        req.OverlayTitles,
+			Visualizer:           rawViz,
+			VisualizerTheme:      req.VisualizerTheme,
+			VisualizerPrimary:    req.VisualizerPrimary,
+			VisualizerSecondary:  req.VisualizerSecondary,
+			VisualizerBG:         req.VisualizerBG,
+			VisualizerResolution: req.VisualizerResolution,
+			TrackMediaLayout:     req.TrackMediaLayout,
+			TrackTransition:      req.TrackTransition,
+			Segmented:            isSegmented,
+		},
+		BGMode:                bgMode,
+		Layer0Mode:            req.Layer0Mode,
+		VisualizerGlow:        req.VisualizerGlow,
+		DefaultVisualizerGlow: true,
+		Segmented:             &isSegmented,
+		SkipBinaryCheck:       true,
+		SkipFileCheck:         skipFileCheck,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	pathKind := plan.Path
+	vizCfg := plan.Visualizer
+	layer0 := plan.Layer0
+	layoutMode, _ := mixer.ValidateTrackMediaLayout(plan.Config.TrackMediaLayout)
 
 	var (
-		pathKind render.Path
-		vizCfg   render.VisualizerConfig
-		bgMeta   probe.BackgroundMeta
-		layer0   render.Layer0Spec
-		encName  = "libx264"
+		bgMeta  probe.BackgroundMeta
+		encName = "libx264"
 	)
-
 	switch {
-	case isBlackMode:
-		if rawBGPath != "" || rawBGName != "" {
-			writeError(w, http.StatusBadRequest, "--bg cannot be used with black backdrop mode")
-			return
-		}
-		if rawViz != "" && !strings.EqualFold(rawViz, "black") {
-			writeError(w, http.StatusBadRequest, "black backdrop mode conflicts with non-black visualizer preset")
-			return
-		}
-		vizCfg, err = render.ValidateVisualizerConfig(render.VisualizerConfig{
-			Preset:     "black",
-			Resolution: req.VisualizerResolution,
-		})
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		pathKind = render.PathD
-		layer0 = render.Layer0Spec{Mode: render.Layer0Black, Visualizer: vizCfg}
-	case isVisualizerMode:
-		if rawBGPath != "" || rawBGName != "" {
-			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
-			return
-		}
-		vizGlow := true
-		if req.VisualizerGlow != nil {
-			vizGlow = *req.VisualizerGlow
-		}
-		vizCfg, err = render.ValidateVisualizerConfig(render.VisualizerConfig{
-			Preset:         rawViz,
-			Theme:          req.VisualizerTheme,
-			PrimaryColor:   req.VisualizerPrimary,
-			SecondaryColor: req.VisualizerSecondary,
-			BGColor:        req.VisualizerBG,
-			Resolution:     req.VisualizerResolution,
-			Glow:           vizGlow,
-		})
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		pathKind = render.PathD
+	case pathKind == render.PathD:
 		if vizCfg.Preset != "black" && s.cfg.Runner != nil {
 			encName = s.detectPathDEncoder(r.Context(), vizCfg.Resolution).Name
 		}
-		l0Mode := render.Layer0Visualizer
-		if vizCfg.Preset == "black" {
-			l0Mode = render.Layer0Black
+	case bgMode == "upload":
+		bgMeta = sanitizeBGMeta(req.BGMeta, pathKind)
+		if pathKind == render.PathB && s.cfg.Runner != nil {
+			encName = s.detectEncoder(r.Context()).Name
 		}
-		layer0 = render.Layer0Spec{Mode: l0Mode, Visualizer: vizCfg}
 	default:
-		if rawViz != "" {
-			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
-			return
+		if (pathKind == render.PathA || pathKind == render.PathB) && s.cfg.Runner != nil {
+			if probed, probeErr := probe.ProbeBackgroundVisual(r.Context(), plan.Config.BG, s.cfg.Runner); probeErr == nil {
+				bgMeta = probed
+			}
 		}
-		if bgMode == "upload" {
-			if rawBGName == "" {
-				writeError(w, http.StatusBadRequest, "bgName is required in upload mode")
-				return
-			}
-			if _, ok := render.CanonicalBackgroundExt(filepath.Ext(rawBGName)); !ok {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported Background Visual extension %q", filepath.Ext(rawBGName)))
-				return
-			}
-			pathKind, err = render.SelectPath(rawBGName, req.OverlayTitles)
+		if !isSegmented {
+			est, err := plan.Estimate(r.Context(), tracks, &bgMeta, s.cfg.LookPath, s.cfg.Runner)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			bgMeta = sanitizeBGMeta(req.BGMeta, pathKind)
-			if pathKind == render.PathB && s.cfg.Runner != nil {
-				encName = s.detectEncoder(r.Context()).Name
-			}
-			bgKind, _, _ := render.ClassifyBackground(rawBGName)
-			layer0 = render.Layer0Spec{Mode: render.Layer0Media, BGPath: rawBGName, BGKind: bgKind}
-		} else {
-			if !s.localPathsAllowed(r) {
-				writeError(w, http.StatusForbidden, "local Background Visual paths are disabled on non-loopback or --host 0.0.0.0 sessions")
-				return
-			}
-			if rawBGPath == "" {
-				writeError(w, http.StatusBadRequest, "bgPath is required in local mode")
-				return
-			}
-			if _, ok := render.CanonicalBackgroundExt(filepath.Ext(rawBGPath)); !ok {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported Background Visual extension %q", filepath.Ext(rawBGPath)))
-				return
-			}
-			safeBG, err := s.resolveAllowedPath(rawBGPath, true)
-			if err != nil {
-				writeError(w, http.StatusForbidden, err.Error())
-				return
-			}
-			if err := mixer.ValidateBackgroundFile(safeBG); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			pathKind, err = render.SelectPath(safeBG, req.OverlayTitles)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			if (pathKind == render.PathA || pathKind == render.PathB) && s.cfg.Runner != nil {
-				if probed, probeErr := probe.ProbeBackgroundVisual(r.Context(), safeBG, s.cfg.Runner); probeErr == nil {
-					bgMeta = probed
-				}
-			}
-			if !isSegmented {
-				est, err := mixer.EstimateConfig(r.Context(), mixer.MixPlan{Config: mixer.Config{
-					BG:            safeBG,
-					Crossfade:     req.Crossfade,
-					Normalize:     req.Normalize,
-					OverlayTitles: req.OverlayTitles,
-				}}, tracks, &bgMeta, s.cfg.LookPath, s.cfg.Runner)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, err.Error())
-					return
-				}
-				writeJSON(w, http.StatusOK, est)
-				return
-			}
-			bgKind, _, _ := render.ClassifyBackground(safeBG)
-			layer0 = render.Layer0Spec{Mode: render.Layer0Media, BGPath: safeBG, BGKind: bgKind}
+			writeJSON(w, http.StatusOK, est)
+			return
 		}
 	}
 
@@ -1282,16 +1227,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
-			Config: mixer.Config{
-				BG:                   layer0.BGPath,
-				Crossfade:            req.Crossfade,
-				Normalize:            req.Normalize,
-				OverlayTitles:        req.OverlayTitles,
-				Visualizer:           layer0.Visualizer.Preset,
-				VisualizerTheme:      layer0.Visualizer.Theme,
-				VisualizerResolution: layer0.Visualizer.Resolution,
-				VisualizerGlow:       layer0.Visualizer.Glow,
-			},
+			Config:             plan.Config,
 			Tracks:             tracks,
 			Path:               pathKind,
 			BGMeta:             &bgMeta,
@@ -1311,16 +1247,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
-		Config: mixer.Config{
-			BG:                   rawBGPath,
-			Crossfade:            req.Crossfade,
-			Normalize:            req.Normalize,
-			OverlayTitles:        req.OverlayTitles,
-			Visualizer:           vizCfg.Preset,
-			VisualizerTheme:      vizCfg.Theme,
-			VisualizerResolution: vizCfg.Resolution,
-			VisualizerGlow:       vizCfg.Glow,
-		},
+		Config:             plan.Config,
 		Tracks:             tracks,
 		Path:               pathKind,
 		BGMeta:             &bgMeta,
