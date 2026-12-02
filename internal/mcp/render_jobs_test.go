@@ -163,7 +163,7 @@ func TestRenderLifecycleProgressConflictAndCompletion(t *testing.T) {
 			}
 			return nil, nil
 		},
-		RunFn: func(ctx context.Context, cfg mixer.Config, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunFn: func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
 			sink(mixer.TelemetryEvent{
 				Kind:              mixer.EventStep,
 				Step:              2,
@@ -192,10 +192,10 @@ func TestRenderLifecycleProgressConflictAndCompletion(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			if err := os.WriteFile(cfg.Timestamps, []byte("00:00 Alpha\n01:30 Beta\n"), 0644); err != nil {
+			if err := os.WriteFile(plan.Config.Timestamps, []byte("00:00 Alpha\n01:30 Beta\n"), 0644); err != nil {
 				return err
 			}
-			if err := os.WriteFile(cfg.Out, []byte("mp4"), 0644); err != nil {
+			if err := os.WriteFile(plan.Config.Out, []byte("mp4"), 0644); err != nil {
 				return err
 			}
 			sink(mixer.TelemetryEvent{
@@ -543,7 +543,7 @@ func TestRenderCancellationFailureAndGracefulShutdown(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			RunWithTracksFn: func(ctx context.Context, _ mixer.Config, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			RunWithTracksFn: func(ctx context.Context, _ mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
 				if failOnce {
 					failOnce = false
 					return errors.New("ffmpeg exploded")
@@ -603,8 +603,8 @@ func TestRenderJobRingEvictionUnregistersResources(t *testing.T) {
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		MaxJobs:  2,
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		RunWithTracksFn: func(_ context.Context, cfg mixer.Config, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
-			return os.WriteFile(cfg.Timestamps, []byte("00:00 Track\n"), 0644)
+		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			return os.WriteFile(plan.Config.Timestamps, []byte("00:00 Track\n"), 0644)
 		},
 	})
 	defer mgr.Close()
@@ -1012,8 +1012,8 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: okLookPath,
 			Runner:   stubRunner,
-			RunFn: func(_ context.Context, cfg mixer.Config, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
-				gotCfg = cfg
+			RunFn: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+				gotCfg = plan.Config
 				close(done)
 				return nil
 			},
@@ -1080,8 +1080,8 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: okLookPath,
 			Runner:   stubRunner,
-			RunWithTracksFn: func(_ context.Context, cfg mixer.Config, tracks []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
-				gotCfg = cfg
+			RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, tracks []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+				gotCfg = plan.Config
 				gotTracks = tracks
 				close(done)
 				return nil

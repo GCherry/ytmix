@@ -27,11 +27,11 @@ const (
 	maxTimestampsBytes   = 4 << 20 // 4 MiB safety cap for reading timestamps.txt
 )
 
-// RunFunc executes the full Mix pipeline from cfg.AudioDir.
-type RunFunc func(ctx context.Context, cfg mixer.Config, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+// RunFunc executes the full Mix pipeline from plan.Config.AudioDir.
+type RunFunc func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
 
 // RunWithTracksFunc executes the full Mix pipeline using an explicit ordered Track slice.
-type RunWithTracksFunc func(ctx context.Context, cfg mixer.Config, tracks []mixer.Track, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+type RunWithTracksFunc func(ctx context.Context, plan mixer.MixPlan, tracks []mixer.Track, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
 
 // RenderDeps supplies host binary lookup, command runners, optional pipeline hooks, and job retention limits.
 type RenderDeps struct {
@@ -957,94 +957,64 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		return CallToolResult{}, InvalidParamsError("titleDuration must be >= 0")
 	}
 
-	bg := strings.TrimSpace(in.BG)
-	viz := strings.TrimSpace(in.Visualizer)
-	if bg != "" && viz != "" {
-		return CallToolResult{}, InvalidParamsError("bg and visualizer cannot be used together (omit bg for Path D Auto Visualizer, or omit visualizer to use a Background Visual file)")
-	}
-
-	fadeToBlack, err := parseOptionalDuration(in.FadeToBlack, "fadeToBlack")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	vizGlow, vizBrightness, err := resolveGlowAndBrightness(in.VisualizerGlow, in.VisualizerBrightness, "visualizerBrightness")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	resolvedTrackMedia, resolvedLayout, resolvedTransition, resolvedOverrides, err := resolveTrackMediaInputs(
-		in.TrackMedia,
-		in.Manifest,
-		in.TrackMediaLayout,
-		in.TrackTransition,
+	_, _, _, resolvedOverrides, err := resolveTrackMediaInputs(
+		"",
+		"",
+		"",
+		"",
 		in.TrackOverrides,
 	)
 	if err != nil {
 		return CallToolResult{}, err
 	}
 
-	fontName := strings.TrimSpace(in.FontName)
-	if fontName == "" {
-		fontName = "Arial"
-	}
-	outPathArg := strings.TrimSpace(in.Out)
-	if outPathArg == "" {
-		outPathArg = "output.mp4"
-	}
-	tsPathArg := strings.TrimSpace(in.Timestamps)
-	if tsPathArg == "" {
-		tsPathArg = "timestamps.txt"
-	}
-
-	cfg := mixer.Config{
-		AudioDir:             audioDir,
-		BG:                   bg,
-		OutDir:               strings.TrimSpace(in.OutDir),
-		Out:                  outPathArg,
-		Timestamps:           tsPathArg,
-		Crossfade:            in.Crossfade,
-		Normalize:            in.Normalize,
-		OverlayTitles:        in.OverlayTitles,
-		TitleDuration:        in.TitleDuration,
-		FontName:             fontName,
-		Shuffle:              in.Shuffle,
-		Visualizer:           viz,
-		VisualizerTheme:      in.VisualizerTheme,
-		VisualizerPrimary:    in.VisualizerPrimary,
-		VisualizerSecondary:  in.VisualizerSecondary,
-		VisualizerBG:         in.VisualizerBG,
-		VisualizerResolution: in.VisualizerResolution,
-		VisualizerPosition:   in.VisualizerPosition,
-		VisualizerSize:       in.VisualizerSize,
-		VisualizerGlow:       vizGlow,
-		VisualizerBrightness: vizBrightness,
-		FadeToBlack:          fadeToBlack,
-		DimTitles:            in.DimTitles,
-		TrackMedia:           resolvedTrackMedia,
-		TrackMediaLayout:     resolvedLayout,
-		TrackTransition:      resolvedTransition,
-		TrackOverrides:       resolvedOverrides,
-	}
-
-	if bg == "" {
-		if _, err := render.ValidateVisualizerConfig(cfg.VisualizerConfig()); err != nil {
-			return CallToolResult{}, InvalidParamsError(err.Error())
-		}
-	}
-
 	lookPath := safeLookPathFunc(m.deps.LookPath)
-	preparedCfg, pathKind, err := mixer.PreflightConfig(cfg, lookPath, false)
+	plan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config: mixer.Config{
+			AudioDir:             audioDir,
+			BG:                   strings.TrimSpace(in.BG),
+			OutDir:               strings.TrimSpace(in.OutDir),
+			Out:                  strings.TrimSpace(in.Out),
+			Timestamps:           strings.TrimSpace(in.Timestamps),
+			Crossfade:            in.Crossfade,
+			Normalize:            in.Normalize,
+			OverlayTitles:        in.OverlayTitles,
+			TitleDuration:        in.TitleDuration,
+			FontName:             in.FontName,
+			Shuffle:              in.Shuffle,
+			Visualizer:           strings.TrimSpace(in.Visualizer),
+			VisualizerTheme:      in.VisualizerTheme,
+			VisualizerPrimary:    in.VisualizerPrimary,
+			VisualizerSecondary:  in.VisualizerSecondary,
+			VisualizerBG:         in.VisualizerBG,
+			VisualizerResolution: in.VisualizerResolution,
+			VisualizerPosition:   in.VisualizerPosition,
+			VisualizerSize:       in.VisualizerSize,
+			DimTitles:            in.DimTitles,
+			TrackMedia:           in.TrackMedia,
+			TrackMediaLayout:     in.TrackMediaLayout,
+			TrackTransition:      in.TrackTransition,
+			TrackOverrides:       resolvedOverrides,
+		},
+		VisualizerGlow:        in.VisualizerGlow,
+		DefaultVisualizerGlow: true,
+		VisualizerBrightness:  in.VisualizerBrightness,
+		FadeToBlackRaw:        in.FadeToBlack,
+		Manifest:              in.Manifest,
+		LookPath:              lookPath,
+	})
 	if err != nil {
-		return mapToolError(err)
+		return mapBuildPlanError(err)
 	}
+	preparedCfg := plan.Config
+	pathKind := plan.Path
 
 	if err := m.checkCanAcceptJob(); err != nil {
 		return ErrorToolResult(err.Error()), nil
 	}
 
 	if pathKind == render.PathD {
-		if err := mixer.ValidateVisualizerFilters(ctx, preparedCfg, m.deps.Runner, nil); err != nil {
+		if err := plan.ValidateVisualizerFilters(ctx, m.deps.Runner, nil); err != nil {
 			return mapToolError(err)
 		}
 	}
@@ -1071,7 +1041,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		}
 	}
 
-	est, err := mixer.EstimateConfig(ctx, preparedCfg, tracks, nil, lookPath, m.deps.Runner)
+	est, err := plan.Estimate(ctx, tracks, nil, lookPath, m.deps.Runner)
 	if err != nil {
 		return mapToolError(err)
 	}
@@ -1080,6 +1050,10 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	if err != nil {
 		return mapToolError(err)
 	}
+	plan.Config = preparedCfg
+	plan.OutPath = preparedCfg.Out
+	plan.TimestampsPath = preparedCfg.Timestamps
+	plan.OutputsPrepared = true
 
 	jobID, err := newOpaqueJobID()
 	if err != nil {
@@ -1121,7 +1095,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 
 	go func() {
 		defer m.wg.Done()
-		m.runJob(jobCtx, job, preparedCfg, tracks, useExplicitTracks)
+		m.runJob(jobCtx, job, plan, tracks, useExplicitTracks)
 	}()
 
 	return JSONToolResult(StartRenderResult{
@@ -1138,7 +1112,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	})
 }
 
-func (m *RenderJobManager) runJob(ctx context.Context, job *renderJob, cfg mixer.Config, tracks []probe.Track, useExplicitTracks bool) {
+func (m *RenderJobManager) runJob(ctx context.Context, job *renderJob, plan mixer.MixPlan, tracks []probe.Track, useExplicitTracks bool) {
 	defer m.releaseActive(job.id)
 	defer job.cancel()
 
@@ -1149,9 +1123,9 @@ func (m *RenderJobManager) runJob(ctx context.Context, job *renderJob, cfg mixer
 
 	var err error
 	if useExplicitTracks {
-		err = m.deps.RunWithTracksFn(ctx, cfg, tracks, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
+		err = m.deps.RunWithTracksFn(ctx, plan, tracks, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
 	} else {
-		err = m.deps.RunFn(ctx, cfg, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
+		err = m.deps.RunFn(ctx, plan, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
 	}
 	job.finish(err)
 }

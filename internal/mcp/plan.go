@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/probe"
@@ -384,34 +383,19 @@ func previewVisualizerToolDefinition() Tool {
 	}
 }
 
-func parseOptionalDuration(raw, fieldName string) (time.Duration, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 0, nil
+func mapBuildPlanError(err error) (CallToolResult, error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return CallToolResult{}, err
 	}
-	d, err := time.ParseDuration(trimmed)
-	if err != nil {
-		return 0, InvalidParamsError(fmt.Sprintf("%s must be a valid duration string (e.g. \"15m\"): %v", fieldName, err))
+	msg := err.Error()
+	if errors.Is(err, os.ErrNotExist) ||
+		strings.Contains(msg, "cannot access ") ||
+		strings.Contains(msg, "is a directory") ||
+		strings.Contains(msg, "not found on PATH") ||
+		strings.Contains(msg, "unsupported Background Visual extension") {
+		return mapToolError(err)
 	}
-	if d < 0 {
-		return 0, InvalidParamsError(fmt.Sprintf("%s must be >= 0 (got %s)", fieldName, d))
-	}
-	return d, nil
-}
-
-func resolveGlowAndBrightness(glowPtr *bool, brightnessPtr *int, brightnessField string) (bool, int, error) {
-	glow := true
-	if glowPtr != nil {
-		glow = *glowPtr
-	}
-	brightness := render.DefaultVisualizerBrightness
-	if brightnessPtr != nil {
-		brightness = *brightnessPtr
-		if brightness < render.MinVisualizerBrightness || brightness > render.MaxVisualizerBrightness {
-			return false, 0, InvalidParamsError(fmt.Sprintf("%s must be between %d and %d (got %d)", brightnessField, render.MinVisualizerBrightness, render.MaxVisualizerBrightness, brightness))
-		}
-	}
-	return glow, brightness, nil
+	return CallToolResult{}, InvalidParamsError(msg)
 }
 
 func lookPathAvailable(lookPath func(string) (string, error), bin string) bool {
@@ -561,83 +545,55 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 		return CallToolResult{}, InvalidParamsError("titleDuration must be >= 0")
 	}
 
-	bg := strings.TrimSpace(in.BG)
-	viz := strings.TrimSpace(in.Visualizer)
-	if bg != "" && viz != "" {
-		return CallToolResult{}, InvalidParamsError("bg and visualizer cannot be used together (omit bg for Path D Auto Visualizer, or omit visualizer to use a Background Visual file)")
-	}
-
-	fadeToBlack, err := parseOptionalDuration(in.FadeToBlack, "fadeToBlack")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	vizGlow, vizBrightness, err := resolveGlowAndBrightness(in.VisualizerGlow, in.VisualizerBrightness, "visualizerBrightness")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	resolvedTrackMedia, resolvedLayout, resolvedTransition, resolvedOverrides, err := resolveTrackMediaInputs(
-		in.TrackMedia,
-		in.Manifest,
-		in.TrackMediaLayout,
-		in.TrackTransition,
+	_, _, _, resolvedOverrides, err := resolveTrackMediaInputs(
+		"",
+		"",
+		"",
+		"",
 		in.TrackOverrides,
 	)
 	if err != nil {
 		return CallToolResult{}, err
 	}
 
-	fontName := strings.TrimSpace(in.FontName)
-	if fontName == "" {
-		fontName = "Arial"
+	plan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config: mixer.Config{
+			AudioDir:             audioDir,
+			BG:                   strings.TrimSpace(in.BG),
+			Crossfade:            in.Crossfade,
+			Normalize:            in.Normalize,
+			OverlayTitles:        in.OverlayTitles,
+			TitleDuration:        in.TitleDuration,
+			FontName:             in.FontName,
+			Shuffle:              in.Shuffle,
+			Visualizer:           strings.TrimSpace(in.Visualizer),
+			VisualizerTheme:      in.VisualizerTheme,
+			VisualizerPrimary:    in.VisualizerPrimary,
+			VisualizerSecondary:  in.VisualizerSecondary,
+			VisualizerBG:         in.VisualizerBG,
+			VisualizerResolution: in.VisualizerResolution,
+			DimTitles:            in.DimTitles,
+			TrackMedia:           in.TrackMedia,
+			TrackMediaLayout:     in.TrackMediaLayout,
+			TrackTransition:      in.TrackTransition,
+			TrackOverrides:       resolvedOverrides,
+		},
+		VisualizerGlow:        in.VisualizerGlow,
+		DefaultVisualizerGlow: true,
+		VisualizerBrightness:  in.VisualizerBrightness,
+		FadeToBlackRaw:        in.FadeToBlack,
+		Manifest:              in.Manifest,
+		SkipBinaryCheck:       true,
+	})
+	if err != nil {
+		return mapBuildPlanError(err)
 	}
-
-	cfg := mixer.Config{
-		AudioDir:             audioDir,
-		BG:                   bg,
-		Crossfade:            in.Crossfade,
-		Normalize:            in.Normalize,
-		OverlayTitles:        in.OverlayTitles,
-		TitleDuration:        in.TitleDuration,
-		FontName:             fontName,
-		Shuffle:              in.Shuffle,
-		Visualizer:           viz,
-		VisualizerTheme:      in.VisualizerTheme,
-		VisualizerPrimary:    in.VisualizerPrimary,
-		VisualizerSecondary:  in.VisualizerSecondary,
-		VisualizerBG:         in.VisualizerBG,
-		VisualizerResolution: in.VisualizerResolution,
-		VisualizerGlow:       vizGlow,
-		VisualizerBrightness: vizBrightness,
-		FadeToBlack:          fadeToBlack,
-		DimTitles:            in.DimTitles,
-		TrackMedia:           resolvedTrackMedia,
-		TrackMediaLayout:     resolvedLayout,
-		TrackTransition:      resolvedTransition,
-		TrackOverrides:       resolvedOverrides,
-	}
-
-	var normVizCfg render.VisualizerConfig
-	if bg == "" {
-		normVizCfg, err = render.ValidateVisualizerConfig(cfg.VisualizerConfig())
-		if err != nil {
-			return CallToolResult{}, InvalidParamsError(err.Error())
-		}
-	}
+	preparedCfg := plan.Config
+	pathKind := plan.Path
+	normVizCfg := plan.Visualizer
 
 	okLookPath := func(bin string) (string, error) {
 		return "/usr/bin/" + bin, nil
-	}
-	preparedCfg, pathKind, err := mixer.PreflightConfig(cfg, okLookPath, false)
-	if err != nil {
-		return mapToolError(err)
-	}
-	if strings.TrimSpace(preparedCfg.BG) == "" {
-		normVizCfg, err = render.ValidateVisualizerConfig(preparedCfg.VisualizerConfig())
-		if err != nil {
-			return CallToolResult{}, InvalidParamsError(err.Error())
-		}
 	}
 
 	hasFFmpeg := lookPathAvailable(deps.LookPath, "ffmpeg")
@@ -661,7 +617,7 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 	if hasFFmpeg && deps.Runner != nil {
 		estRunner = deps.Runner
 	}
-	est, err := mixer.EstimateConfig(ctx, preparedCfg, tracks, bgMetaPtr, okLookPath, estRunner)
+	est, err := plan.Estimate(ctx, tracks, bgMetaPtr, okLookPath, estRunner)
 	if err != nil {
 		return mapToolError(err)
 	}
@@ -721,7 +677,7 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 
 	result := PlanMixResult{
 		RenderingPath:       string(pathKind),
-		RenderingPathDetail: describeRenderingPath(pathKind),
+		RenderingPathDetail: plan.RenderingPathDetail,
 		Segmented:           preparedCfg.Segmented,
 		TrackMedia:          outTrackMedia,
 		TrackMediaLayout:    outTrackLayout,
@@ -739,27 +695,12 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 			CueCount:         cueCount,
 			DimTitles:        in.DimTitles,
 			TitleDurationSec: in.TitleDuration,
-			FontName:         fontName,
+			FontName:         preparedCfg.FontName,
 		},
 		TradeOffNotes: buildPlanTradeOffNotes(tracks, preparedCfg, normVizCfg, pathKind),
 		Warnings:      buildPlanWarnings(tracks, preparedCfg, pathKind, hasFFmpeg),
 	}
 	return JSONToolResult(result)
-}
-
-func describeRenderingPath(pathKind render.Path) string {
-	switch pathKind {
-	case render.PathA:
-		return "Path A (Stream Copy Loop)"
-	case render.PathB:
-		return "Path B (Hardware-Accelerated Overlay Loop)"
-	case render.PathC:
-		return "Path C (Low-FPS Still Image)"
-	case render.PathD:
-		return "Path D (Auto Visualizer)"
-	default:
-		return string(pathKind)
-	}
 }
 
 func buildPlanWarnings(tracks []probe.Track, cfg mixer.Config, pathKind render.Path, hasFFmpeg bool) []string {
@@ -866,32 +807,27 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 		}
 	}
 
-	glow, brightness, err := resolveGlowAndBrightness(in.Glow, in.Brightness, "brightness")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	fadeToBlack, err := parseOptionalDuration(in.FadeToBlack, "fadeToBlack")
-	if err != nil {
-		return CallToolResult{}, err
-	}
-
-	normCfg, err := render.ValidateVisualizerConfig(render.VisualizerConfig{
-		Preset:         in.Preset,
-		Theme:          in.Theme,
-		PrimaryColor:   in.VisualizerPrimary,
-		SecondaryColor: in.VisualizerSecondary,
-		BGColor:        in.VisualizerBG,
-		Resolution:     in.Resolution,
-		Position:       in.Position,
-		Size:           in.Size,
-		Glow:           glow,
-		Brightness:     brightness,
-		FadeToBlack:    fadeToBlack,
+	vizPlan, err := mixer.BuildPlan(mixer.PlanInput{
+		Config: mixer.Config{
+			Visualizer:           in.Preset,
+			VisualizerTheme:      in.Theme,
+			VisualizerPrimary:    in.VisualizerPrimary,
+			VisualizerSecondary:  in.VisualizerSecondary,
+			VisualizerBG:         in.VisualizerBG,
+			VisualizerResolution: in.Resolution,
+			VisualizerPosition:   in.Position,
+			VisualizerSize:       in.Size,
+		},
+		VisualizerGlow:        in.Glow,
+		DefaultVisualizerGlow: true,
+		VisualizerBrightness:  in.Brightness,
+		FadeToBlackRaw:        in.FadeToBlack,
+		SkipBinaryCheck:       true,
 	})
 	if err != nil {
 		return CallToolResult{}, InvalidParamsError(err.Error())
 	}
+	normCfg := vizPlan.Visualizer
 
 	audioPath := strings.TrimSpace(in.AudioPath)
 	audioSource := "synthetic"

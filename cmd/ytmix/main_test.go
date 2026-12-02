@@ -214,7 +214,7 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := RunEstimate(context.Background(), cfg, &out, okLookPath, runner); err != nil {
+		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, runner); err != nil {
 			t.Fatalf("RunEstimate Path A error: %v", err)
 		}
 		if ffmpegRenderCalled {
@@ -285,7 +285,7 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := RunEstimate(context.Background(), cfg, &out, okLookPath, runner); err != nil {
+		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, runner); err != nil {
 			t.Fatalf("RunEstimate Path D error: %v", err)
 		}
 		if _, err := os.Stat(outDir); !os.IsNotExist(err) {
@@ -332,11 +332,11 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		err := RunEstimate(context.Background(), mixer.Config{
+		err := RunEstimate(context.Background(), mixer.MixPlan{Config: mixer.Config{
 			AudioDir:   audioDir,
 			OutDir:     filepath.Join(workDir, "missing"),
 			Visualizer: "3dscope",
-		}, &out, okLookPath, runner)
+		}}, &out, okLookPath, runner)
 		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
 			t.Fatalf("expected missing a3dscope error, got: %v", err)
 		}
@@ -388,11 +388,11 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		err := RunEstimate(context.Background(), mixer.Config{
+		err := RunEstimate(context.Background(), mixer.MixPlan{Config: mixer.Config{
 			AudioDir:   audioDir,
 			OutDir:     outDir,
 			TrackMedia: "auto",
-		}, &out, okLookPath, runner)
+		}}, &out, okLookPath, runner)
 		if err != nil {
 			t.Fatalf("RunEstimate segmented error: %v", err)
 		}
@@ -762,8 +762,8 @@ func TestRunCLI(t *testing.T) {
 		}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runMix: func(_ context.Context, cfg mixer.Config, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
-				gotMixCfg = cfg
+			runMix: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+				gotMixCfg = plan.Config
 				return nil
 			},
 		})
@@ -778,7 +778,7 @@ func TestRunCLI(t *testing.T) {
 			stdout: &out,
 			stderr: &errOut,
 			isTTY:  true,
-			runMix: func(context.Context, mixer.Config, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
 				return errors.New("mix boom")
 			},
 		})
@@ -819,8 +819,8 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"--estimate", "--out-dir", "preview"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runEstimate: func(_ context.Context, cfg mixer.Config, w io.Writer, _ func(string) (string, error), _ mixer.CommandRunner) error {
-				estCfg = cfg
+			runEstimate: func(_ context.Context, plan mixer.MixPlan, w io.Writer, _ func(string) (string, error), _ mixer.CommandRunner) error {
+				estCfg = plan.Config
 				_, err := io.WriteString(w, "estimate ok\n")
 				return err
 			},
@@ -833,7 +833,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"--estimate"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runEstimate: func(context.Context, mixer.Config, io.Writer, func(string) (string, error), mixer.CommandRunner) error {
+			runEstimate: func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error {
 				return errors.New("estimate boom")
 			},
 		})

@@ -295,7 +295,7 @@ func (s *Server) handleProbeMultipart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := mixer.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
+	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -407,7 +407,7 @@ func (s *Server) handleSessionTracksAppend(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tracks, err := mixer.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
+	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -447,7 +447,7 @@ func (s *Server) handleProbeLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := mixer.ProbeTracksWithArt(r.Context(), safeDir, req.Shuffle, nil, s.cfg.Runner)
+	tracks, err := probe.ProbeTracksWithArt(r.Context(), safeDir, req.Shuffle, nil, s.cfg.Runner)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1081,7 +1081,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bgMode, err := resolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
+	bgMode, err := mixer.ResolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1224,12 +1224,12 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !isSegmented {
-				est, err := mixer.EstimateConfig(r.Context(), mixer.Config{
+				est, err := mixer.EstimateConfig(r.Context(), mixer.MixPlan{Config: mixer.Config{
 					BG:            safeBG,
 					Crossfade:     req.Crossfade,
 					Normalize:     req.Normalize,
 					OverlayTitles: req.OverlayTitles,
-				}, tracks, &bgMeta, s.cfg.LookPath, s.cfg.Runner)
+				}}, tracks, &bgMeta, s.cfg.LookPath, s.cfg.Runner)
 				if err != nil {
 					writeError(w, http.StatusBadRequest, err.Error())
 					return
