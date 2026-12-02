@@ -9,7 +9,7 @@
   - **Path A (Stream Copy Loop):** Pre-normalizes a short `.mp4`/`.mov`/`.gif` loop once to 1080p and muxes it across the entire Mix with `-stream_loop -1 -c:v copy` (renders a 60-minute Mix in seconds with zero frame re-encoding).
   - **Path B (Hardware-Accelerated Overlay Loop):** Burns dynamic `.ass` Title Overlays over a looping visual using `h264_videotoolbox` (macOS), `h264_nvenc` (Windows/Linux), or `libx264` fallback.
   - **Path C (Low-FPS Still Image):** Encodes `.png`/`.jpg`/`.jpeg`/`.webp` artwork with `-loop 1 -tune stillimage` at `2 fps` (or `10 fps` with Title Overlays) to cut frame encoding work by up to 93%.
-  - **Path D (Auto Visualizer):** When `--bg` is omitted, generates a deterministic 1080p audio-reactive visualizer directly from `merged_audio.m4a` across **14 built-in presets** (5 Dark/Sleep modes + 9 classic visualizers) and **7 Color Themes**, with optional **Darkness & Sleep Controls** (`--visualizer-brightness`, `--fade-to-black`, `--dim-titles`, `--visualizer-glow=false`).
+  - **Path D (Auto Visualizer):** When `--bg` is omitted, generates a deterministic 1080p audio-reactive visualizer directly from `merged_audio.m4a` across **14 built-in presets** (5 Dark/Sleep modes + 9 classic visualizers) and **12 Color Themes**, with optional **Darkness & Sleep Controls** (`--visualizer-brightness`, `--fade-to-black`, `--dim-titles`, `--visualizer-glow=false`).
 - **Darkness & Sleep Modes (Path D):** Includes a true `#000000` still-image fast path (`black` at `2 fps`, or `10 fps` with titles), ultra-dim OLED-black presets (`ember`, `night-line`, `night-fog`, `lunar-halo`), global brightness scaling (`10%–100%`), exponential fade-to-black over time (`--fade-to-black`), and translucent warm-gray ASS titles (`--dim-titles`).
 - **Sample-Accurate Chapter Timestamps:** Probes exact audio durations via `ffprobe`, accounts for `--crossfade` overlap and post-normalization lengths, and writes a YouTube-ready `timestamps.txt` starting at `00:00`.
 - **Optional EBU R128 Loudness Normalization:** Normalizes each Track to YouTube's `-14 LUFS` target (`loudnorm=I=-14:TP=-1.5:LRA=11`).
@@ -56,7 +56,7 @@ go test ./...
 ## Usage Examples
 
 ```powershell
-# List all 14 built-in Path D Auto Visualizer presets, FFmpeg filter availability, and 7 Color Themes
+# List all 14 built-in Path D Auto Visualizer presets, FFmpeg filter availability, and 12 Color Themes
 ./ytmix --list-visualizers
 
 # Path D (Default Auto Visualizer): Omit --bg to generate a 1080p bars visualizer
@@ -121,7 +121,7 @@ Run `./ytmix --list-visualizers` to inspect live FFmpeg filter availability on y
 
 - **Supported MCP Methods:** `initialize` (`2025-06-18`, `2025-03-26`, `2024-11-05`), `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`.
 - **Registered Tools:**
-  - `get_capabilities` *(read-only, idempotent)* — probes `ffmpeg` and `ffprobe` availability, detected H.264 encoder (`h264_videotoolbox`, `h264_nvenc`, or `libx264` fallback) and Path D encoder info, all 14 Path D Auto Visualizer presets with live filter availability, 7 Color Themes, 3 output resolutions (`1080p`, `1440p`, `4k`), supported Background Visual extensions, and host `GOOS`.
+  - `get_capabilities` *(read-only, idempotent)* — probes `ffmpeg` and `ffprobe` availability, detected H.264 encoder (`h264_videotoolbox`, `h264_nvenc`, or `libx264` fallback) and Path D encoder info, all 14 Path D Auto Visualizer presets with live filter availability, 12 Color Themes, 3 output resolutions (`1080p`, `1440p`, `4k`), supported Background Visual extensions, and host `GOOS`.
   - `inspect_tracks` *(read-only, idempotent)* — audits an `audioDir` of `.mp3` Tracks in default sorted order via `ffprobe`, returning durations, `rawId3Title` vs. resolved `displayTitle`, total and Crossfade-adjusted `estimatedMixDurationSec`, and pre-flight warnings (Tracks `<= crossfade` or `<= 2 * crossfade`, single-track Crossfade skips, and messy filenames lacking ID3 title tags).
   - `inspect_background` *(read-only, idempotent)* — probes a Background Visual (`bgPath`) via `ffprobe`, returning media `kind` (`image` or `video`), dimensions, reduced `aspectRatio`, `is16x9`, duration, `fps`, `codec`, `pixFmt`, `nbFrames`, `hasAudio`, and pre-flight warnings (non-16:9 aspect ratios, sub-1080p resolution, missing dimensions, or looping videos containing stray audio streams).
   - `plan_mix` *(read-only, idempotent)* — simulates a Mix dry-run from `audioDir` or an explicit `tracks` list with zero disk writes, returning the selected `renderingPath` (`Path A`/`B`/`C`/`D`), `tradeOffNotes` (including `Path A` stream-copy vs. `Path B` full re-encode when `overlayTitles` is toggled), `render.MixEstimate` band and summary, Crossfade-adjusted `chapters` and `timestampsText`, and `titleOverlayPreview`.
@@ -174,7 +174,7 @@ Example MCP client configuration (`mcpServers`):
 | `--visualizer-brightness` | `int` | `100` | Global Path D visualizer brightness percentage (`10`–`100`). |
 | `--fade-to-black` | `duration` | `0s` | Fade Path D video and burned Title Overlays to `#000000` black after this duration (e.g., `15m`; `0` disables). |
 | `--dim-titles` | `bool` | `false` | Use low-luminance translucent warm-gray ASS styling (`&H789EB2AF`) for Title Overlays. |
-| `--list-visualizers` | `bool` | `false` | Print all 14 built-in Path D presets (with live FFmpeg filter availability) and 7 Color Themes and exit. |
+| `--list-visualizers` | `bool` | `false` | Print all 14 built-in Path D presets (with live FFmpeg filter availability) and 12 Color Themes and exit. |
 | `--track-media` | `string` | `off` | Per-Track visual mode: `off` (Paths A–D), `auto` (sidecar + ID3 `attached_pic`), or `<manifest.json>` path. |
 | `--track-media-layout` | `string` | `auto` | Default framing for per-Track visuals: `auto` (`Art Card` for ID3/square `aspect <= 1.25`, `Fullscreen` for widescreen), `fullscreen`, or `card`. |
 | `--track-transition` | `string` | `cut` | Visual transition at Track segment boundaries: `cut` (direct cut) or `dip` (`0.5s` fade-to-black dip). |

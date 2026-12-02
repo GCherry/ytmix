@@ -214,8 +214,8 @@ func TestGetCapabilities(t *testing.T) {
 			if len(got.Visualizers) != 14 {
 				t.Fatalf("expected 14 visualizers, got %d", len(got.Visualizers))
 			}
-			if len(got.VisualizerThemes) != 7 {
-				t.Fatalf("expected 7 themes, got %d", len(got.VisualizerThemes))
+			if len(got.VisualizerThemes) != 12 {
+				t.Fatalf("expected 12 themes, got %d", len(got.VisualizerThemes))
 			}
 			if len(got.VisualizerResolutions) != 3 {
 				t.Fatalf("expected 3 resolutions, got %d", len(got.VisualizerResolutions))
