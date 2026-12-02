@@ -64,20 +64,22 @@ type Layer0Spec struct {
 
 // TrackSegmentSpec describes one Track's time slot and visual layer configuration.
 type TrackSegmentSpec struct {
-	Index          int
-	StartSec       float64
-	SlotDuration   float64
-	MediaPath      string
-	MediaKind      BackgroundKind
-	LayerMode      TrackLayerMode
-	Visualizer     *VisualizerConfig
-	Transition     TrackTransition
-	SegmentASSPath string
-	FontsDir       string
-	OverlayTitles  bool
-	BeatReactive   bool
-	TrackBPM       float64
-	MotionSubtlety int
+	Index           int
+	StartSec        float64
+	SlotDuration    float64
+	MediaPath       string
+	MediaKind       BackgroundKind
+	LayerMode       TrackLayerMode
+	ArtCardPosition string
+	ArtCardSize     string
+	Visualizer      *VisualizerConfig
+	Transition      TrackTransition
+	SegmentASSPath  string
+	FontsDir        string
+	OverlayTitles   bool
+	BeatReactive    bool
+	TrackBPM        float64
+	MotionSubtlety  int
 }
 
 // SegmentedRenderOptions configures Engine Option A per-Track segment rendering and concat muxing.
@@ -569,27 +571,27 @@ func BuildSegmentArgs(
 	case LayerArtCard:
 		l0Args, _, l0Graph, l0Label := buildLayer0SegmentGraph(normLayer0, seg, mergedAudioPath, normTransition, fadeToBlack, totalMixDuration, width, height, fps, true)
 		args = append(l0Args, buildMediaInputArgs(seg.MediaPath, segKind, fps)...)
-		cardSize := evenDim(height * 64 / 100)
+		cardRect := ResolveArtCardRect(width, height, seg.ArtCardPosition, seg.ArtCardSize)
 		fcParts := []string{
 			l0Graph,
-			buildArtCardFilter(cardSize, fps, seg.BeatReactive),
+			buildArtCardFilter(cardRect.Width, cardRect.Height, fps, seg.BeatReactive),
 		}
 		post := buildSegmentPostFilters(seg, normLayer0, normTransition, fadeToBlack, totalMixDuration, true)
-		fcParts = append(fcParts, fmt.Sprintf("%s[card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,%s[vout]", l0Label, strings.Join(post, ",")))
+		fcParts = append(fcParts, fmt.Sprintf("%s[card]overlay=%d:%d:shortest=1:format=gbrp,%s[vout]", l0Label, cardRect.X, cardRect.Y, strings.Join(post, ",")))
 		args = append(args, "-filter_complex", strings.Join(fcParts, ";"), "-map", "[vout]")
 	}
 
 	return appendSegmentOutputFlags(args, encoderArgs, seg.SlotDuration, segOutPath), nil
 }
 
-func buildArtCardFilter(cardSize, fps int, beatReactive bool) string {
+func buildArtCardFilter(cardW, cardH, fps int, beatReactive bool) string {
 	borderColor := "0xffffff@0.20"
 	if beatReactive {
 		borderColor = "0xe8be5a@0.32"
 	}
 	return fmt.Sprintf(
 		"[1:v]scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,setsar=1,fps=%d,format=gbrp,pad=iw+4:ih+4:2:2:color=%s[card]",
-		cardSize, cardSize, cardSize, cardSize, fps, borderColor,
+		cardW, cardH, cardW, cardH, fps, borderColor,
 	)
 }
 

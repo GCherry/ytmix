@@ -1899,21 +1899,27 @@ body {
   background: #000000;
 }
 
+.art-card-custom-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 8px 12px;
+}
+
 .stage-l1-card-wrap {
   position: absolute;
   inset: 0;
   z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
   pointer-events: none;
 }
 
 .stage-l1-card {
-  height: 64%;
-  max-width: 72%;
-  aspect-ratio: 1 / 1;
+  position: absolute;
+  left: 31.875%;
+  top: 17.778%;
+  width: 35.9375%;
+  height: 63.889%;
   display: flex;
   align-items: center;
   justify-content: center;

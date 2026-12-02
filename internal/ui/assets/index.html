@@ -112,6 +112,29 @@
                   </select>
                 </label>
                 <label class="composer-inline-control">
+                  <span class="mono">Card Pos</span>
+                  <select id="art-card-position-select" class="select select-compact">
+                    <option value="center" selected>Center</option>
+                    <option value="left-half">Left Half</option>
+                    <option value="right-half">Right Half</option>
+                    <option value="top-left">Top-Left (PiP)</option>
+                    <option value="top-right">Top-Right (PiP)</option>
+                    <option value="bottom-left">Bottom-Left (PiP)</option>
+                    <option value="bottom-right">Bottom-Right (PiP)</option>
+                    <option value="custom">Custom (X,Y)</option>
+                  </select>
+                </label>
+                <label class="composer-inline-control">
+                  <span class="mono">Card Size</span>
+                  <select id="art-card-size-select" class="select select-compact">
+                    <option value="auto" selected>Auto</option>
+                    <option value="large">Large (64%)</option>
+                    <option value="medium">Medium (48%)</option>
+                    <option value="small">Small (30%)</option>
+                    <option value="custom">Custom (W×H)</option>
+                  </select>
+                </label>
+                <label class="composer-inline-control">
                   <span class="mono">Transition</span>
                   <select id="track-transition-select" class="select select-compact">
                     <option value="cut" selected>Cut</option>
@@ -119,6 +142,18 @@
                   </select>
                 </label>
               </div>
+            </div>
+
+            <div class="well art-card-custom-bar" id="art-card-custom-row" hidden>
+              <label class="composer-inline-control" id="art-card-custom-pos-wrap" hidden>
+                <span class="mono">Card X,Y</span>
+                <input id="art-card-custom-pos" type="text" value="120,80" placeholder="120,80 or 10%,15%" class="input input-compact mono">
+              </label>
+              <label class="composer-inline-control" id="art-card-custom-size-wrap" hidden>
+                <span class="mono">Card W×H</span>
+                <input id="art-card-custom-size" type="text" value="600x400" placeholder="600x400 or 35%x50%" class="input input-compact mono">
+              </label>
+              <span class="field-hint mono">Accepts px (600x400, 120,80) or % (35%x50%, 10%,15%). Bottom-Left relocates Title Overlays to top-left.</span>
             </div>
 
             <div class="well table-well">
@@ -175,6 +210,43 @@
                         <button type="button" class="mode-pill" data-layer-mode="card">Art Card</button>
                         <button type="button" class="mode-pill" data-layer-mode="backdrop">L0 Only</button>
                       </div>
+                    </div>
+                    <div class="dock-field-grid" id="track-art-card-row" hidden>
+                      <label class="dock-field">
+                        <span class="mono dock-field-label">Art Card Position</span>
+                        <select id="track-art-card-pos" class="select select-compact">
+                          <option value="">Inherit Mix Default</option>
+                          <option value="center">Center</option>
+                          <option value="left-half">Left Half</option>
+                          <option value="right-half">Right Half</option>
+                          <option value="top-left">Top-Left (PiP)</option>
+                          <option value="top-right">Top-Right (PiP)</option>
+                          <option value="bottom-left">Bottom-Left (PiP)</option>
+                          <option value="bottom-right">Bottom-Right (PiP)</option>
+                          <option value="custom">Custom (X,Y)</option>
+                        </select>
+                      </label>
+                      <label class="dock-field">
+                        <span class="mono dock-field-label">Art Card Size</span>
+                        <select id="track-art-card-size" class="select select-compact">
+                          <option value="">Inherit Mix Default</option>
+                          <option value="auto">Auto</option>
+                          <option value="large">Large (64%)</option>
+                          <option value="medium">Medium (48%)</option>
+                          <option value="small">Small (30%)</option>
+                          <option value="custom">Custom (W×H)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="dock-field-grid" id="track-art-card-custom-row" hidden>
+                      <label class="dock-field" id="track-art-card-custom-pos-wrap" hidden>
+                        <span class="mono dock-field-label">Custom X,Y (px or %)</span>
+                        <input id="track-art-card-custom-pos" type="text" value="120,80" placeholder="120,80 or 10%,15%" class="input input-compact mono">
+                      </label>
+                      <label class="dock-field" id="track-art-card-custom-size-wrap" hidden>
+                        <span class="mono dock-field-label">Custom W×H (px or %)</span>
+                        <input id="track-art-card-custom-size" type="text" value="600x400" placeholder="600x400 or 35%x50%" class="input input-compact mono">
+                      </label>
                     </div>
                   </div>
                 </details>
@@ -245,19 +317,26 @@
                             <option value="medium">Medium (55%)</option>
                             <option value="small">Small (35%)</option>
                             <option value="compact-bar">Compact Bar (60%&times;22%)</option>
-                            <option value="custom">Custom (W &times; H px)</option>
+                            <option value="custom">Custom (W &times; H px / %)</option>
                           </select>
                         </label>
                       </div>
 
                       <div class="dock-field-grid" id="track-viz-custom-size-row" hidden>
                         <label class="dock-field">
-                          <span class="mono dock-field-label">Custom Width (px)</span>
+                          <span class="mono dock-field-label">Custom Width</span>
                           <input id="track-viz-custom-w" type="number" min="160" max="1920" step="2" value="1200" class="input input-compact mono tabular-nums">
                         </label>
                         <label class="dock-field">
-                          <span class="mono dock-field-label">Custom Height (px)</span>
+                          <span class="mono dock-field-label">Custom Height</span>
                           <input id="track-viz-custom-h" type="number" min="90" max="1080" step="2" value="260" class="input input-compact mono tabular-nums">
+                        </label>
+                        <label class="dock-field">
+                          <span class="mono dock-field-label">Unit</span>
+                          <select id="track-viz-custom-unit" class="select select-compact">
+                            <option value="px" selected>px</option>
+                            <option value="%">%</option>
+                          </select>
                         </label>
                       </div>
 
@@ -570,19 +649,26 @@
                       <option value="medium">Medium (55%)</option>
                       <option value="small">Small (35%)</option>
                       <option value="compact-bar">Compact Bar (60%×22%)</option>
-                      <option value="custom">Custom (W × H px)</option>
+                      <option value="custom">Custom (W × H px / %)</option>
                     </select>
                   </div>
                 </div>
 
                 <div class="viz-custom-dims" id="viz-custom-size-row" hidden>
                   <div class="control-block">
-                    <label class="control-label" for="viz-custom-w">Custom Width (px)</label>
+                    <label class="control-label" for="viz-custom-w">Custom Width</label>
                     <input id="viz-custom-w" type="number" min="160" max="1920" step="2" value="1200" class="input mono tabular-nums">
                   </div>
                   <div class="control-block">
-                    <label class="control-label" for="viz-custom-h">Custom Height (px)</label>
+                    <label class="control-label" for="viz-custom-h">Custom Height</label>
                     <input id="viz-custom-h" type="number" min="90" max="1080" step="2" value="260" class="input mono tabular-nums">
+                  </div>
+                  <div class="control-block">
+                    <label class="control-label" for="viz-custom-unit">Unit</label>
+                    <select id="viz-custom-unit" class="select">
+                      <option value="px" selected>px</option>
+                      <option value="%">%</option>
+                    </select>
                   </div>
                   <span class="field-hint viz-custom-hint" id="viz-layout-hint">Bottom positions relocate Title Overlays to top-left.</span>
                 </div>

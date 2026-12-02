@@ -41,6 +41,8 @@ type Config struct {
 	DimTitles            bool
 	TrackMedia           string
 	TrackMediaLayout     string
+	ArtCardPosition      string
+	ArtCardSize          string
 	TrackTransition      string
 	TrackOverrides       []TrackMediaOverride
 	Segmented            bool
@@ -419,9 +421,33 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 	if _, err := render.ValidateTrackTransition(render.TrackTransition(cfg.TrackTransition)); err != nil {
 		return err
 	}
+	canvasW, canvasH := 1920, 1080
+	if resSpec, ok := render.LookupResolution(cfg.VisualizerResolution); ok {
+		canvasW, canvasH = resSpec.Width, resSpec.Height
+	}
+	_, _, _, normArtPos, err := render.ParseArtCardPosition(cfg.ArtCardPosition, canvasW, canvasH)
+	if err != nil {
+		return err
+	}
+	if _, _, _, _, err := render.ParseArtCardSize(cfg.ArtCardSize, normArtPos, canvasW, canvasH); err != nil {
+		return err
+	}
 	for i, ov := range cfg.TrackOverrides {
 		if ov.LayerMode != "" {
 			if _, err := render.ValidateTrackLayerMode(ov.LayerMode); err != nil {
+				return fmt.Errorf("track override %d: %w", i, err)
+			}
+		}
+		ovArtPos := normArtPos
+		if strings.TrimSpace(ov.ArtCardPosition) != "" {
+			_, _, _, parsedPos, err := render.ParseArtCardPosition(ov.ArtCardPosition, canvasW, canvasH)
+			if err != nil {
+				return fmt.Errorf("track override %d: %w", i, err)
+			}
+			ovArtPos = parsedPos
+		}
+		if strings.TrimSpace(ov.ArtCardSize) != "" {
+			if _, _, _, _, err := render.ParseArtCardSize(ov.ArtCardSize, ovArtPos, canvasW, canvasH); err != nil {
 				return fmt.Errorf("track override %d: %w", i, err)
 			}
 		}

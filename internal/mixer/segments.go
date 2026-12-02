@@ -190,12 +190,14 @@ func resolveTrackSegmentsWithMeta(
 			kind = k
 		}
 		overridesByIdx[idx] = TrackMediaOverride{
-			TrackIndex:    idx,
-			TrackFile:     entry.File,
-			MediaPath:     entry.Media,
-			MediaKind:     kind,
-			LayerMode:     layerMode,
-			ExplicitEmpty: strings.TrimSpace(entry.Media) == "" && layerMode == render.LayerBackdrop,
+			TrackIndex:      idx,
+			TrackFile:       entry.File,
+			MediaPath:       entry.Media,
+			MediaKind:       kind,
+			LayerMode:       layerMode,
+			ArtCardPosition: strings.TrimSpace(entry.ArtCardPosition),
+			ArtCardSize:     strings.TrimSpace(entry.ArtCardSize),
+			ExplicitEmpty:   strings.TrimSpace(entry.Media) == "" && layerMode == render.LayerBackdrop,
 		}
 	}
 
@@ -380,6 +382,17 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
+		effArtCardPos := strings.TrimSpace(cfg.ArtCardPosition)
+		effArtCardSize := strings.TrimSpace(cfg.ArtCardSize)
+		if hasOv {
+			if strings.TrimSpace(ov.ArtCardPosition) != "" {
+				effArtCardPos = strings.TrimSpace(ov.ArtCardPosition)
+			}
+			if strings.TrimSpace(ov.ArtCardSize) != "" {
+				effArtCardSize = strings.TrimSpace(ov.ArtCardSize)
+			}
+		}
+
 		var segASSPath string
 		if segOverlayTitles && tempDir != "" {
 			segASSPath = filepath.Join(tempDir, fmt.Sprintf("seg_%d.ass", i))
@@ -392,6 +405,9 @@ func resolveTrackSegmentsWithMeta(
 					layerMode != render.LayerFullscreen &&
 					!strings.EqualFold(strings.TrimSpace(layer0.Visualizer.Preset), "black") &&
 					render.VisualizerUsesTopTitleOverlay(layer0.Visualizer.Position, layer0.Visualizer.Size)
+			}
+			if layerMode == render.LayerArtCard && render.ArtCardUsesTopTitleOverlay(effArtCardPos) {
+				topAlign = true
 			}
 			if err := subtitle.WriteSegmentASSWithOptions(segASSPath, tr.DisplayTitle, slotDur, subtitle.ASSOptions{
 				TitleDuration: segTitleDuration,
@@ -440,19 +456,21 @@ func resolveTrackSegmentsWithMeta(
 		}
 
 		segments[i] = render.TrackSegmentSpec{
-			Index:          i,
-			StartSec:       sched.Starts[i],
-			SlotDuration:   slotDur,
-			MediaPath:      mediaPath,
-			MediaKind:      mediaKind,
-			LayerMode:      layerMode,
-			Visualizer:     segViz,
-			Transition:     segTransition,
-			SegmentASSPath: segASSPath,
-			OverlayTitles:  segOverlayTitles,
-			BeatReactive:   beatReactive,
-			TrackBPM:       trackBPM,
-			MotionSubtlety: motionSubtlety,
+			Index:           i,
+			StartSec:        sched.Starts[i],
+			SlotDuration:    slotDur,
+			MediaPath:       mediaPath,
+			MediaKind:       mediaKind,
+			LayerMode:       layerMode,
+			ArtCardPosition: effArtCardPos,
+			ArtCardSize:     effArtCardSize,
+			Visualizer:      segViz,
+			Transition:      segTransition,
+			SegmentASSPath:  segASSPath,
+			OverlayTitles:   segOverlayTitles,
+			BeatReactive:    beatReactive,
+			TrackBPM:        trackBPM,
+			MotionSubtlety:  motionSubtlety,
 		}
 		estInputs[i] = render.SegmentEstimateInput{
 			SlotDurationSec: slotDur,

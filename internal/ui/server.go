@@ -102,6 +102,8 @@ type healthResponse struct {
 	VisualizerResolutions   []render.ResolutionSpec         `json:"visualizerResolutions"`
 	VisualizerPositions     []render.VisualizerPositionSpec `json:"visualizerPositions"`
 	VisualizerSizes         []render.VisualizerSizeSpec     `json:"visualizerSizes"`
+	ArtCardPositions        []render.ArtCardPositionSpec    `json:"artCardPositions"`
+	ArtCardSizes            []render.ArtCardSizeSpec        `json:"artCardSizes"`
 	Defaults                healthDefaults                  `json:"defaults"`
 	Roots                   []fsRootDTO                     `json:"roots,omitempty"`
 }
@@ -394,6 +396,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		VisualizerResolutions:   render.ListResolutions(),
 		VisualizerPositions:     render.ListVisualizerPositions(),
 		VisualizerSizes:         render.ListVisualizerSizes(),
+		ArtCardPositions:        render.ListArtCardPositions(),
+		ArtCardSizes:            render.ListArtCardSizes(),
 		Defaults: healthDefaults{
 			AudioDir:   audioDirDefault,
 			BG:         bgDefault,

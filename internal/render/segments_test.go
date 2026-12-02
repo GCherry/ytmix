@@ -472,7 +472,7 @@ func TestBuildSegmentArgsMatrix(t *testing.T) {
 				"-loop 1 -framerate 2 -i album.jpg",
 				"[0:v]setsar=1,format=gbrp[l0]",
 				"[1:v]scale=690:690:force_original_aspect_ratio=increase:flags=lanczos,crop=690:690,setsar=1,fps=2,format=gbrp,pad=iw+4:ih+4:2:2:color=0xffffff@0.20[card]",
-				"[l0][card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,format=yuv420p[vout]",
+				"[l0][card]overlay=612:192:shortest=1:format=gbrp,format=yuv420p[vout]",
 			},
 		},
 		{
@@ -496,7 +496,7 @@ func TestBuildSegmentArgsMatrix(t *testing.T) {
 				"-stream_loop -1 -i clip.mp4",
 				"scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=gbrp[l0]",
 				"scale=690:690:force_original_aspect_ratio=increase:flags=lanczos,crop=690:690,setsar=1,fps=30,format=gbrp,pad=iw+4:ih+4:2:2:color=0xffffff@0.20[card]",
-				"overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,format=yuv420p[vout]",
+				"overlay=612:192:shortest=1:format=gbrp,format=yuv420p[vout]",
 			},
 		},
 		{
@@ -525,7 +525,7 @@ func TestBuildSegmentArgsMatrix(t *testing.T) {
 				"-loop 1 -framerate 30 -i art.png",
 				"showwaves=s=1920x1080:r=30",
 				"[vpost]fps=30[vl0];",
-				"[vl0][card]overlay=(W-w)/2:(H-h)/2:shortest=1:format=gbrp,subtitles='/tmp/s1.ass',format=yuv420p[vout]",
+				"[vl0][card]overlay=612:192:shortest=1:format=gbrp,subtitles='/tmp/s1.ass',format=yuv420p[vout]",
 			},
 		},
 		{

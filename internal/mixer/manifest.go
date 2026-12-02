@@ -36,21 +36,23 @@ const (
 
 // TrackMediaOverride configures a per-Track visual and overlay override for programmatic callers and ytmix ui.
 type TrackMediaOverride struct {
-	TrackIndex     int
-	TrackFile      string
-	MediaPath      string
-	MediaKind      render.BackgroundKind
-	LayerMode      render.TrackLayerMode
-	ExplicitEmpty  bool
-	Visualizer     *render.VisualizerConfig
-	OverlayTitles  *bool
-	DimTitles      *bool
-	FontName       string
-	TitleDuration  *int
-	Transition     render.TrackTransition
-	BeatReactive   bool
-	TrackBPM       float64
-	MotionSubtlety int
+	TrackIndex      int
+	TrackFile       string
+	MediaPath       string
+	MediaKind       render.BackgroundKind
+	LayerMode       render.TrackLayerMode
+	ArtCardPosition string
+	ArtCardSize     string
+	ExplicitEmpty   bool
+	Visualizer      *render.VisualizerConfig
+	OverlayTitles   *bool
+	DimTitles       *bool
+	FontName        string
+	TitleDuration   *int
+	Transition      render.TrackTransition
+	BeatReactive    bool
+	TrackBPM        float64
+	MotionSubtlety  int
 }
 
 // ManifestLayer0 configures optional Mix Backdrop (Layer 0) settings inside a track-media JSON manifest.
@@ -67,6 +69,8 @@ type ManifestLayer0 struct {
 	VisualizerSize       string        `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool         `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int          `json:"visualizerBrightness,omitempty"`
+	ArtCardPosition      string        `json:"artCardPosition,omitempty"`
+	ArtCardSize          string        `json:"artCardSize,omitempty"`
 	FadeToBlack          time.Duration `json:"-"`
 }
 
@@ -83,6 +87,8 @@ type manifestLayer0JSON struct {
 	VisualizerSize       string          `json:"visualizerSize,omitempty"`
 	VisualizerGlow       *bool           `json:"visualizerGlow,omitempty"`
 	VisualizerBrightness *int            `json:"visualizerBrightness,omitempty"`
+	ArtCardPosition      string          `json:"artCardPosition,omitempty"`
+	ArtCardSize          string          `json:"artCardSize,omitempty"`
 	FadeToBlack          json.RawMessage `json:"fadeToBlack,omitempty"`
 }
 
@@ -101,6 +107,8 @@ func (m ManifestLayer0) MarshalJSON() ([]byte, error) {
 		VisualizerSize:       m.VisualizerSize,
 		VisualizerGlow:       m.VisualizerGlow,
 		VisualizerBrightness: m.VisualizerBrightness,
+		ArtCardPosition:      m.ArtCardPosition,
+		ArtCardSize:          m.ArtCardSize,
 	}
 	if m.FadeToBlack > 0 {
 		raw, err := json.Marshal(m.FadeToBlack.String())
@@ -130,6 +138,8 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 	m.VisualizerSize = raw.VisualizerSize
 	m.VisualizerGlow = raw.VisualizerGlow
 	m.VisualizerBrightness = raw.VisualizerBrightness
+	m.ArtCardPosition = raw.ArtCardPosition
+	m.ArtCardSize = raw.ArtCardSize
 	m.FadeToBlack = 0
 	if len(raw.FadeToBlack) > 0 && string(raw.FadeToBlack) != "null" {
 		var durStr string
@@ -155,10 +165,12 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 
 // ManifestTrackEntry configures a single Track's visual attachment in a track-media JSON manifest.
 type ManifestTrackEntry struct {
-	File      string `json:"file"`
-	Media     string `json:"media,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	LayerMode string `json:"layerMode,omitempty"`
+	File            string `json:"file"`
+	Media           string `json:"media,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	LayerMode       string `json:"layerMode,omitempty"`
+	ArtCardPosition string `json:"artCardPosition,omitempty"`
+	ArtCardSize     string `json:"artCardSize,omitempty"`
 }
 
 // TrackMediaManifest is the JSON manifest schema loaded by `--track-media <manifest.json>`.
@@ -313,7 +325,27 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 				return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
 			}
 		}
+		canvasW, canvasH := 1920, 1080
+		if resSpec, ok := render.LookupResolution(l0.VisualizerResolution); ok {
+			canvasW, canvasH = resSpec.Width, resSpec.Height
+		}
+		if _, _, _, normPos, err := render.ParseArtCardPosition(l0.ArtCardPosition, canvasW, canvasH); err != nil {
+			return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
+		} else if _, _, _, _, err := render.ParseArtCardSize(l0.ArtCardSize, normPos, canvasW, canvasH); err != nil {
+			return TrackMediaManifest{}, fmt.Errorf("manifest layer0: %w", err)
+		}
 		manifest.Layer0 = &l0
+	}
+
+	manifestCanvasW, manifestCanvasH := 1920, 1080
+	defaultArtPos := render.DefaultArtCardPosition
+	if manifest.Layer0 != nil {
+		if resSpec, ok := render.LookupResolution(manifest.Layer0.VisualizerResolution); ok {
+			manifestCanvasW, manifestCanvasH = resSpec.Width, resSpec.Height
+		}
+		if strings.TrimSpace(manifest.Layer0.ArtCardPosition) != "" {
+			defaultArtPos = manifest.Layer0.ArtCardPosition
+		}
 	}
 
 	seenFiles := make(map[string]struct{}, len(manifest.Tracks))
@@ -334,6 +366,19 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 		mode, err := resolveManifestEntryLayerMode(entry)
 		if err != nil {
 			return TrackMediaManifest{}, err
+		}
+		entryArtPos := defaultArtPos
+		if strings.TrimSpace(entry.ArtCardPosition) != "" {
+			_, _, _, parsedPos, err := render.ParseArtCardPosition(entry.ArtCardPosition, manifestCanvasW, manifestCanvasH)
+			if err != nil {
+				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
+			}
+			entryArtPos = parsedPos
+		}
+		if strings.TrimSpace(entry.ArtCardSize) != "" {
+			if _, _, _, _, err := render.ParseArtCardSize(entry.ArtCardSize, entryArtPos, manifestCanvasW, manifestCanvasH); err != nil {
+				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
+			}
 		}
 		mediaRef := strings.TrimSpace(entry.Media)
 		if mediaRef != "" {
@@ -358,6 +403,12 @@ func applyManifestLayer0(cfg Config, l0 *ManifestLayer0) Config {
 	}
 	if l0.FadeToBlack > 0 && cfg.FadeToBlack == 0 {
 		cfg.FadeToBlack = l0.FadeToBlack
+	}
+	if strings.TrimSpace(l0.ArtCardPosition) != "" && (strings.TrimSpace(cfg.ArtCardPosition) == "" || cfg.ArtCardPosition == render.DefaultArtCardPosition) {
+		cfg.ArtCardPosition = l0.ArtCardPosition
+	}
+	if strings.TrimSpace(l0.ArtCardSize) != "" && (strings.TrimSpace(cfg.ArtCardSize) == "" || cfg.ArtCardSize == render.DefaultArtCardSize) {
+		cfg.ArtCardSize = l0.ArtCardSize
 	}
 	if strings.TrimSpace(cfg.BG) != "" || strings.TrimSpace(cfg.Visualizer) != "" {
 		return cfg

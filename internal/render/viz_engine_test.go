@@ -228,7 +228,7 @@ func TestBuildSegmentRawVideoArgs(t *testing.T) {
 		"-f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i pipe:0",
 		"-i cover.png",
 		"scale=690:690:force_original_aspect_ratio=increase:flags=lanczos,crop=690:690,setsar=1,fps=30,format=gbrp,pad=iw+4:ih+4:2:2:color=0xffffff@0.20[card]",
-		"overlay=(W-w)/2:(H-h)/2",
+		"overlay=612:192",
 		"-video_track_timescale 90000",
 		"-colorspace bt709",
 		"subtitles='seg_0000.ass'",
