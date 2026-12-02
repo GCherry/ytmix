@@ -226,6 +226,16 @@ func TestETATrackerStep2AndStep5Convergence(t *testing.T) {
 		if remSlow < 1200.0 {
 			t.Fatalf("expected slow segmented render to adapt toward live throughput (~1485s) before 2%% progress, got %.2fs", remSlow)
 		}
+		// Crossing segFrac == 0.02 (Fraction = 0.0184) at elapsed=20s must stay on live throughput (~980s), not snap back to preRem (~588s).
+		trCross := &etaTracker{
+			est:         render.MixEstimate{VideoSec: 600.0, MixDurationSec: 485.0},
+			mixDuration: 485.0,
+			renderStart: time.Now().Add(-20 * time.Second),
+		}
+		remAt2Pct := trCross.updateSegmented(render.ProgressUpdate{Substage: "segment_0000", Fraction: 0.0184})
+		if remAt2Pct < 900.0 {
+			t.Fatalf("expected crossing segFrac==0.02 at elapsed=20s to stay on live ETA (~980s), not snap back to preRem, got %.2fs", remAt2Pct)
+		}
 	})
 }
 

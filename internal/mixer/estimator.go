@@ -485,13 +485,15 @@ func (t *etaTracker) updateSegmented(u render.ProgressUpdate) float64 {
 	}
 	// Start blending live throughput once 2% of segment work completes, or after 5s with at least
 	// 0.5% progress so very slow heavy renders adapt smoothly instead of freezing and jumping.
+	// Combine both ramps monotonically so crossing segFrac == 0.02 never snaps back toward preRem.
 	var blend float64
-	switch {
-	case segFrac >= 0.02:
-		blend = clamp01((segFrac - 0.02) / 0.06)
-	case segFrac >= 0.005 && elapsed >= 5.0:
-		blend = clamp01((elapsed - 5.0) / 10.0)
-	default:
+	if segFrac >= 0.02 {
+		blend = math.Max(blend, clamp01((segFrac-0.02)/0.06))
+	}
+	if segFrac >= 0.005 && elapsed >= 5.0 {
+		blend = math.Max(blend, clamp01((elapsed-5.0)/10.0))
+	}
+	if blend <= 0 {
 		return preRem
 	}
 	liveRem := math.Max(0, elapsed*(1.0-segFrac)/segFrac) + estConcatSec
