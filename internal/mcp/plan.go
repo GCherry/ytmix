@@ -860,8 +860,13 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 	defer os.RemoveAll(tempDir)
 
 	totalDuration := math.Max(offsetSec+30.0, normCfg.FadeToBlack.Seconds()+30.0)
-	var assPath string
+	var assPath, fontsDir string
 	if in.OverlayTitles {
+		var fontErr error
+		fontsDir, fontErr = subtitle.MaterializeBundledFonts(tempDir)
+		if fontErr != nil {
+			return ErrorToolResult(fontErr.Error()), nil
+		}
 		assPath = filepath.Join(tempDir, "titles.ass")
 		titleText := strings.TrimSpace(in.TitleText)
 		if titleText == "" {
@@ -896,6 +901,7 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 		AudioInput:    audioInput,
 		IsLavfi:       isLavfi,
 		ASSPath:       assPath,
+		FontsDir:      fontsDir,
 		OutPNGPath:    outPNGPath,
 		OverlayTitles: in.OverlayTitles,
 		OffsetSec:     offsetSec,

@@ -21,6 +21,7 @@ import (
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
+	"github.com/GCherry/ytmix/internal/subtitle"
 	"github.com/GCherry/ytmix/internal/ui"
 )
 
@@ -185,6 +186,7 @@ func IsHelpSubcommand(args []string) bool {
 // CLIOptions holds auxiliary CLI mode flags outside mixer.Config.
 type CLIOptions struct {
 	ListVisualizers bool
+	ListFonts       bool
 	Estimate        bool
 }
 
@@ -195,20 +197,20 @@ func NewFlagSet(cfg *mixer.Config, output io.Writer) *flag.FlagSet {
 
 // NewCLIFlagSet configures the CLI flag definitions for ytmix, including --list-visualizers.
 func NewCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, output io.Writer) *flag.FlagSet {
-	return newCLIFlagSet(cfg, listVisualizers, nil, output)
+	return newCLIFlagSet(cfg, listVisualizers, nil, nil, output)
 }
 
-// NewCLIFlagSetWithOptions configures the CLI flag definitions for ytmix, including --list-visualizers and --estimate.
+// NewCLIFlagSetWithOptions configures the CLI flag definitions for ytmix, including --list-visualizers, --list-fonts, and --estimate.
 func NewCLIFlagSetWithOptions(cfg *mixer.Config, opts *CLIOptions, output io.Writer) *flag.FlagSet {
 	var dummy CLIOptions
 	target := &dummy
 	if opts != nil {
 		target = opts
 	}
-	return newCLIFlagSet(cfg, &target.ListVisualizers, &target.Estimate, output)
+	return newCLIFlagSet(cfg, &target.ListVisualizers, &target.ListFonts, &target.Estimate, output)
 }
 
-func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, estimate *bool, output io.Writer) *flag.FlagSet {
+func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, listFonts *bool, estimate *bool, output io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("ytmix", flag.ContinueOnError)
 	fs.SetOutput(output)
 	fs.Usage = func() {
@@ -271,6 +273,13 @@ func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, estimate *bool, out
 		listTarget = listVisualizers
 	}
 	fs.BoolVar(listTarget, "list-visualizers", false, "List all built-in Path D Auto Visualizer presets and Color Themes and exit.")
+
+	var dummyListFonts bool
+	listFontsTarget := &dummyListFonts
+	if listFonts != nil {
+		listFontsTarget = listFonts
+	}
+	fs.BoolVar(listFontsTarget, "list-fonts", false, "List bundled open-licensed fonts and detected host system fonts and exit.")
 
 	var dummyEstimate bool
 	estimateTarget := &dummyEstimate
@@ -416,6 +425,34 @@ func PrintVisualizers(ctx context.Context, w io.Writer, lookPath func(string) (s
 	return nil
 }
 
+// PrintFonts prints bundled open-licensed fonts and detected host system fonts for --font-name.
+func PrintFonts(w io.Writer, goos string) error {
+	catalog := subtitle.ListFonts(goos)
+	if _, err := fmt.Fprintf(w, "Default Title Overlay font: %s\n\nBundled Open-Licensed Fonts (SIL OFL 1.1 — always available):\n", catalog.DefaultFont); err != nil {
+		return err
+	}
+	for _, f := range catalog.Bundled {
+		if _, err := fmt.Fprintf(w, "  %-20s [%s]\n", f.Family, f.Category); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(w, "\nSystem Fonts (%d detected on %s):\n", len(catalog.System), goos); err != nil {
+		return err
+	}
+	if len(catalog.System) == 0 {
+		if _, err := fmt.Fprintln(w, "  (none detected)"); err != nil {
+			return err
+		}
+		return nil
+	}
+	for _, fam := range catalog.System {
+		if _, err := fmt.Fprintf(w, "  %s\n", fam); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type cliDeps struct {
 	stdin            io.Reader
 	stdout           io.Writer
@@ -426,6 +463,7 @@ type cliDeps struct {
 	runner           mixer.CommandRunner
 	streamRunner     mixer.StreamRunner
 	printVisualizers func(context.Context, io.Writer, func(string) (string, error), mixer.CommandRunner) error
+	printFonts       func(io.Writer, string) error
 	runEstimate      func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error
 	runMix           func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error
 	runUI            func(context.Context, UIConfig, io.Writer) error
@@ -443,6 +481,7 @@ func defaultCLIDeps() cliDeps {
 		runner:           mixer.ExecCommandRunner,
 		streamRunner:     mixer.ExecStreamRunner,
 		printVisualizers: PrintVisualizers,
+		printFonts:       PrintFonts,
 		runEstimate:      RunEstimate,
 		runMix:           mixer.Run,
 		runUI:            runUIServer,
@@ -465,6 +504,9 @@ func (d cliDeps) withDefaults() cliDeps {
 	}
 	if d.printVisualizers == nil {
 		d.printVisualizers = PrintVisualizers
+	}
+	if d.printFonts == nil {
+		d.printFonts = PrintFonts
 	}
 	if d.runEstimate == nil {
 		d.runEstimate = RunEstimate
@@ -555,6 +597,13 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 	}
 	if opts.ListVisualizers {
 		if err := deps.printVisualizers(ctx, deps.stdout, deps.lookPath, deps.runner); err != nil {
+			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if opts.ListFonts {
+		if err := deps.printFonts(deps.stdout, deps.goos); err != nil {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 1
 		}

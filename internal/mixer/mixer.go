@@ -349,6 +349,24 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		pipeRunner = render.ExecFramePipeRunner
 	}
 
+	var fontsDir string
+	needsFonts := cfg.OverlayTitles
+	if cfg.Segmented && !needsFonts {
+		for _, seg := range segments {
+			if seg.OverlayTitles {
+				needsFonts = true
+				break
+			}
+		}
+	}
+	if needsFonts {
+		var fontErr error
+		fontsDir, fontErr = subtitle.MaterializeBundledFonts(tempDir)
+		if fontErr != nil {
+			return fontErr
+		}
+	}
+
 	var renderLabel string
 	var uniformFPS int
 	if cfg.Segmented {
@@ -361,6 +379,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 			Segments:        segments,
 			MergedAudioPath: mergedAudioPath,
 			TempDir:         tempDir,
+			FontsDir:        fontsDir,
 			OutPath:         cfg.Out,
 			Transition:      transition,
 			TotalDuration:   sched.TotalDuration,
@@ -380,6 +399,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 			BGPath:          cfg.BG,
 			MergedAudioPath: mergedAudioPath,
 			ASSPath:         assPath,
+			FontsDir:        fontsDir,
 			TempDir:         tempDir,
 			OutPath:         cfg.Out,
 			OverlayTitles:   cfg.OverlayTitles,

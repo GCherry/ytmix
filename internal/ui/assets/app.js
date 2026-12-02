@@ -1938,7 +1938,7 @@
     const title = tr ? tr.displayTitle : "Display Title";
     overlayText.textContent = `♪ ${title}`;
     const effFont = (ov && String(ov.font || "").trim()) || $("font-name-input").value.trim() || "Arial";
-    overlayText.style.fontFamily = effFont;
+    overlayText.style.fontFamily = formatCSSFontFamily(effFont);
     let effDim = Boolean(state.dimTitles);
     if (ov && ov.dim === "on") effDim = true;
     if (ov && ov.dim === "off") effDim = false;
@@ -4821,9 +4821,239 @@
     }
   }
 
+  function formatCSSFontFamily(fontName) {
+    const clean = String(fontName || "Arial").trim() || "Arial";
+    return `"${clean.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}", sans-serif`;
+  }
+
+  const fontCatalog = {
+    defaultFont: "Arial",
+    bundled: [],
+    system: [],
+  };
+  const fontComboboxRefreshers = [];
+
+  function registerBundledFontFaces(bundled) {
+    let styleEl = document.getElementById("bundled-font-faces");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "bundled-font-faces";
+      document.head.appendChild(styleEl);
+    }
+    const rules = [];
+    for (const f of bundled) {
+      if (!f || !f.family || !f.url) continue;
+      const safeFam = String(f.family).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const safeUrl = String(f.url).replace(/"/g, "%22");
+      rules.push(`@font-face { font-family: "${safeFam}"; src: url("${safeUrl}") format("truetype"); font-display: swap; }`);
+    }
+    styleEl.textContent = rules.join("\n");
+  }
+
+  async function loadFonts() {
+    try {
+      const res = await fetch("/api/fonts");
+      if (!res.ok) return;
+      const data = await res.json();
+      fontCatalog.defaultFont = data.defaultFont || "Arial";
+      fontCatalog.bundled = Array.isArray(data.bundled) ? data.bundled : [];
+      fontCatalog.system = Array.isArray(data.system) ? data.system : [];
+      registerBundledFontFaces(fontCatalog.bundled);
+      fontComboboxRefreshers.forEach((fn) => fn());
+      renderStageOverlay();
+    } catch {
+      // Keep graceful fallback to typed font names.
+    }
+  }
+
+  function initFontComboboxes() {
+    document.querySelectorAll(".font-combobox").forEach((wrap) => {
+      const input = wrap.querySelector(".font-combobox-input");
+      const toggleBtn = wrap.querySelector(".font-combobox-toggle");
+      const menu = wrap.querySelector(".font-combobox-menu");
+      if (!input || !menu) return;
+
+      const isTrackPicker = wrap.dataset.fontPicker === "track";
+      let isOpen = false;
+      let activeIdx = -1;
+
+      const getOptions = () => Array.from(menu.querySelectorAll(".font-combobox-option"));
+
+      const setActive = (idx) => {
+        const opts = getOptions();
+        if (opts.length === 0) {
+          activeIdx = -1;
+          return;
+        }
+        activeIdx = ((idx % opts.length) + opts.length) % opts.length;
+        opts.forEach((o, i) => {
+          const active = i === activeIdx;
+          o.classList.toggle("is-active", active);
+          if (active) o.scrollIntoView({ block: "nearest" });
+        });
+      };
+
+      const renderMenu = (filterText) => {
+        const q = String(filterText || "").trim().toLowerCase();
+        const currentVal = input.value.trim();
+        menu.innerHTML = "";
+        activeIdx = -1;
+
+        const appendOption = (family, tag, previewFont, valueOverride) => {
+          const val = valueOverride !== undefined ? valueOverride : family;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "font-combobox-option";
+          btn.setAttribute("role", "option");
+          btn.dataset.fontValue = val;
+          const isSelected = val.toLowerCase() === currentVal.toLowerCase();
+          if (isSelected) btn.classList.add("is-selected");
+          btn.setAttribute("aria-selected", String(isSelected));
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "font-combobox-option-name";
+          nameSpan.textContent = family;
+          if (previewFont) {
+            nameSpan.style.fontFamily = formatCSSFontFamily(previewFont);
+          }
+          btn.appendChild(nameSpan);
+
+          if (tag) {
+            const tagSpan = document.createElement("span");
+            tagSpan.className = "font-combobox-option-tag";
+            tagSpan.textContent = tag;
+            btn.appendChild(tagSpan);
+          }
+
+          btn.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            selectFont(val);
+          });
+          menu.appendChild(btn);
+        };
+
+        const appendGroup = (label) => {
+          const hdr = document.createElement("div");
+          hdr.className = "font-combobox-group";
+          hdr.textContent = label;
+          menu.appendChild(hdr);
+        };
+
+        if (isTrackPicker && (!q || "inherit mix default".includes(q))) {
+          appendOption("Inherit Mix Default", "Default", null, "");
+        }
+
+        const matchedBundled = fontCatalog.bundled.filter((f) => {
+          if (!q) return true;
+          return f.family.toLowerCase().includes(q) || String(f.category || "").toLowerCase().includes(q);
+        });
+        if (matchedBundled.length > 0) {
+          appendGroup(`Bundled Fonts · SIL OFL (${matchedBundled.length})`);
+          matchedBundled.forEach((f) => appendOption(f.family, f.category || "Bundled", f.family));
+        }
+
+        const matchedSystem = fontCatalog.system.filter((fam) => !q || fam.toLowerCase().includes(q));
+        if (matchedSystem.length > 0) {
+          appendGroup(`System Fonts (${matchedSystem.length})`);
+          matchedSystem.forEach((fam) => appendOption(fam, "", null));
+        }
+
+        if (menu.children.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "font-combobox-empty";
+          empty.textContent = q
+            ? `No listed font matches "${filterText.trim()}". Press Enter to use it as a custom font.`
+            : "No fonts discovered yet.";
+          menu.appendChild(empty);
+        }
+      };
+
+      const openMenu = (showAll) => {
+        renderMenu(showAll ? "" : input.value);
+        menu.hidden = false;
+        isOpen = true;
+        input.setAttribute("aria-expanded", "true");
+      };
+
+      const closeMenu = () => {
+        menu.hidden = true;
+        isOpen = false;
+        activeIdx = -1;
+        input.setAttribute("aria-expanded", "false");
+      };
+
+      let suppressOpen = false;
+      const selectFont = (val) => {
+        input.value = val;
+        closeMenu();
+        suppressOpen = true;
+        try {
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        } finally {
+          suppressOpen = false;
+        }
+      };
+
+      input.addEventListener("focus", () => openMenu(true));
+      input.addEventListener("input", () => {
+        if (suppressOpen) return;
+        if (!isOpen) {
+          openMenu(false);
+        } else {
+          renderMenu(input.value);
+        }
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (!isOpen) openMenu(true);
+          setActive(activeIdx + 1);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (!isOpen) openMenu(true);
+          setActive(activeIdx - 1);
+        } else if (e.key === "Enter") {
+          if (isOpen && activeIdx >= 0) {
+            e.preventDefault();
+            const opts = getOptions();
+            if (opts[activeIdx]) selectFont(opts[activeIdx].dataset.fontValue || "");
+          } else {
+            closeMenu();
+          }
+        } else if (e.key === "Escape" || e.key === "Tab") {
+          closeMenu();
+        }
+      });
+
+      if (toggleBtn) {
+        toggleBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          if (isOpen) {
+            closeMenu();
+          } else {
+            input.focus();
+            openMenu(true);
+          }
+        });
+      }
+
+      document.addEventListener("mousedown", (e) => {
+        if (isOpen && !wrap.contains(e.target)) {
+          closeMenu();
+        }
+      });
+
+      fontComboboxRefreshers.push(() => {
+        if (isOpen) renderMenu(input.value);
+      });
+    });
+  }
+
   initTheme();
   bindEvents();
+  initFontComboboxes();
   initLoopDock();
   loadHealth();
+  loadFonts();
   renderAll();
 })();
