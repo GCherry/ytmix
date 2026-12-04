@@ -2,8 +2,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,25 +11,25 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
 const (
-	defaultMaxRenderJobs = 5
+	defaultMaxRenderJobs = mixjob.DefaultMaxJobs
 	cancelWaitGrace      = 500 * time.Millisecond
 	maxTimestampsBytes   = 4 << 20 // 4 MiB safety cap for reading timestamps.txt
 )
 
 // RunFunc executes the full Mix pipeline from plan.Config.AudioDir.
-type RunFunc func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+type RunFunc = mixjob.RunFunc
 
 // RunWithTracksFunc executes the full Mix pipeline using an explicit ordered Track slice.
-type RunWithTracksFunc func(ctx context.Context, plan mixer.MixPlan, tracks []mixer.Track, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+type RunWithTracksFunc = mixjob.RunWithTracksFunc
 
 // RenderDeps supplies host binary lookup, command runners, optional pipeline hooks, and job retention limits.
 type RenderDeps struct {
@@ -44,13 +42,13 @@ type RenderDeps struct {
 }
 
 // RenderJobStatus identifies the lifecycle state of an async MCP Mix render job.
-type RenderJobStatus string
+type RenderJobStatus = mixjob.Status
 
 const (
-	RenderJobRunning   RenderJobStatus = "running"
-	RenderJobComplete  RenderJobStatus = "complete"
-	RenderJobFailed    RenderJobStatus = "failed"
-	RenderJobCancelled RenderJobStatus = "cancelled"
+	RenderJobRunning   RenderJobStatus = mixjob.StatusRunning
+	RenderJobComplete  RenderJobStatus = mixjob.StatusComplete
+	RenderJobFailed    RenderJobStatus = mixjob.StatusFailed
+	RenderJobCancelled RenderJobStatus = mixjob.StatusCancelled
 )
 
 // RenderJobSnapshot is the live JSON status and telemetry payload exposed by get_render_status and ytmix://jobs/{id}.
@@ -186,194 +184,41 @@ type verifyMixArgs struct {
 	TimestampsPath string `json:"timestampsPath"`
 }
 
-type renderJob struct {
-	id                    string
-	renderingPath         string
-	segmented             bool
-	outPath               string
-	timestampsPath        string
-	trackCount            int
-	resourceURI           string
-	timestampsResourceURI string
-	startedAt             time.Time
-	cancel                context.CancelFunc
-	done                  chan struct{}
-
-	mu                sync.Mutex
-	status            RenderJobStatus
-	step              int
-	totalSteps        int
-	progress          int
-	message           string
-	detail            string
-	substage          string
-	outTimeSec        float64
-	totalDurationSec  float64
-	speed             string
-	remainingSec      float64
-	estimatedTotalSec float64
-	estimate          *render.MixEstimate
-	cancelRequested   bool
-	errMsg            string
-	finishedAt        *time.Time
-}
-
-func (j *renderJob) snapshot() RenderJobSnapshot {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	var estCopy *render.MixEstimate
-	if j.estimate != nil {
-		cp := *j.estimate
-		estCopy = &cp
-	}
-	var finCopy *time.Time
-	if j.finishedAt != nil {
-		t := *j.finishedAt
-		finCopy = &t
-	}
+func toRenderJobSnapshot(snap mixjob.Snapshot) RenderJobSnapshot {
 	return RenderJobSnapshot{
-		JobID:                 j.id,
-		Status:                j.status,
-		Step:                  j.step,
-		TotalSteps:            j.totalSteps,
-		Progress:              j.progress,
-		Message:               j.message,
-		Detail:                j.detail,
-		Substage:              j.substage,
-		OutTimeSec:            j.outTimeSec,
-		TotalDurationSec:      j.totalDurationSec,
-		Speed:                 j.speed,
-		RemainingSec:          j.remainingSec,
-		EstimatedTotalSec:     j.estimatedTotalSec,
-		Estimate:              estCopy,
-		RenderingPath:         j.renderingPath,
-		Segmented:             j.segmented,
-		OutPath:               j.outPath,
-		TimestampsPath:        j.timestampsPath,
-		TrackCount:            j.trackCount,
-		ResourceURI:           j.resourceURI,
-		TimestampsResourceURI: j.timestampsResourceURI,
-		CancelRequested:       j.cancelRequested,
-		Error:                 j.errMsg,
-		StartedAt:             j.startedAt,
-		FinishedAt:            finCopy,
+		JobID:                 snap.ID,
+		Status:                snap.Status,
+		Step:                  snap.Step,
+		TotalSteps:            snap.TotalSteps,
+		Progress:              snap.Progress,
+		Message:               snap.Message,
+		Detail:                snap.Detail,
+		Substage:              snap.Substage,
+		OutTimeSec:            snap.OutTimeSec,
+		TotalDurationSec:      snap.TotalDurationSec,
+		Speed:                 snap.Speed,
+		RemainingSec:          snap.RemainingSec,
+		EstimatedTotalSec:     snap.EstimatedTotalSec,
+		Estimate:              snap.Estimate,
+		RenderingPath:         snap.RenderingPath,
+		Segmented:             snap.Segmented,
+		OutPath:               snap.OutPath,
+		TimestampsPath:        snap.TimestampsPath,
+		TrackCount:            snap.TrackCount,
+		ResourceURI:           jobResourceURI(snap.ID),
+		TimestampsResourceURI: jobTimestampsResourceURI(snap.ID),
+		CancelRequested:       snap.CancelRequested,
+		Error:                 snap.Error,
+		StartedAt:             snap.StartedAt,
+		FinishedAt:            snap.FinishedAt,
 	}
-}
-
-func (j *renderJob) applyTelemetry(ev mixer.TelemetryEvent) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.status != RenderJobRunning {
-		return
-	}
-	if ev.TotalSteps > 0 {
-		j.totalSteps = ev.TotalSteps
-	}
-	switch ev.Kind {
-	case mixer.EventStep:
-		j.step = ev.Step
-		j.progress = ev.Progress
-		j.message = ev.Message
-		j.detail = ev.Detail
-		j.substage = ev.Substage
-		if ev.RemainingSec >= 0 {
-			j.remainingSec = ev.RemainingSec
-		}
-		if ev.EstimatedTotalSec > 0 {
-			j.estimatedTotalSec = ev.EstimatedTotalSec
-		}
-		if ev.Estimate != nil {
-			cp := *ev.Estimate
-			j.estimate = &cp
-			if cp.MixDurationSec > 0 {
-				j.totalDurationSec = cp.MixDurationSec
-			}
-		}
-	case mixer.EventProgress:
-		j.step = ev.Step
-		j.progress = ev.Progress
-		if ev.Message != "" {
-			j.message = ev.Message
-		}
-		if ev.Detail != "" {
-			j.detail = ev.Detail
-		}
-		j.substage = ev.Substage
-		j.outTimeSec = ev.OutTimeSec
-		if ev.TotalDurationSec > 0 {
-			j.totalDurationSec = ev.TotalDurationSec
-		}
-		j.speed = ev.Speed
-		if ev.RemainingSec >= 0 {
-			j.remainingSec = ev.RemainingSec
-		}
-		if ev.EstimatedTotalSec > 0 {
-			j.estimatedTotalSec = ev.EstimatedTotalSec
-		}
-	case mixer.EventDone:
-		j.step = ev.Step
-		j.progress = ev.Progress
-		j.message = ev.Message
-		j.detail = ev.Message
-		j.substage = ""
-		if ev.TotalDurationSec > 0 {
-			j.totalDurationSec = ev.TotalDurationSec
-		}
-		j.remainingSec = 0
-		if ev.EstimatedTotalSec > 0 {
-			j.estimatedTotalSec = ev.EstimatedTotalSec
-		}
-	}
-}
-
-func (j *renderJob) finish(err error) {
-	now := time.Now()
-	j.mu.Lock()
-	if err == nil {
-		j.status = RenderJobComplete
-		j.step = 5
-		j.totalSteps = 5
-		j.progress = 100
-		j.remainingSec = 0
-		j.substage = ""
-		if strings.TrimSpace(j.message) == "" || !strings.HasPrefix(j.message, "Done!") {
-			j.message = fmt.Sprintf("Done! Rendered %s via %s.", j.outPath, j.renderingPath)
-		}
-		j.detail = j.message
-	} else if j.cancelRequested || errors.Is(err, context.Canceled) {
-		j.status = RenderJobCancelled
-		j.errMsg = err.Error()
-		j.message = "Mix render cancelled."
-		j.detail = j.message
-		j.substage = ""
-	} else {
-		j.status = RenderJobFailed
-		j.errMsg = err.Error()
-		j.message = fmt.Sprintf("Mix render failed: %v", err)
-		j.detail = j.message
-		j.substage = ""
-	}
-	j.finishedAt = &now
-	j.mu.Unlock()
-	close(j.done)
 }
 
 // RenderJobManager coordinates bounded in-memory async Mix render jobs and their dynamic MCP resources.
 type RenderJobManager struct {
 	registry *Registry
 	deps     RenderDeps
-	maxJobs  int
-
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	wg         sync.WaitGroup
-
-	mu          sync.Mutex
-	closed      bool
-	jobs        map[string]*renderJob
-	jobRing     []string
-	activeJobID string
+	jobs     *mixjob.Manager
 }
 
 // RegisterRenderTools registers start_render, get_render_status, cancel_render, and verify_mix on r
@@ -383,22 +228,22 @@ func RegisterRenderTools(r *Registry, deps RenderDeps) *RenderJobManager {
 	if maxJobs <= 0 {
 		maxJobs = defaultMaxRenderJobs
 	}
-	if deps.RunFn == nil {
-		deps.RunFn = mixer.Run
-	}
-	if deps.RunWithTracksFn == nil {
-		deps.RunWithTracksFn = mixer.RunWithTracks
-	}
-	baseCtx, baseCancel := context.WithCancel(context.Background())
 
 	mgr := &RenderJobManager{
-		registry:   r,
-		deps:       deps,
-		maxJobs:    maxJobs,
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
-		jobs:       make(map[string]*renderJob),
+		registry: r,
+		deps:     deps,
 	}
+	mgr.jobs = mixjob.NewManager(mixjob.ManagerConfig{
+		MaxJobs:         maxJobs,
+		LookPath:        safeLookPathFunc(deps.LookPath),
+		Runner:          deps.Runner,
+		StreamRunner:    deps.StreamRunner,
+		RunFn:           deps.RunFn,
+		RunWithTracksFn: deps.RunWithTracksFn,
+		OnEvict: func(jobID string) {
+			mgr.unregisterJobResources([]string{jobID})
+		},
+	})
 
 	if r == nil {
 		return mgr
@@ -422,17 +267,10 @@ func RegisterRenderTools(r *Registry, deps RenderDeps) *RenderJobManager {
 
 // Close cancels any running background Mix render and waits for active render goroutines to exit cleanly.
 func (m *RenderJobManager) Close() {
-	if m == nil {
+	if m == nil || m.jobs == nil {
 		return
 	}
-	m.mu.Lock()
-	alreadyClosed := m.closed
-	m.closed = true
-	m.mu.Unlock()
-	if !alreadyClosed && m.baseCancel != nil {
-		m.baseCancel()
-	}
-	m.wg.Wait()
+	m.jobs.Close()
 }
 
 func startRenderToolDefinition() Tool {
@@ -660,14 +498,6 @@ func verifyMixToolDefinition() Tool {
 	}
 }
 
-func newOpaqueJobID() (string, error) {
-	var raw [12]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("generate job id: %w", err)
-	}
-	return "job_" + hex.EncodeToString(raw[:]), nil
-}
-
 func jobResourceURI(jobID string) string {
 	return "ytmix://jobs/" + jobID
 }
@@ -685,92 +515,21 @@ func safeLookPathFunc(lookPath func(string) (string, error)) func(string) (strin
 	}
 }
 
-func (m *RenderJobManager) checkCanAcceptJob() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return errors.New("render job manager is shutting down")
-	}
-	if m.activeJobID != "" {
-		if active, ok := m.jobs[m.activeJobID]; ok {
-			active.mu.Lock()
-			running := active.status == RenderJobRunning
-			active.mu.Unlock()
-			if running {
-				return errors.New("a Mix render is already in progress")
-			}
-		}
-	}
-	return nil
-}
-
-func (m *RenderJobManager) claimJob(job *renderJob) (evictedIDs []string, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return nil, errors.New("render job manager is shutting down")
-	}
-	if m.activeJobID != "" {
-		if active, ok := m.jobs[m.activeJobID]; ok {
-			active.mu.Lock()
-			running := active.status == RenderJobRunning
-			active.mu.Unlock()
-			if running {
-				return nil, errors.New("a Mix render is already in progress")
-			}
-		}
-	}
-
-	m.activeJobID = job.id
-	m.jobs[job.id] = job
-	m.jobRing = append(m.jobRing, job.id)
-	m.wg.Add(1)
-
-	for len(m.jobRing) > m.maxJobs {
-		oldID := m.jobRing[0]
-		if oldID == m.activeJobID {
-			break
-		}
-		m.jobRing = m.jobRing[1:]
-		if _, ok := m.jobs[oldID]; ok {
-			delete(m.jobs, oldID)
-			evictedIDs = append(evictedIDs, oldID)
-		}
-	}
-	return evictedIDs, nil
-}
-
-func (m *RenderJobManager) releaseActive(jobID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.activeJobID == jobID {
-		m.activeJobID = ""
-	}
-}
-
-func (m *RenderJobManager) getJob(jobID string) (*renderJob, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	j, ok := m.jobs[jobID]
-	return j, ok
-}
-
-func (m *RenderJobManager) registerJobResources(job *renderJob) {
-	if m.registry == nil || job == nil {
+func (m *RenderJobManager) registerJobResources(jobID string) {
+	if m.registry == nil || jobID == "" {
 		return
 	}
-	jobID := job.id
 	m.registry.RegisterResource(Resource{
-		URI:         job.resourceURI,
+		URI:         jobResourceURI(jobID),
 		Name:        "Render Job " + jobID,
 		Description: "Live JSON status and telemetry snapshot for Mix render job " + jobID + ".",
 		MimeType:    "application/json",
 	}, func(_ context.Context, uri string) ([]ResourceContent, error) {
-		j, ok := m.getJob(jobID)
+		snap, ok := m.jobs.Snapshot(jobID)
 		if !ok {
 			return nil, ResourceNotFoundError(uri)
 		}
-		raw, err := json.MarshalIndent(j.snapshot(), "", "  ")
+		raw, err := json.MarshalIndent(toRenderJobSnapshot(snap), "", "  ")
 		if err != nil {
 			return nil, fmt.Errorf("marshal job status: %w", err)
 		}
@@ -782,16 +541,15 @@ func (m *RenderJobManager) registerJobResources(job *renderJob) {
 	})
 
 	m.registry.RegisterResource(Resource{
-		URI:         job.timestampsResourceURI,
+		URI:         jobTimestampsResourceURI(jobID),
 		Name:        "Render Job " + jobID + " Chapter Timestamps",
 		Description: "Generated YouTube Chapter Timestamps file (timestamps.txt) once job " + jobID + " completes.",
 		MimeType:    "text/plain",
 	}, func(_ context.Context, uri string) ([]ResourceContent, error) {
-		j, ok := m.getJob(jobID)
+		snap, ok := m.jobs.Snapshot(jobID)
 		if !ok {
 			return nil, ResourceNotFoundError(uri)
 		}
-		snap := j.snapshot()
 		if snap.Status != RenderJobComplete {
 			return nil, &RPCError{
 				Code:    ErrCodeResourceNotFound,
@@ -1013,7 +771,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	preparedCfg := plan.Config
 	pathKind := plan.Path
 
-	if err := m.checkCanAcceptJob(); err != nil {
+	if err := m.jobs.CheckCanAccept(); err != nil {
 		return ErrorToolResult(err.Error()), nil
 	}
 
@@ -1059,79 +817,33 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	plan.TimestampsPath = preparedCfg.Timestamps
 	plan.OutputsPrepared = true
 
-	jobID, err := newOpaqueJobID()
-	if err != nil {
-		return ErrorToolResult(err.Error()), nil
-	}
-
 	estCopy := est
-	jobCtx, jobCancel := context.WithCancel(m.baseCtx)
-	job := &renderJob{
-		id:                    jobID,
-		renderingPath:         string(pathKind),
-		segmented:             preparedCfg.Segmented,
-		outPath:               preparedCfg.Out,
-		timestampsPath:        preparedCfg.Timestamps,
-		trackCount:            len(tracks),
-		resourceURI:           jobResourceURI(jobID),
-		timestampsResourceURI: jobTimestampsResourceURI(jobID),
-		startedAt:             time.Now(),
-		cancel:                jobCancel,
-		done:                  make(chan struct{}),
-		status:                RenderJobRunning,
-		totalSteps:            5,
-		message:               "Queued Mix render...",
-		detail:                "Queued Mix render...",
-		totalDurationSec:      est.MixDurationSec,
-		remainingSec:          est.PointSec,
-		estimatedTotalSec:     est.PointSec,
-		estimate:              &estCopy,
-	}
-
-	evictedIDs, err := m.claimJob(job)
+	job, err := m.jobs.Start(mixjob.StartSpec{
+		Plan:              plan,
+		Tracks:            tracks,
+		UseExplicitTracks: useExplicitTracks,
+		TrackCount:        len(tracks),
+		Estimate:          &estCopy,
+	})
 	if err != nil {
-		jobCancel()
 		return ErrorToolResult(err.Error()), nil
 	}
 
-	m.registerJobResources(job)
-	m.unregisterJobResources(evictedIDs)
-
-	go func() {
-		defer m.wg.Done()
-		m.runJob(jobCtx, job, plan, tracks, useExplicitTracks)
-	}()
+	m.registerJobResources(job.ID())
+	snap := job.Snapshot()
 
 	return JSONToolResult(StartRenderResult{
-		JobID:                 job.id,
+		JobID:                 snap.ID,
 		Status:                RenderJobRunning,
-		RenderingPath:         job.renderingPath,
-		Segmented:             job.segmented,
-		OutPath:               job.outPath,
-		TimestampsPath:        job.timestampsPath,
-		TrackCount:            job.trackCount,
+		RenderingPath:         snap.RenderingPath,
+		Segmented:             snap.Segmented,
+		OutPath:               snap.OutPath,
+		TimestampsPath:        snap.TimestampsPath,
+		TrackCount:            snap.TrackCount,
 		Estimate:              est,
-		ResourceURI:           job.resourceURI,
-		TimestampsResourceURI: job.timestampsResourceURI,
+		ResourceURI:           jobResourceURI(snap.ID),
+		TimestampsResourceURI: jobTimestampsResourceURI(snap.ID),
 	})
-}
-
-func (m *RenderJobManager) runJob(ctx context.Context, job *renderJob, plan mixer.MixPlan, tracks []probe.Track, useExplicitTracks bool) {
-	defer m.releaseActive(job.id)
-	defer job.cancel()
-
-	sink := func(ev mixer.TelemetryEvent) {
-		job.applyTelemetry(ev)
-	}
-	lookPath := safeLookPathFunc(m.deps.LookPath)
-
-	var err error
-	if useExplicitTracks {
-		err = m.deps.RunWithTracksFn(ctx, plan, tracks, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
-	} else {
-		err = m.deps.RunFn(ctx, plan, sink, lookPath, m.deps.Runner, m.deps.StreamRunner)
-	}
-	job.finish(err)
 }
 
 func (m *RenderJobManager) handleGetRenderStatus(ctx context.Context, args json.RawMessage) (CallToolResult, error) {
@@ -1148,11 +860,11 @@ func (m *RenderJobManager) handleGetRenderStatus(ctx context.Context, args json.
 		return CallToolResult{}, InvalidParamsError("jobId is required and must be a non-empty string")
 	}
 
-	job, ok := m.getJob(jobID)
+	snap, ok := m.jobs.Snapshot(jobID)
 	if !ok {
 		return ErrorToolResult(fmt.Sprintf("unknown render job %q", jobID)), nil
 	}
-	return JSONToolResult(job.snapshot())
+	return JSONToolResult(toRenderJobSnapshot(snap))
 }
 
 func (m *RenderJobManager) handleCancelRender(ctx context.Context, args json.RawMessage) (CallToolResult, error) {
@@ -1169,42 +881,17 @@ func (m *RenderJobManager) handleCancelRender(ctx context.Context, args json.Raw
 		return CallToolResult{}, InvalidParamsError("jobId is required and must be a non-empty string")
 	}
 
-	job, ok := m.getJob(jobID)
-	if !ok {
-		return ErrorToolResult(fmt.Sprintf("unknown render job %q", jobID)), nil
-	}
-
-	job.mu.Lock()
-	alreadyFinished := job.status != RenderJobRunning
-	if !alreadyFinished {
-		job.cancelRequested = true
-	}
-	cancelFn := job.cancel
-	job.mu.Unlock()
-
-	if alreadyFinished {
-		return JSONToolResult(CancelRenderResult{
-			RenderJobSnapshot: job.snapshot(),
-			AlreadyFinished:   true,
-		})
-	}
-
-	if cancelFn != nil {
-		cancelFn()
-	}
-
-	timer := time.NewTimer(cancelWaitGrace)
-	defer timer.Stop()
-	select {
-	case <-job.done:
-	case <-timer.C:
-	case <-ctx.Done():
-		return CallToolResult{}, ctx.Err()
+	snap, alreadyFinished, err := m.jobs.Cancel(ctx, jobID, cancelWaitGrace)
+	if err != nil {
+		if errors.Is(err, mixjob.ErrNotFound) {
+			return ErrorToolResult(fmt.Sprintf("unknown render job %q", jobID)), nil
+		}
+		return CallToolResult{}, err
 	}
 
 	return JSONToolResult(CancelRenderResult{
-		RenderJobSnapshot: job.snapshot(),
-		AlreadyFinished:   false,
+		RenderJobSnapshot: toRenderJobSnapshot(snap),
+		AlreadyFinished:   alreadyFinished,
 	})
 }
 

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 )
@@ -1347,7 +1348,7 @@ func (s *Server) defaultSessionTrackMedia(source string, tr mixer.Track) session
 }
 
 func (s *Server) saveSession(source, tempDir string, tracks []mixer.Track, uploadedBytes int64) (string, error) {
-	sessID, err := newOpaqueID("sess")
+	sessID, err := mixjob.NewOpaqueID("sess")
 	if err != nil {
 		return "", err
 	}

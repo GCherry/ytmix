@@ -2089,9 +2089,20 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	sseReady := make(chan struct{})
 	baseRunner := stubPipelineRunner(t, map[string]string{"01_A": "30.0", "02_B": "40.0"})
+	gatedRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "ffmpeg" {
+			select {
+			case <-sseReady:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return baseRunner(ctx, name, args...)
+	}
 	streamRunner := func(ctx context.Context, onLine func(string), name string, args ...string) error {
-		if _, err := baseRunner(ctx, name, args...); err != nil {
+		if _, err := gatedRunner(ctx, name, args...); err != nil {
 			return err
 		}
 		if onLine != nil {
@@ -2110,7 +2121,7 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 		Port:         8080,
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       baseRunner,
+		Runner:       gatedRunner,
 		StreamRunner: streamRunner,
 		GOOS:         "linux",
 	})
@@ -2156,7 +2167,33 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 	defer cancel()
 	evReq := httptest.NewRequest(http.MethodGet, started.EventsURL, nil).WithContext(ctx)
 	evRec := newSSERecorder()
-	srv.Handler().ServeHTTP(evRec, evReq)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		srv.Handler().ServeHTTP(evRec, evReq)
+	}()
+
+	job, ok := srv.store.getJob(started.JobID)
+	if !ok {
+		t.Fatalf("expected job %q in store", started.JobID)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		job.mu.Lock()
+		subCount := len(job.subs)
+		job.mu.Unlock()
+		if subCount > 0 {
+			break
+		}
+		time.Sleep(1 * time.Millisecond)
+	}
+	close(sseReady)
+
+	select {
+	case <-doneCh:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for SSE completion; got:\n%s", evRec.String())
+	}
 
 	raw := evRec.String()
 	if !strings.Contains(raw, `"substage":"normalize"`) {

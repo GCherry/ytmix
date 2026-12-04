@@ -205,9 +205,7 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 			job.emit("log", map[string]any{"index": i})
 		}
 		job.finish(jobComplete, "", "complete", map[string]any{"jobId": job.id})
-		if err := srv.store.claimRenderSlot(job, ""); err != nil {
-			t.Fatal(err)
-		}
+		srv.store.registerRenderJob(job, "")
 
 		fw := &failingSSEWriter{failAt: 2, writeErr: errors.New("broken pipe")}
 		req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.id+"/events", nil)
@@ -226,10 +224,7 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 		for i := range 5 {
 			job.emit("log", map[string]any{"index": i})
 		}
-		if err := srv.store.claimRenderSlot(job, ""); err != nil {
-			t.Fatal(err)
-		}
-		defer srv.store.releaseActive(job.id)
+		srv.store.registerRenderJob(job, "")
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -255,10 +250,7 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 
 	t.Run("stops live stream immediately on write error", func(t *testing.T) {
 		job := newRenderJob("job_live_err", t.TempDir(), "out.mp4", "out.mp4", "ts.txt", "ts.txt", "Path C", func() {})
-		if err := srv.store.claimRenderSlot(job, ""); err != nil {
-			t.Fatal(err)
-		}
-		defer srv.store.releaseActive(job.id)
+		srv.store.registerRenderJob(job, "")
 
 		fw := &failingSSEWriter{failAt: 1, writeErr: errors.New("client disconnected")}
 		doneCh := make(chan struct{})

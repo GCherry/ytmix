@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/subtitle"
@@ -332,30 +332,55 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 	outPath = plan.OutPath
 	tsPath = plan.TimestampsPath
 
-	jobID, err := newOpaqueID("job")
+	jobID, err := mixjob.NewOpaqueID("job")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	jobCtx, jobCancel := context.WithCancel(s.baseCtx)
-	job := newRenderJob(jobID, jobDir, outPath, outName, tsPath, tsName, string(pathKind), jobCancel)
-	if err := s.store.claimRenderSlot(job, req.SessionID); err != nil {
-		jobCancel()
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if err := s.store.preserveCollidingArtifacts(job.id, outPath, tsPath); err != nil {
-		s.store.discardUnstartedJob(job.id)
-		jobCancel()
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("preserve prior render artifacts: %v", err))
+	uiJob := newRenderJob(jobID, jobDir, outPath, outName, tsPath, tsName, string(pathKind), nil)
+	sessionID := req.SessionID
+	registered := false
+
+	_, err = s.renderJobs.Start(mixjob.StartSpec{
+		ID:                jobID,
+		Plan:              plan,
+		Tracks:            tracks,
+		UseExplicitTracks: true,
+		TrackCount:        len(tracks),
+		Prepare: func(mj *mixjob.Job) error {
+			if err := s.store.preserveCollidingArtifacts(jobID, outPath, tsPath); err != nil {
+				return err
+			}
+			uiJob.cancel = mj.Cancel
+			s.store.registerRenderJob(uiJob, sessionID)
+			registered = true
+			return nil
+		},
+		OnEvent: func(ev mixer.TelemetryEvent, _ mixjob.Snapshot, emitProgress bool) {
+			emitRenderTelemetrySSE(uiJob, ev, emitProgress)
+		},
+		OnFinish: func(snap mixjob.Snapshot, runErr error) {
+			defer s.store.clearActiveSession(sessionID)
+			s.finishRenderJobSSE(uiJob, snap, runErr)
+		},
+	})
+	if err != nil {
+		if registered {
+			s.store.clearActiveSession(sessionID)
+			s.store.evictRenderJob(jobID)
+		}
+		switch {
+		case errors.Is(err, mixjob.ErrBusy):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, mixjob.ErrClosed):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("preserve prior render artifacts: %v", err))
+		}
 		return
 	}
 	keepJobDir = true
-
-	s.wg.Go(func() {
-		s.runRenderJob(jobCtx, job, plan, tracks)
-	})
 
 	writeJSON(w, http.StatusAccepted, renderStartResponse{
 		JobID:         jobID,
@@ -867,80 +892,48 @@ func (s *Server) parseRenderRequest(w http.ResponseWriter, r *http.Request, jobD
 	return req, bgPath, http.StatusOK, nil
 }
 
-func (s *Server) runRenderJob(ctx context.Context, job *renderJob, plan mixer.MixPlan, tracks []mixer.Track) {
-	defer s.store.releaseActive(job.id)
-	defer job.cancel()
-
-	jobStart := job.startedAt
-	if jobStart.IsZero() {
-		jobStart = time.Now()
-	}
-
-	var mu sync.Mutex
-	lastStep := 0
-	lastPct := -1
-	var lastProgressAt time.Time
-	var estimatedSec float64
-	sink := func(ev mixer.TelemetryEvent) {
+func emitRenderTelemetrySSE(job *renderJob, ev mixer.TelemetryEvent, emitProgress bool) {
+	switch ev.Kind {
+	case mixer.EventStep:
+		stepPayload := map[string]any{
+			"step":     ev.Step,
+			"total":    ev.TotalSteps,
+			"message":  ev.Message,
+			"detail":   ev.Detail,
+			"progress": ev.Progress,
+		}
 		if ev.EstimatedTotalSec > 0 {
-			mu.Lock()
-			estimatedSec = ev.EstimatedTotalSec
-			mu.Unlock()
+			stepPayload["estimatedTotalSec"] = ev.EstimatedTotalSec
+			if ev.RemainingSec >= 0 {
+				stepPayload["remainingSec"] = math.Round(ev.RemainingSec)
+			}
 		}
-		switch ev.Kind {
-		case mixer.EventStep:
-			stepPayload := map[string]any{
-				"step":     ev.Step,
-				"total":    ev.TotalSteps,
-				"message":  ev.Message,
-				"detail":   ev.Detail,
-				"progress": ev.Progress,
-			}
-			if ev.EstimatedTotalSec > 0 {
-				stepPayload["estimatedTotalSec"] = ev.EstimatedTotalSec
-				if ev.RemainingSec >= 0 {
-					stepPayload["remainingSec"] = math.Round(ev.RemainingSec)
-				}
-			}
-			job.emit("step", stepPayload)
-		case mixer.EventProgress:
-			mu.Lock()
-			now := time.Now()
-			shouldEmit := lastPct < 0 ||
-				ev.Step != lastStep ||
-				ev.Progress == 99 ||
-				(ev.Progress != lastPct && (ev.Progress-lastPct >= 5 || now.Sub(lastProgressAt) >= 250*time.Millisecond)) ||
-				now.Sub(lastProgressAt) >= time.Second
-			if shouldEmit {
-				lastStep = ev.Step
-				lastPct = ev.Progress
-				lastProgressAt = now
-			}
-			mu.Unlock()
-			if !shouldEmit {
-				return
-			}
-			remSec := -1.0
-			if ev.EstimatedTotalSec > 0 && ev.RemainingSec >= 0 {
-				remSec = math.Round(ev.RemainingSec)
-			}
-			job.emitProgress(map[string]any{
-				"step":              ev.Step,
-				"total":             ev.TotalSteps,
-				"progress":          ev.Progress,
-				"substage":          ev.Substage,
-				"outTimeSec":        ev.OutTimeSec,
-				"totalDurationSec":  ev.TotalDurationSec,
-				"speed":             ev.Speed,
-				"remainingSec":      remSec,
-				"estimatedTotalSec": ev.EstimatedTotalSec,
-			})
-		case mixer.EventDone:
-			job.emit("log", map[string]any{"message": ev.Message})
+		job.emit("step", stepPayload)
+	case mixer.EventProgress:
+		if !emitProgress {
+			return
 		}
+		remSec := -1.0
+		if ev.EstimatedTotalSec > 0 && ev.RemainingSec >= 0 {
+			remSec = math.Round(ev.RemainingSec)
+		}
+		job.emitProgress(map[string]any{
+			"step":              ev.Step,
+			"total":             ev.TotalSteps,
+			"progress":          ev.Progress,
+			"substage":          ev.Substage,
+			"outTimeSec":        ev.OutTimeSec,
+			"totalDurationSec":  ev.TotalDurationSec,
+			"speed":             ev.Speed,
+			"remainingSec":      remSec,
+			"estimatedTotalSec": ev.EstimatedTotalSec,
+		})
+	case mixer.EventDone:
+		job.emit("log", map[string]any{"message": ev.Message})
 	}
+}
 
-	err := mixer.RunWithTracks(ctx, plan, tracks, sink, s.cfg.LookPath, s.cfg.Runner, s.cfg.StreamRunner)
+func (s *Server) finishRenderJobSSE(job *renderJob, snap mixjob.Snapshot, err error) {
 	if err != nil {
 		job.finish(jobFailed, err.Error(), "error", map[string]any{
 			"jobId":   job.id,
@@ -961,9 +954,10 @@ func (s *Server) runRenderJob(ctx context.Context, job *renderJob, plan mixer.Mi
 		_ = tsFile.Close()
 	}
 
-	mu.Lock()
-	estSec := estimatedSec
-	mu.Unlock()
+	jobStart := snap.StartedAt
+	if jobStart.IsZero() {
+		jobStart = job.startedAt
+	}
 	actualSec := time.Since(jobStart).Seconds()
 
 	job.finish(jobComplete, "", "complete", map[string]any{
@@ -974,7 +968,7 @@ func (s *Server) runRenderJob(ctx context.Context, job *renderJob, plan mixer.Mi
 		"timestampsUrl":  fmt.Sprintf("/api/render/%s/timestamps", job.id),
 		"outputName":     job.outName,
 		"timestampsName": job.tsName,
-		"estimatedSec":   estSec,
+		"estimatedSec":   snap.EstimatedTotalSec,
 		"actualSec":      actualSec,
 	})
 }

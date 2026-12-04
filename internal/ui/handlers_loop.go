@@ -15,6 +15,7 @@ import (
 
 	"github.com/GCherry/ytmix/internal/loopgen"
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -590,7 +591,7 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Context, loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error)) {
-	jobID, err := newOpaqueID("loop")
+	jobID, err := mixjob.NewOpaqueID("loop")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
