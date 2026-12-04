@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/subtitle"
 )
@@ -65,6 +66,7 @@ type Server struct {
 	baseCtx            context.Context
 	cancel             context.CancelFunc
 	wg                 sync.WaitGroup
+	renderJobs         *mixjob.Manager
 	store              *jobStore
 	mux                *http.ServeMux
 	assetsFS           fs.FS
@@ -176,15 +178,23 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	baseCtx, cancel := context.WithCancel(context.Background())
+	store := newJobStore()
 	s := &Server{
 		cfg:           cfg,
 		workspaceRoot: absRoot,
 		homeDir:       homeDir,
 		baseCtx:       baseCtx,
 		cancel:        cancel,
-		store:         newJobStore(cfg.MaxJobs),
-		mux:           http.NewServeMux(),
-		assetsFS:      sub,
+		renderJobs: mixjob.NewManager(mixjob.ManagerConfig{
+			MaxJobs:      cfg.MaxJobs,
+			LookPath:     cfg.LookPath,
+			Runner:       cfg.Runner,
+			StreamRunner: cfg.StreamRunner,
+			OnEvict:      store.evictRenderJob,
+		}),
+		store:    store,
+		mux:      http.NewServeMux(),
+		assetsFS: sub,
 	}
 
 	s.addAllowedRoot("Workspace", absRoot)
@@ -195,6 +205,7 @@ func NewServer(cfg Config) (*Server, error) {
 		resolvedOutDir, err := s.canonicalizeFromConfig(trimmedOutDir)
 		if err != nil {
 			cancel()
+			s.renderJobs.Close()
 			return nil, fmt.Errorf("resolve --out-dir: %w", err)
 		}
 		s.defaultOutDir = resolvedOutDir
@@ -207,6 +218,7 @@ func NewServer(cfg Config) (*Server, error) {
 		resolvedExtra, err := s.canonicalizeFromConfig(extra)
 		if err != nil {
 			cancel()
+			s.renderJobs.Close()
 			return nil, fmt.Errorf("resolve --allow-dir %q: %w", extra, err)
 		}
 		s.addAllowedRoot(filepath.Base(resolvedExtra), resolvedExtra)
@@ -233,6 +245,7 @@ func (s *Server) HTTPServer(addr string) *http.Server {
 // Close cancels active render jobs and deletes all temporary session and job workspaces.
 func (s *Server) Close() {
 	s.cancel()
+	s.renderJobs.Close()
 	s.wg.Wait()
 	s.store.closeAll()
 }

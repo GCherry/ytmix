@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +13,11 @@ import (
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
 const (
-	defaultMaxJobs     = 5
 	defaultMaxSessions = 10
 )
 
@@ -71,12 +69,12 @@ type sseEvent struct {
 	data string
 }
 
-type jobStatus string
+type jobStatus = mixjob.Status
 
 const (
-	jobRunning  jobStatus = "running"
-	jobComplete jobStatus = "complete"
-	jobFailed   jobStatus = "failed"
+	jobRunning  jobStatus = mixjob.StatusRunning
+	jobComplete jobStatus = mixjob.StatusComplete
+	jobFailed   jobStatus = mixjob.StatusFailed
 )
 
 type renderJob struct {
@@ -97,14 +95,6 @@ type renderJob struct {
 	latestProgress *sseEvent
 	subs           map[chan sseEvent]struct{}
 	closed         bool
-}
-
-func newOpaqueID(prefix string) (string, error) {
-	var raw [12]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("generate id: %w", err)
-	}
-	return prefix + "_" + hex.EncodeToString(raw[:]), nil
 }
 
 func newRenderJob(id, dir, outPath, outName, tsPath, tsName, renderingPath string, cancel context.CancelFunc) *renderJob {
@@ -242,25 +232,18 @@ func (j *renderJob) closeAll() {
 
 type jobStore struct {
 	mu              sync.Mutex
-	maxJobs         int
 	maxSessions     int
 	sessions        map[string]*sessionState
 	sessionRing     []string
 	jobs            map[string]*renderJob
-	jobRing         []string
 	loopJobs        map[string]*renderJob
 	loopJobRing     []string
-	activeJobID     string
 	activeSessionID string
 	mediaSeq        atomic.Int64
 }
 
-func newJobStore(maxJobs int) *jobStore {
-	if maxJobs <= 0 {
-		maxJobs = defaultMaxJobs
-	}
+func newJobStore() *jobStore {
 	return &jobStore{
-		maxJobs:     maxJobs,
 		maxSessions: defaultMaxSessions,
 		sessions:    make(map[string]*sessionState),
 		jobs:        make(map[string]*renderJob),
@@ -468,62 +451,38 @@ func (st *jobStore) resolveTracksWithMedia(sessionID string, trackIDs []string) 
 	return tracks, media, sess.source, sess.tempDir, nil
 }
 
-func (st *jobStore) claimRenderSlot(job *renderJob, sessionID string) error {
+func (st *jobStore) registerRenderJob(job *renderJob, sessionID string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.activeJobID != "" {
-		if active, ok := st.jobs[st.activeJobID]; ok {
-			active.mu.Lock()
-			running := active.status == jobRunning
-			active.mu.Unlock()
-			if running {
-				return errors.New("a Mix render is already in progress")
-			}
-		}
-	}
-	st.activeJobID = job.id
-	st.activeSessionID = sessionID
 	st.jobs[job.id] = job
-	st.jobRing = append(st.jobRing, job.id)
-
-	for len(st.jobRing) > st.maxJobs {
-		oldID := st.jobRing[0]
-		if oldID == st.activeJobID {
-			break
-		}
-		st.jobRing = st.jobRing[1:]
-		if old, ok := st.jobs[oldID]; ok {
-			delete(st.jobs, oldID)
-			old.closeAll()
-			if old.dir != "" {
-				os.RemoveAll(old.dir)
-			}
-		}
+	if sessionID != "" {
+		st.activeSessionID = sessionID
 	}
-	return nil
 }
 
-func (st *jobStore) releaseActive(jobID string) {
+func (st *jobStore) clearActiveSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.activeJobID == jobID {
-		st.activeJobID = ""
+	if st.activeSessionID == sessionID {
 		st.activeSessionID = ""
 	}
 }
 
-func (st *jobStore) discardUnstartedJob(jobID string) {
+func (st *jobStore) evictRenderJob(jobID string) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.activeJobID == jobID {
-		st.activeJobID = ""
-		st.activeSessionID = ""
+	old, ok := st.jobs[jobID]
+	if ok {
+		delete(st.jobs, jobID)
 	}
-	delete(st.jobs, jobID)
-	for i, id := range st.jobRing {
-		if id == jobID {
-			st.jobRing = append(st.jobRing[:i], st.jobRing[i+1:]...)
-			break
+	st.mu.Unlock()
+
+	if ok {
+		old.closeAll()
+		if old.dir != "" {
+			os.RemoveAll(old.dir)
 		}
 	}
 }
@@ -713,10 +672,9 @@ func (st *jobStore) closeAll() {
 	st.jobs = make(map[string]*renderJob)
 	st.loopJobs = make(map[string]*renderJob)
 	st.sessions = make(map[string]*sessionState)
-	st.jobRing = nil
 	st.loopJobRing = nil
 	st.sessionRing = nil
-	st.activeJobID = ""
+	st.activeSessionID = ""
 	st.mu.Unlock()
 
 	for _, j := range jobs {
