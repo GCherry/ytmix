@@ -967,7 +967,7 @@ func TestBuildPathDFilterComplexCFRAndSegmentedParity(t *testing.T) {
 	if fpsIdx < 0 {
 		t.Fatalf("expected CFR fps=30 guard in BuildPathDFilterComplex:\n%s", fc)
 	}
-	if !(fpsIdx < brightIdx && brightIdx < subIdx && subIdx < fadeIdx && fadeIdx < yuvIdx) {
+	if fpsIdx >= brightIdx || brightIdx >= subIdx || subIdx >= fadeIdx || fadeIdx >= yuvIdx {
 		t.Fatalf("expected order fps -> brightness -> subtitles -> fade -> yuv420p, got indices (%d, %d, %d, %d, %d):\n%s",
 			fpsIdx, brightIdx, subIdx, fadeIdx, yuvIdx, fc)
 	}

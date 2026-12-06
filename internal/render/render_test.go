@@ -576,6 +576,54 @@ func TestRenderExecution(t *testing.T) {
 		}
 	})
 
+	t.Run("Path A guards negative, NaN, and Inf BGDurationSec without ffprobe", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			dur  float64
+		}{
+			{name: "negative", dur: -5.0},
+			{name: "NaN", dur: math.NaN()},
+			{name: "Inf", dur: math.Inf(1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tempDir := t.TempDir()
+				call := 0
+				streamRunner := func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+					call++
+					if call == 1 {
+						onLine("out_time_us=1000000")
+						onLine("progress=continue")
+						onLine("progress=end")
+					} else {
+						onLine("out_time_us=10000000")
+						onLine("progress=end")
+					}
+					return nil
+				}
+				var updates []ProgressUpdate
+				_, err := RenderWithOptions(context.Background(), RenderOptions{
+					BGPath:          "loop.mp4",
+					BGDurationSec:   tc.dur,
+					MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+					TempDir:         tempDir,
+					OutPath:         "out.mp4",
+					TotalDuration:   10.0,
+					GOOS:            "linux",
+					StreamRunner:    streamRunner,
+					OnProgress: func(u ProgressUpdate) {
+						updates = append(updates, u)
+					},
+				})
+				if err != nil {
+					t.Fatalf("RenderWithOptions(%s) error: %v", tc.name, err)
+				}
+				if len(updates) != 3 || math.IsNaN(updates[0].Fraction) || updates[0].Fraction <= 0 || updates[0].Fraction >= PathANormWeight {
+					t.Fatalf("expected clean fallback fraction for %s, got %+v", tc.name, updates)
+				}
+			})
+		}
+	})
+
 	t.Run("Path B probes HW encoder and falls back cleanly on probe failure", func(t *testing.T) {
 		tempDir := t.TempDir()
 		assPath := filepath.Join(tempDir, "titles.ass")

@@ -251,6 +251,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	var segments []render.TrackSegmentSpec
 	var transition render.TrackTransition
 
+	bgDurationSec := estCtx.bgMeta.DurationSec
 	if cfg.Segmented {
 		// Preserve original .mp3 paths & embedded art metadata while adopting re-probed normalized durations.
 		tracksForSegs := make([]Track, len(tracks))
@@ -284,6 +285,9 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 					return fmt.Errorf("animate Background Visual: %w", animErr)
 				}
 				cfg.BG = loopRes.CachedPath
+				if loopRes.DurationSec > 0 {
+					bgDurationSec = loopRes.DurationSec
+				}
 			}
 		}
 		if cfg.OverlayTitles {
@@ -398,7 +402,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	} else {
 		pathKind, err := render.RenderWithOptions(ctx, render.RenderOptions{
 			BGPath:          cfg.BG,
-			BGDurationSec:   estCtx.bgMeta.DurationSec,
+			BGDurationSec:   bgDurationSec,
 			MergedAudioPath: mergedAudioPath,
 			ASSPath:         assPath,
 			FontsDir:        fontsDir,
