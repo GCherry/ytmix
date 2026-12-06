@@ -18,6 +18,7 @@ import (
 
 	"github.com/GCherry/ytmix/internal/mcp"
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/sound"
 )
 
 func TestIsCharDevice(t *testing.T) {
@@ -1016,4 +1017,152 @@ func TestParseVisualizerPositionAndSizeFlags(t *testing.T) {
 			t.Fatalf("PrintVisualizers output missing %q:\n%s", want, listed)
 		}
 	}
+}
+
+func TestCLISoundNotifications(t *testing.T) {
+	tmpDir := t.TempDir()
+	customWAV := filepath.Join(tmpDir, "done.wav")
+	if err := os.WriteFile(customWAV, []byte("RIFF"), 0o600); err != nil {
+		t.Fatalf("write custom wav: %v", err)
+	}
+
+	t.Run("invalid sound value fails fast with exit 2", func(t *testing.T) {
+		var stderr bytes.Buffer
+		mixCalled := false
+		code := run(context.Background(), []string{"--sound", "bogus"}, cliDeps{
+			stderr: &stderr,
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				mixCalled = true
+				return nil
+			},
+		})
+		if code != 2 {
+			t.Fatalf("exit code = %d, want 2 (stderr: %s)", code, stderr.String())
+		}
+		if mixCalled {
+			t.Fatal("expected runMix not to execute when --sound is invalid")
+		}
+	})
+
+	t.Run("omitted --sound and --sound none stay silent", func(t *testing.T) {
+		for _, args := range [][]string{nil, {"--sound", "none"}} {
+			soundCalled := false
+			code := run(context.Background(), args, cliDeps{
+				runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+					return nil
+				},
+				playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {
+					soundCalled = true
+					return nil
+				},
+			})
+			if code != 0 {
+				t.Fatalf("args %v exit code = %d, want 0", args, code)
+			}
+			if soundCalled {
+				t.Fatalf("args %v expected sound not to play", args)
+			}
+		}
+	})
+
+	t.Run("success plays KindComplete and ignores non-fatal playback error", func(t *testing.T) {
+		var gotSpec sound.Spec
+		var gotKind sound.Kind
+		called := false
+		code := run(context.Background(), []string{"--sound", "chime"}, cliDeps{
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				return nil
+			},
+			playSound: func(_ context.Context, spec sound.Spec, kind sound.Kind, _ sound.Options) error {
+				called = true
+				gotSpec = spec
+				gotKind = kind
+				return errors.New("audio device busy")
+			},
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 even on playback error", code)
+		}
+		if !called || gotSpec.Preset != sound.PresetChime || gotKind != sound.KindComplete {
+			t.Fatalf("got called=%v spec=%+v kind=%v, want chime KindComplete", called, gotSpec, gotKind)
+		}
+	})
+
+	t.Run("custom wav path plays KindComplete", func(t *testing.T) {
+		var gotSpec sound.Spec
+		code := run(context.Background(), []string{"--sound", customWAV}, cliDeps{
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				return nil
+			},
+			playSound: func(_ context.Context, spec sound.Spec, _ sound.Kind, _ sound.Options) error {
+				gotSpec = spec
+				return nil
+			},
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if gotSpec.CustomPath != customWAV {
+			t.Fatalf("CustomPath = %q, want %q", gotSpec.CustomPath, customWAV)
+		}
+	})
+
+	t.Run("render failure plays KindError", func(t *testing.T) {
+		var gotKind sound.Kind
+		called := false
+		code := run(context.Background(), []string{"--sound", "ding"}, cliDeps{
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				return errors.New("ffmpeg failed")
+			},
+			playSound: func(_ context.Context, _ sound.Spec, kind sound.Kind, _ sound.Options) error {
+				called = true
+				gotKind = kind
+				return nil
+			},
+		})
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if !called || gotKind != sound.KindError {
+			t.Fatalf("got called=%v kind=%v, want KindError", called, gotKind)
+		}
+	})
+
+	t.Run("context canceled suppresses error cue", func(t *testing.T) {
+		called := false
+		code := run(context.Background(), []string{"--sound", "chime"}, cliDeps{
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				return context.Canceled
+			},
+			playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {
+				called = true
+				return nil
+			},
+		})
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if called {
+			t.Fatal("expected context.Canceled to suppress error cue")
+		}
+	})
+
+	t.Run("mcp subcommand remains silent", func(t *testing.T) {
+		called := false
+		code := run(context.Background(), []string{"mcp"}, cliDeps{
+			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error {
+				return nil
+			},
+			playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {
+				called = true
+				return nil
+			},
+		})
+		if code != 0 {
+			t.Fatalf("mcp exit code = %d, want 0", code)
+		}
+		if called {
+			t.Fatal("expected ytmix mcp never to invoke playSound")
+		}
+	})
 }

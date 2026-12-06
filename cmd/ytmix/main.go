@@ -21,6 +21,7 @@ import (
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
+	"github.com/GCherry/ytmix/internal/sound"
 	"github.com/GCherry/ytmix/internal/subtitle"
 	"github.com/GCherry/ytmix/internal/ui"
 )
@@ -188,6 +189,7 @@ type CLIOptions struct {
 	ListVisualizers bool
 	ListFonts       bool
 	Estimate        bool
+	Sound           string
 }
 
 // NewFlagSet configures the CLI flag definitions for ytmix.
@@ -197,20 +199,20 @@ func NewFlagSet(cfg *mixer.Config, output io.Writer) *flag.FlagSet {
 
 // NewCLIFlagSet configures the CLI flag definitions for ytmix, including --list-visualizers.
 func NewCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, output io.Writer) *flag.FlagSet {
-	return newCLIFlagSet(cfg, listVisualizers, nil, nil, output)
+	return newCLIFlagSet(cfg, listVisualizers, nil, nil, nil, output)
 }
 
-// NewCLIFlagSetWithOptions configures the CLI flag definitions for ytmix, including --list-visualizers, --list-fonts, and --estimate.
+// NewCLIFlagSetWithOptions configures the CLI flag definitions for ytmix, including --list-visualizers, --list-fonts, --estimate, and --sound.
 func NewCLIFlagSetWithOptions(cfg *mixer.Config, opts *CLIOptions, output io.Writer) *flag.FlagSet {
 	var dummy CLIOptions
 	target := &dummy
 	if opts != nil {
 		target = opts
 	}
-	return newCLIFlagSet(cfg, &target.ListVisualizers, &target.ListFonts, &target.Estimate, output)
+	return newCLIFlagSet(cfg, &target.ListVisualizers, &target.ListFonts, &target.Estimate, &target.Sound, output)
 }
 
-func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, listFonts *bool, estimate *bool, output io.Writer) *flag.FlagSet {
+func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, listFonts *bool, estimate *bool, soundOpt *string, output io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("ytmix", flag.ContinueOnError)
 	fs.SetOutput(output)
 	fs.Usage = func() {
@@ -289,6 +291,13 @@ func newCLIFlagSet(cfg *mixer.Config, listVisualizers *bool, listFonts *bool, es
 		estimateTarget = estimate
 	}
 	fs.BoolVar(estimateTarget, "estimate", false, "Probe Tracks and Background Visual, print the estimated render duration breakdown, and exit without rendering.")
+
+	var dummySound string
+	soundTarget := &dummySound
+	if soundOpt != nil {
+		soundTarget = soundOpt
+	}
+	fs.StringVar(soundTarget, "sound", "", "Play a completion sound when Mix processing finishes: chime, tape, ding, ambient, bell, none, or a local .wav file path.")
 	return fs
 }
 
@@ -314,6 +323,9 @@ func parseCLIOptions(args []string, helpOut io.Writer) (mixer.Config, CLIOptions
 	var opts CLIOptions
 	fs := NewCLIFlagSetWithOptions(&cfg, &opts, io.Discard)
 	if err := parseFlagSet(fs, args, helpOut); err != nil {
+		return mixer.Config{}, CLIOptions{}, err
+	}
+	if _, err := sound.ParseSpec(opts.Sound); err != nil {
 		return mixer.Config{}, CLIOptions{}, err
 	}
 	plan, err := mixer.BuildPlan(mixer.PlanInput{
@@ -468,6 +480,7 @@ type cliDeps struct {
 	printFonts       func(io.Writer, string) error
 	runEstimate      func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error
 	runMix           func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error
+	playSound        func(context.Context, sound.Spec, sound.Kind, sound.Options) error
 	runUI            func(context.Context, UIConfig, io.Writer) error
 	runMCP           func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error
 }
@@ -486,6 +499,7 @@ func defaultCLIDeps() cliDeps {
 		printFonts:       PrintFonts,
 		runEstimate:      RunEstimate,
 		runMix:           mixer.Run,
+		playSound:        sound.Play,
 		runUI:            runUIServer,
 		runMCP:           runMCPServer,
 	}
@@ -515,6 +529,9 @@ func (d cliDeps) withDefaults() cliDeps {
 	}
 	if d.runMix == nil {
 		d.runMix = mixer.Run
+	}
+	if d.playSound == nil {
+		d.playSound = sound.Play
 	}
 	if d.runUI == nil {
 		d.runUI = runUIServer
@@ -620,12 +637,26 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 		return 0
 	}
 
+	soundSpec, _ := sound.ParseSpec(opts.Sound)
+	soundOpts := sound.Options{
+		GOOS:     deps.goos,
+		IsTTY:    deps.isTTY,
+		Stderr:   deps.stderr,
+		LookPath: deps.lookPath,
+	}
+
 	if err := deps.runMix(ctx, plan, mixer.NewCLITelemetry(deps.stdout, deps.isTTY), deps.lookPath, deps.runner, deps.streamRunner); err != nil {
 		if deps.isTTY {
 			fmt.Fprintln(deps.stdout)
 		}
 		fmt.Fprintf(deps.stderr, "Error: %v\n", err)
+		if soundSpec.Enabled() && !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+			_ = deps.playSound(context.Background(), soundSpec, sound.KindError, soundOpts)
+		}
 		return 1
+	}
+	if soundSpec.Enabled() {
+		_ = deps.playSound(ctx, soundSpec, sound.KindComplete, soundOpts)
 	}
 	return 0
 }

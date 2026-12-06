@@ -2693,3 +2693,56 @@ func TestSessionTracksAppend(t *testing.T) {
 		t.Fatalf("expected 400 when appending to local session, got %d: %s", localAppendRec.Code, localAppendRec.Body.String())
 	}
 }
+
+func TestCompletionSoundAssets(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		Port:         8080,
+		WorkspaceDir: t.TempDir(),
+		LookPath:     okLookPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	htmlReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	htmlRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(htmlRec, htmlReq)
+	if htmlRec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d", htmlRec.Code)
+	}
+	htmlBody := htmlRec.Body.String()
+	for _, want := range []string{
+		`id="sound-notify-toggle"`,
+		`id="sound-preset-select"`,
+		`id="sound-preview-btn"`,
+		`value="chime"`,
+		`value="tape"`,
+		`value="ding"`,
+		`value="ambient"`,
+	} {
+		if !strings.Contains(htmlBody, want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	jsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK {
+		t.Fatalf("GET /app.js status = %d", jsRec.Code)
+	}
+	jsBody := jsRec.Body.String()
+	for _, want := range []string{
+		`ytmix.sound.enabled`,
+		`ytmix.sound.preset`,
+		`unlockSoundAudioContext`,
+		`playCompletionSound("complete")`,
+		`playCompletionSound("error")`,
+	} {
+		if !strings.Contains(jsBody, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+}

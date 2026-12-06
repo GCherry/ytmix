@@ -46,6 +46,7 @@ go test ./...
    - `internal/subtitle`: Generates YouTube chapter timestamps and `.ass` subtitle files from cohesive `ChapterTrack` / `TitleCue` inputs. Leaf package (no internal imports).
    - `internal/render`: Constructs and executes FFmpeg commands, pure-Go BPM estimation, local seamless loop animation/normalization, and Path D / segmented rendering. Leaf package (no internal imports).
    - `internal/loopgen`: Pure-Go stdlib BYOK loop provider clients (Google Gemini Interactions API `gemini-omni-1.2-flash`, `fal.ai` Queue API), `os.OpenRoot`-confined LRU content-addressed cache, and `0600` credential resolution/redaction. Leaf package (no internal imports).
+   - `internal/sound`: Pure-Go 44.1 kHz 16-bit PCM WAV synthesizer and bounded, non-fatal OS audio player (`afplay`, PowerShell `Media.SoundPlayer` via env var, Linux `paplay`/`pw-play`/`aplay`/`ffplay`, or TTY terminal bell) for CLI `--sound` completion and error cues. Leaf package (no internal imports).
 
 2. **Anti-Bloat Rules (Strict)**:
    - Do NOT create a `pkg/`, `utils/`, `common/`, or `helpers/` package. Put functions in the domain package that uses them.

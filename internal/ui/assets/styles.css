@@ -1548,6 +1548,63 @@ body {
   background: var(--well);
 }
 
+.sound-notify-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--well);
+}
+
+.sound-notify-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.sound-notify-toggle input[type="checkbox"] {
+  accent-color: var(--mint);
+  cursor: pointer;
+}
+
+.sound-notify-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sound-notify-select {
+  max-width: 170px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--chassis);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.sound-notify-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-xs {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
 .estimate-summary-row {
   display: flex;
   flex-wrap: wrap;

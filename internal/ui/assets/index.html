@@ -946,6 +946,21 @@
               <div class="cost-seg cost-seg-video" id="cost-seg-video" style="width: 50%"></div>
             </div>
           </div>
+          <div class="sound-notify-bar" aria-label="Completion sound notification">
+            <label class="sound-notify-toggle">
+              <input type="checkbox" id="sound-notify-toggle" checked>
+              <span>Completion sound</span>
+            </label>
+            <div class="sound-notify-controls">
+              <select class="sound-notify-select mono" id="sound-preset-select" aria-label="Completion sound preset">
+                <option value="chime">Warm Studio Chime</option>
+                <option value="tape">Analog Bell / Tape</option>
+                <option value="ding">Minimal Two-Tone Ding</option>
+                <option value="ambient">Ambient Chord Swell</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-xs" id="sound-preview-btn" aria-label="Preview completion sound">Preview</button>
+            </div>
+          </div>
           <div class="cta-stack">
             <button type="button" class="btn btn-gold" id="render-btn">
               Render Mix → <span class="mono" id="render-btn-target">output.mp4</span><span class="mono tabular-nums" id="render-btn-est"></span>
