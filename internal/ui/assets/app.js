@@ -3053,6 +3053,9 @@
       soundPrefs.enabled = toggle.checked;
       select.disabled = !soundPrefs.enabled;
       saveSoundPrefs();
+      if (soundPrefs.enabled) {
+        unlockSoundAudioContext();
+      }
     });
     select.addEventListener("change", () => {
       if (SOUND_PRESETS.includes(select.value)) {

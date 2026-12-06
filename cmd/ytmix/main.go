@@ -650,7 +650,7 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 			fmt.Fprintln(deps.stdout)
 		}
 		fmt.Fprintf(deps.stderr, "Error: %v\n", err)
-		if soundSpec.Enabled() && !errors.Is(err, context.Canceled) {
+		if soundSpec.Enabled() && !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
 			_ = deps.playSound(context.Background(), soundSpec, sound.KindError, soundOpts)
 		}
 		return 1

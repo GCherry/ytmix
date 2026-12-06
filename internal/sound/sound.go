@@ -85,14 +85,17 @@ func ParseSpec(raw string) (Spec, error) {
 		)
 	}
 
-	cleaned := filepath.Clean(trimmed)
+	cleaned, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return Spec{}, fmt.Errorf("invalid --sound file %q: %w", trimmed, err)
+	}
 	// #nosec G703 -- explicit user CLI --sound path checked as a readable regular .wav file.
 	info, err := os.Stat(cleaned)
 	if err != nil {
 		return Spec{}, fmt.Errorf("invalid --sound file %q: %w", trimmed, err)
 	}
-	if info.IsDir() {
-		return Spec{}, fmt.Errorf("invalid --sound file %q: path is a directory", trimmed)
+	if !info.Mode().IsRegular() {
+		return Spec{}, fmt.Errorf("invalid --sound file %q: path must be a regular file", trimmed)
 	}
 	// #nosec G304 G703 -- explicit user CLI --sound .wav path validated for readability.
 	f, err := os.Open(cleaned)
@@ -321,9 +324,9 @@ func synthTape() []float64 {
 		frac := t / 0.055
 		freq := 115.0 - 57.0*frac
 		phase += 2 * math.Pi * freq / sampleRate
-		env := math.Sin(math.Pi*math.Min(1, t/0.006)) * math.Exp(-t*48.0)
-		if t >= 0.006 {
-			env = math.Exp(-t * 48.0)
+		env := math.Exp(-t * 48.0)
+		if t < 0.006 {
+			env *= math.Sin(0.5 * math.Pi * (t / 0.006))
 		}
 		buf[i] += 0.36 * env * math.Sin(phase)
 	}

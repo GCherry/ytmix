@@ -22,6 +22,10 @@ func TestParseSpec(t *testing.T) {
 	if err := os.WriteFile(nonWAV, []byte("ID3"), 0o600); err != nil {
 		t.Fatalf("write temp mp3: %v", err)
 	}
+	dirWithWAVExt := filepath.Join(tmpDir, "folder.wav")
+	if err := os.Mkdir(dirWithWAVExt, 0o750); err != nil {
+		t.Fatalf("mkdir dir.wav: %v", err)
+	}
 
 	tests := []struct {
 		name        string
@@ -42,7 +46,7 @@ func TestParseSpec(t *testing.T) {
 		{name: "unknown preset", raw: "laser", wantErr: true},
 		{name: "non wav file", raw: nonWAV, wantErr: true},
 		{name: "missing wav file", raw: filepath.Join(tmpDir, "missing.wav"), wantErr: true},
-		{name: "directory with wav suffix", raw: tmpDir, wantErr: true},
+		{name: "directory with wav suffix", raw: dirWithWAVExt, wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -110,6 +114,10 @@ func TestSynthesizeWAV(t *testing.T) {
 			dataSize := binary.LittleEndian.Uint32(data[40:44])
 			if int(dataSize) != len(data)-44 {
 				t.Errorf("dataSize = %d, want %d", dataSize, len(data)-44)
+			}
+			durSec := float64(dataSize) / float64(sampleRate*numChannels*(bitsPerSample/8))
+			if durSec <= 0.1 || durSec > 2.0 {
+				t.Errorf("duration = %.3fs, want within (0.1s, 2.0s]", durSec)
 			}
 
 			// Verify non-zero audio energy in PCM payload.
