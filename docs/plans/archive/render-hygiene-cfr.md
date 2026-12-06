@@ -16,7 +16,7 @@ file per the real-work skill (Section 3).
 
 **Branch:** `refactor/render-hygiene-cfr` off `main`.
 
-**Domain docs:** [`GLOSSARY.md`](../../GLOSSARY.md), [`docs/adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md`](../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [`docs/adr/0003-path-d-ffmpeg-auto-visualizer.md`](../adr/0003-path-d-ffmpeg-auto-visualizer.md), [`docs/adr/0004-per-track-media-segment-concat.md`](../adr/0004-per-track-media-segment-concat.md).
+**Domain docs:** [`GLOSSARY.md`](../../../GLOSSARY.md), [`docs/adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md`](../../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [`docs/adr/0003-path-d-ffmpeg-auto-visualizer.md`](../../adr/0003-path-d-ffmpeg-auto-visualizer.md), [`docs/adr/0004-per-track-media-segment-concat.md`](../../adr/0004-per-track-media-segment-concat.md).
 
 **Related skills:** `tdd` (verification), `code-review` (pre-merge), `real-work` (plan lifecycle & archival).
 
