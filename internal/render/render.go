@@ -2,7 +2,6 @@ package render
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -409,36 +408,6 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-func probeMediaDuration(ctx context.Context, mediaPath string, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) float64 {
-	if runner == nil || ctx.Err() != nil {
-		return 0
-	}
-	out, err := runner(
-		ctx,
-		"ffprobe",
-		"-v", "error",
-		"-show_entries", "format=duration",
-		"-of", "json",
-		mediaPath,
-	)
-	if err != nil {
-		return 0
-	}
-	var parsed struct {
-		Format struct {
-			Duration string `json:"duration"`
-		} `json:"format"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return 0
-	}
-	dur, err := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64)
-	if err != nil || dur <= 0 {
-		return 0
-	}
-	return dur
-}
-
 func runFFmpegRender(
 	ctx context.Context,
 	substage string,
@@ -490,6 +459,7 @@ func runFFmpegRender(
 // RenderOptions configures Step 5 FFmpeg Mix rendering across Paths A, B, C, and D.
 type RenderOptions struct {
 	BGPath          string
+	BGDurationSec   float64
 	MergedAudioPath string
 	ASSPath         string
 	FontsDir        string
@@ -508,31 +478,21 @@ type RenderOptions struct {
 	OnProgress      ProgressFunc
 }
 
-// Render selects the Rendering Path and executes FFmpeg to produce the final Mix video at outPath.
-func Render(
+func resolveEncoderArgs(
 	ctx context.Context,
-	bgPath, mergedAudioPath, assPath, tempDir, outPath string,
-	overlayTitles bool,
-	totalDuration float64,
+	override *EncoderInfo,
 	goos string,
+	resolution string,
+	pathD bool,
 	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
-	streamRunner StreamRunner,
-	onProgress ProgressFunc,
-) (Path, error) {
-	return RenderWithOptions(ctx, RenderOptions{
-		BGPath:          bgPath,
-		MergedAudioPath: mergedAudioPath,
-		ASSPath:         assPath,
-		TempDir:         tempDir,
-		OutPath:         outPath,
-		OverlayTitles:   overlayTitles,
-		TotalDuration:   totalDuration,
-		GOOS:            goos,
-		Visualizer:      DefaultVisualizerConfig(),
-		Runner:          runner,
-		StreamRunner:    streamRunner,
-		OnProgress:      onProgress,
-	})
+) []string {
+	if override != nil && len(override.Args) > 0 {
+		return override.Args
+	}
+	if pathD {
+		return DetectPathDEncoder(ctx, goos, resolution, runner).Args
+	}
+	return DetectEncoder(ctx, goos, runner).Args
 }
 
 // RenderWithOptions selects the Rendering Path and executes FFmpeg using explicit Visualizer options for Path D.
@@ -558,9 +518,9 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 
 	switch pathKind {
 	case PathA:
-		var bgDuration float64
-		if opts.StreamRunner != nil {
-			bgDuration = probeMediaDuration(ctx, opts.BGPath, opts.Runner)
+		bgDuration := 0.0
+		if opts.BGDurationSec > 0 && !math.IsNaN(opts.BGDurationSec) && !math.IsInf(opts.BGDurationSec, 0) {
+			bgDuration = opts.BGDurationSec
 		}
 		normWeight := PathANormWeight
 		if opts.NormWeight > 0.05 && opts.NormWeight < 0.95 {
@@ -574,13 +534,8 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 			return "", fmt.Errorf("mux background loop (%s): %w", PathA, err)
 		}
 	case PathB:
-		encoder := EncoderInfo{}
-		if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {
-			encoder = *opts.Encoder
-		} else {
-			encoder = DetectEncoder(ctx, opts.GOOS, opts.Runner)
-		}
-		if err := runFFmpegRender(ctx, "render", BuildPathBArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, encoder.Args), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, "", false, opts.Runner)
+		if err := runFFmpegRender(ctx, "render", BuildPathBArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, encoderArgs), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("render overlay loop (%s): %w", PathB, err)
 		}
 	case PathC:
@@ -601,13 +556,8 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 				return "", fmt.Errorf("render blackout screen (%s): %w", PathD, err)
 			}
 		} else if opts.PipeRunner != nil {
-			encoder := EncoderInfo{}
-			if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {
-				encoder = *opts.Encoder
-			} else {
-				encoder = DetectPathDEncoder(ctx, opts.GOOS, vizCfg.Resolution, opts.Runner)
-			}
-			args, err := BuildPathDRawVideoArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoder.Args)
+			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Runner)
+			args, err := BuildPathDRawVideoArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoderArgs)
 			if err != nil {
 				return "", err
 			}
@@ -619,13 +569,8 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 				return "", fmt.Errorf("render auto visualizer %q (%s): %w", vizCfg.Preset, PathD, err)
 			}
 		} else {
-			encoder := EncoderInfo{}
-			if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {
-				encoder = *opts.Encoder
-			} else {
-				encoder = DetectPathDEncoder(ctx, opts.GOOS, vizCfg.Resolution, opts.Runner)
-			}
-			args, err := BuildPathDArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoder.Args)
+			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Runner)
+			args, err := BuildPathDArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoderArgs)
 			if err != nil {
 				return "", err
 			}

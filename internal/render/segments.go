@@ -408,37 +408,6 @@ func buildSegmentPostFilters(seg TrackSegmentSpec, layer0 Layer0Spec, transition
 	return filters
 }
 
-func buildLayer0VisualizerChain(cfg VisualizerConfig, width, height, fps int) (string, string) {
-	spec, _ := LookupVisualizer(cfg.Preset)
-	theme := ResolveTheme(cfg)
-	res := ResolutionSpec{Width: width, Height: height}
-	rect := ResolveVisualizerRect(width, height, cfg.Position, cfg.Size)
-
-	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, rect, cfg.Glow)
-	parts := []string{primary}
-	curLabel := "[vbase]"
-
-	if cfg.Glow && !hasBuiltInBlur {
-		glowSigma := scaleSigma(12, height)
-		parts = append(parts, fmt.Sprintf("%ssplit[vmain][vglow];[vglow]gblur=sigma=%d[vblur];[vmain][vblur]blend=all_mode=screen:all_opacity=0.45[vpost]", curLabel, glowSigma))
-		curLabel = "[vpost]"
-	}
-
-	// Always emit fps=%d even when fps == 30: filters like showfreqs ignore r=30
-	// as CFR and produce VFR streams that drift in duration after concat -c:v copy.
-	post := []string{fmt.Sprintf("fps=%d", fps)}
-	if cfg.Brightness < MaxVisualizerBrightness {
-		factor := float64(cfg.Brightness) / 100.0
-		post = append(post, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", factor, factor, factor))
-	}
-	if len(post) > 0 {
-		parts = append(parts, fmt.Sprintf("%s%s[vl0]", curLabel, strings.Join(post, ",")))
-		curLabel = "[vl0]"
-	}
-
-	return strings.Join(parts, ";"), curLabel
-}
-
 func resolveEffectiveSegmentConfig(seg TrackSegmentSpec, layer0 Layer0Spec, defaultTransition TrackTransition) (TrackLayerMode, Layer0Spec, TrackTransition, error) {
 	layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
 	if err != nil {
@@ -641,7 +610,7 @@ func buildLayer0SegmentGraph(
 			"-t", formatFFmpegSeconds(seg.SlotDuration),
 			"-i", mergedAudioPath,
 		)
-		vizChain, l0Label := buildLayer0VisualizerChain(normLayer0.Visualizer, width, height, fps)
+		vizChain, l0Label := buildVisualizerChain(normLayer0.Visualizer, width, height, fps)
 		if forArtCard {
 			return inArgs, true, vizChain, l0Label
 		}
@@ -757,10 +726,8 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 		encoderArgs = opts.Encoder.Args
 	} else if fps <= 10 {
 		encoderArgs = []string{"-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "18"}
-	} else if anyReactiveViz {
-		encoderArgs = DetectPathDEncoder(ctx, opts.GOOS, layer0.Visualizer.Resolution, opts.Runner).Args
 	} else {
-		encoderArgs = DetectEncoder(ctx, opts.GOOS, opts.Runner).Args
+		encoderArgs = resolveEncoderArgs(ctx, nil, opts.GOOS, layer0.Visualizer.Resolution, anyReactiveViz, opts.Runner)
 	}
 
 	segPaths := make([]string, len(opts.Segments))
