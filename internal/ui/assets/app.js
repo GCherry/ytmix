@@ -2613,6 +2613,9 @@
 
   async function startRender() {
     if (state.rendering) return;
+    if (soundPrefs.enabled) {
+      unlockSoundAudioContext();
+    }
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
@@ -2778,12 +2781,14 @@
       $("download-bar").hidden = false;
       renderAll();
       scheduleEstimate(true);
+      playCompletionSound("complete");
     });
 
     es.addEventListener("error", (e) => {
       if (e.data) {
         const payload = JSON.parse(e.data);
         appendLog(`Render failed: ${payload.message}`);
+        playCompletionSound("error");
       } else {
         appendLog("Telemetry connection closed.");
       }
@@ -2902,6 +2907,162 @@
     if (overlayEl) {
       overlayEl.style.opacity = "";
     }
+  }
+
+  const SOUND_STORAGE_ENABLED = "ytmix.sound.enabled";
+  const SOUND_STORAGE_PRESET = "ytmix.sound.preset";
+  const SOUND_PRESETS = ["chime", "tape", "ding", "ambient"];
+  let soundAudioCtx = null;
+
+  function loadSoundPrefs() {
+    let enabled = true;
+    let preset = "chime";
+    try {
+      const savedEnabled = window.localStorage.getItem(SOUND_STORAGE_ENABLED);
+      if (savedEnabled === "false") enabled = false;
+      const savedPreset = window.localStorage.getItem(SOUND_STORAGE_PRESET);
+      if (savedPreset && SOUND_PRESETS.includes(savedPreset)) preset = savedPreset;
+    } catch (_) {}
+    return { enabled, preset };
+  }
+
+  const soundPrefs = loadSoundPrefs();
+
+  function saveSoundPrefs() {
+    try {
+      window.localStorage.setItem(SOUND_STORAGE_ENABLED, String(Boolean(soundPrefs.enabled)));
+      window.localStorage.setItem(SOUND_STORAGE_PRESET, soundPrefs.preset);
+    } catch (_) {}
+  }
+
+  function unlockSoundAudioContext() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!soundAudioCtx) {
+      soundAudioCtx = new AC();
+    }
+    if (soundAudioCtx.state === "suspended") {
+      soundAudioCtx.resume().catch(() => {});
+    }
+    return soundAudioCtx;
+  }
+
+  function scheduleTone(ctx, { freq, type = "sine", start, dur, peak = 0.22, attack = 0.015 }) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peak, start + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+  }
+
+  function playCompletionSound(kind, presetOverride) {
+    if (kind !== "preview" && !soundPrefs.enabled) return;
+    let ctx;
+    try {
+      ctx = unlockSoundAudioContext();
+    } catch (_) {
+      return;
+    }
+    if (!ctx) return;
+
+    const now = ctx.currentTime + 0.02;
+    if (kind === "error") {
+      // Muted descending two-tone (E4 -> C4, soft triangle wave).
+      scheduleTone(ctx, { freq: 329.63, type: "triangle", start: now, dur: 0.22, peak: 0.16, attack: 0.014 });
+      scheduleTone(ctx, { freq: 261.63, type: "triangle", start: now + 0.15, dur: 0.29, peak: 0.15, attack: 0.014 });
+      return;
+    }
+
+    const preset = SOUND_PRESETS.includes(presetOverride) ? presetOverride : soundPrefs.preset;
+    switch (preset) {
+      case "tape": {
+        // Short warm low-mid thump + detuned A5 bell pair + soft E6 overtone.
+        const thumpOsc = ctx.createOscillator();
+        const thumpGain = ctx.createGain();
+        thumpOsc.type = "sine";
+        thumpOsc.frequency.setValueAtTime(115, now);
+        thumpOsc.frequency.exponentialRampToValueAtTime(58, now + 0.055);
+        thumpGain.gain.setValueAtTime(0.0001, now);
+        thumpGain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+        thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+        thumpOsc.connect(thumpGain);
+        thumpGain.connect(ctx.destination);
+        thumpOsc.start(now);
+        thumpOsc.stop(now + 0.08);
+
+        scheduleTone(ctx, { freq: 880.0, type: "sine", start: now + 0.025, dur: 0.42, peak: 0.14, attack: 0.008 });
+        scheduleTone(ctx, { freq: 883.0, type: "sine", start: now + 0.025, dur: 0.42, peak: 0.14, attack: 0.008 });
+        scheduleTone(ctx, { freq: 1318.51, type: "sine", start: now + 0.025, dur: 0.18, peak: 0.05, attack: 0.008 });
+        break;
+      }
+      case "ding":
+        // Crisp two-tone perfect fifth (G4 -> D5).
+        scheduleTone(ctx, { freq: 392.0, type: "sine", start: now, dur: 0.24, peak: 0.22, attack: 0.008 });
+        scheduleTone(ctx, { freq: 587.33, type: "sine", start: now + 0.095, dur: 0.29, peak: 0.24, attack: 0.008 });
+        break;
+      case "ambient": {
+        // Slow zero-startle pad chord (C4 + E4 + G4 + B4).
+        const chord = [
+          { freq: 261.63, peak: 0.12 },
+          { freq: 329.63, peak: 0.10 },
+          { freq: 392.0, peak: 0.10 },
+          { freq: 493.88, peak: 0.08 },
+        ];
+        chord.forEach(({ freq, peak }) => {
+          scheduleTone(ctx, { freq, type: "sine", start: now, dur: 1.12, peak, attack: 0.25 });
+        });
+        break;
+      }
+      case "chime":
+      default: {
+        // Warm Studio Chime: rising major-7th arpeggio (F4 -> A4 -> C5 -> E5).
+        const notes = [
+          { freq: 349.23, offset: 0.0, dur: 0.55 },
+          { freq: 440.0, offset: 0.075, dur: 0.52 },
+          { freq: 523.25, offset: 0.15, dur: 0.50 },
+          { freq: 659.25, offset: 0.225, dur: 0.54 },
+        ];
+        notes.forEach(({ freq, offset, dur }) => {
+          scheduleTone(ctx, { freq, type: "sine", start: now + offset, dur, peak: 0.16, attack: 0.015 });
+          scheduleTone(ctx, { freq, type: "triangle", start: now + offset, dur, peak: 0.06, attack: 0.015 });
+        });
+        break;
+      }
+    }
+  }
+
+  function initSoundControls() {
+    const toggle = $("sound-notify-toggle");
+    const select = $("sound-preset-select");
+    const previewBtn = $("sound-preview-btn");
+    if (!toggle || !select || !previewBtn) return;
+
+    toggle.checked = soundPrefs.enabled;
+    select.value = soundPrefs.preset;
+    select.disabled = !soundPrefs.enabled;
+
+    toggle.addEventListener("change", () => {
+      soundPrefs.enabled = toggle.checked;
+      select.disabled = !soundPrefs.enabled;
+      saveSoundPrefs();
+    });
+    select.addEventListener("change", () => {
+      if (SOUND_PRESETS.includes(select.value)) {
+        soundPrefs.preset = select.value;
+        saveSoundPrefs();
+      }
+    });
+    previewBtn.addEventListener("click", () => {
+      playCompletionSound("preview", select.value);
+    });
   }
 
   function ensureAudioGraph() {
@@ -4232,6 +4393,7 @@
     $("copy-cli-btn").addEventListener("click", () => copyText($("cli-preview").textContent, $("copy-cli-btn")));
     $("render-btn").addEventListener("click", startRender);
     $("save-lan-folder-btn").addEventListener("click", saveToLanFolder);
+    initSoundControls();
 
     $("fs-modal-close").addEventListener("click", closeFSModal);
     $("fs-cancel-btn").addEventListener("click", closeFSModal);
