@@ -1222,6 +1222,36 @@ func buildPrimaryPresetChain(spec VisualizerSpec, theme ThemeSpec, res Resolutio
 	}
 }
 
+// buildVisualizerChain builds the shared FFmpeg audio-reactive visualizer filtergraph prefix
+// (primary preset chain, optional glow, CFR fps enforcement, and optional brightness dimming)
+// and returns the semicolon-joined chain along with its output pad label.
+func buildVisualizerChain(cfg VisualizerConfig, width, height, fps int) (string, string) {
+	spec, _ := LookupVisualizer(cfg.Preset)
+	theme := ResolveTheme(cfg)
+	res := ResolutionSpec{Width: width, Height: height}
+	rect := ResolveVisualizerRect(width, height, cfg.Position, cfg.Size)
+
+	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, rect, cfg.Glow)
+	parts := []string{primary}
+	curLabel := "[vbase]"
+
+	if cfg.Glow && !hasBuiltInBlur {
+		glowSigma := scaleSigma(12, height)
+		parts = append(parts, fmt.Sprintf("%ssplit[vmain][vglow];[vglow]gblur=sigma=%d[vblur];[vmain][vblur]blend=all_mode=screen:all_opacity=0.45[vpost]", curLabel, glowSigma))
+		curLabel = "[vpost]"
+	}
+
+	// Always emit fps=%d even when fps == 30: filters like showfreqs ignore r=30
+	// as CFR and produce VFR streams that drift in duration after concat -c:v copy.
+	post := []string{fmt.Sprintf("fps=%d", fps)}
+	if cfg.Brightness < MaxVisualizerBrightness {
+		factor := float64(cfg.Brightness) / 100.0
+		post = append(post, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", factor, factor, factor))
+	}
+	parts = append(parts, fmt.Sprintf("%s%s[vl0]", curLabel, strings.Join(post, ",")))
+	return strings.Join(parts, ";"), "[vl0]"
+}
+
 // BuildPathDFilterComplex builds the FFmpeg -filter_complex graph for an audio-reactive Path D preset.
 func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration float64, cfg VisualizerConfig) (string, error) {
 	normCfg, err := ValidateVisualizerConfig(cfg)
@@ -1231,26 +1261,10 @@ func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration f
 	if normCfg.Preset == "black" {
 		return "", errors.New("preset \"black\" uses BuildPathDBlackArgs instead of -filter_complex")
 	}
-	spec, _ := LookupVisualizer(normCfg.Preset)
-	theme := ResolveTheme(normCfg)
 	res := resolveResolutionOrDefault(normCfg.Resolution)
-	rect := ResolveVisualizerRect(res.Width, res.Height, normCfg.Position, normCfg.Size)
-
-	primary, hasBuiltInBlur := buildPrimaryPresetChain(spec, theme, res, rect, normCfg.Glow)
-	parts := []string{primary}
-	curLabel := "[vbase]"
-
-	if normCfg.Glow && !hasBuiltInBlur {
-		glowSigma := scaleSigma(12, res.Height)
-		parts = append(parts, fmt.Sprintf("%ssplit[vmain][vglow];[vglow]gblur=sigma=%d[vblur];[vmain][vblur]blend=all_mode=screen:all_opacity=0.45[vpost]", curLabel, glowSigma))
-		curLabel = "[vpost]"
-	}
+	vizChain, curLabel := buildVisualizerChain(normCfg, res.Width, res.Height, 30)
 
 	var postFilters []string
-	if normCfg.Brightness < MaxVisualizerBrightness {
-		factor := float64(normCfg.Brightness) / 100.0
-		postFilters = append(postFilters, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", factor, factor, factor))
-	}
 	if overlayTitles {
 		postFilters = append(postFilters, BuildSubtitlesFilter(assPath, normCfg.FontsDir))
 	}
@@ -1259,8 +1273,7 @@ func BuildPathDFilterComplex(assPath string, overlayTitles bool, totalDuration f
 	}
 	postFilters = append(postFilters, "format=yuv420p")
 
-	parts = append(parts, fmt.Sprintf("%s%s[vout]", curLabel, strings.Join(postFilters, ",")))
-	return strings.Join(parts, ";"), nil
+	return fmt.Sprintf("%s;%s%s[vout]", vizChain, curLabel, strings.Join(postFilters, ",")), nil
 }
 
 // BuildPathDArgs constructs the complete FFmpeg CLI arguments for Rendering Path D.

@@ -944,3 +944,65 @@ func TestBuildPathDFilterComplexPositionAndSize(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildPathDFilterComplexCFRAndSegmentedParity(t *testing.T) {
+	cfg := VisualizerConfig{
+		Preset:      "bars",
+		Theme:       "studio-mint",
+		Resolution:  Resolution1080p,
+		Glow:        true,
+		Brightness:  65,
+		FadeToBlack: 5 * time.Minute,
+	}
+	fc, err := BuildPathDFilterComplex("/tmp/titles.ass", true, 600, cfg)
+	if err != nil {
+		t.Fatalf("BuildPathDFilterComplex failed: %v", err)
+	}
+
+	fpsIdx := strings.Index(fc, "fps=30")
+	brightIdx := strings.Index(fc, "colorchannelmixer=rr=0.65:gg=0.65:bb=0.65")
+	subIdx := strings.Index(fc, "subtitles='/tmp/titles.ass'")
+	fadeIdx := strings.Index(fc, "fade=t=out:")
+	yuvIdx := strings.Index(fc, "format=yuv420p[vout]")
+	if fpsIdx < 0 {
+		t.Fatalf("expected CFR fps=30 guard in BuildPathDFilterComplex:\n%s", fc)
+	}
+	if fpsIdx >= brightIdx || brightIdx >= subIdx || subIdx >= fadeIdx || fadeIdx >= yuvIdx {
+		t.Fatalf("expected order fps -> brightness -> subtitles -> fade -> yuv420p, got indices (%d, %d, %d, %d, %d):\n%s",
+			fpsIdx, brightIdx, subIdx, fadeIdx, yuvIdx, fc)
+	}
+
+	segArgs, err := BuildSegmentArgs(
+		TrackSegmentSpec{
+			Index:        0,
+			SlotDuration: 10,
+			LayerMode:    LayerBackdrop,
+		},
+		Layer0Spec{
+			Mode:       Layer0Visualizer,
+			Visualizer: cfg,
+		},
+		"/tmp/merged.m4a",
+		"/tmp/seg_0000.mp4",
+		TransitionCut,
+		30,
+		1920,
+		1080,
+		600,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("BuildSegmentArgs failed: %v", err)
+	}
+	var segFC string
+	for i := 0; i < len(segArgs)-1; i++ {
+		if segArgs[i] == "-filter_complex" {
+			segFC = segArgs[i+1]
+			break
+		}
+	}
+	wantPrefix := strings.Split(fc, "[vl0];")[0] + "[vl0];"
+	if !strings.HasPrefix(segFC, wantPrefix) {
+		t.Fatalf("expected segmented Layer 0 filtergraph to share exact visualizer chain prefix:\nwant prefix:\n%s\ngot:\n%s", wantPrefix, segFC)
+	}
+}
