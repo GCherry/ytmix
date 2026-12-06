@@ -137,10 +137,11 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	}
 	defer os.RemoveAll(tempDir)
 
-	est, encPtr, calPath, cal, err := buildEstimateContext(ctx, cfg, tracks, nil, artProbed, runner)
+	estCtx, err := buildEstimateContext(ctx, cfg, tracks, nil, artProbed, runner)
 	if err != nil {
 		return err
 	}
+	est, encPtr, calPath, cal := estCtx.est, estCtx.enc, estCtx.calPath, estCtx.cal
 	bounds := computeStageBounds(est.Weights)
 
 	step2Detail := fmt.Sprintf("Processing & merging %d Track(s) (normalize=%v, crossfade=%.2fs)...", len(tracks), cfg.Normalize, cfg.Crossfade)
@@ -397,6 +398,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	} else {
 		pathKind, err := render.RenderWithOptions(ctx, render.RenderOptions{
 			BGPath:          cfg.BG,
+			BGDurationSec:   estCtx.bgMeta.DurationSec,
 			MergedAudioPath: mergedAudioPath,
 			ASSPath:         assPath,
 			FontsDir:        fontsDir,

@@ -425,9 +425,17 @@ func TestRenderExecution(t *testing.T) {
 			cmds = append(cmds, append([]string{name}, args...))
 			return nil, nil
 		}
-		p, err := Render(context.Background(), "loop.mp4", filepath.Join(tempDir, "merged_audio.m4a"), "", tempDir, "out.mp4", false, 10.0, "windows", runner, nil, nil)
+		p, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "loop.mp4",
+			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+			TempDir:         tempDir,
+			OutPath:         "out.mp4",
+			TotalDuration:   10.0,
+			GOOS:            "windows",
+			Runner:          runner,
+		})
 		if err != nil {
-			t.Fatalf("Render Path A error: %v", err)
+			t.Fatalf("RenderWithOptions Path A error: %v", err)
 		}
 		if p != PathA {
 			t.Fatalf("path = %q, want %q", p, PathA)
@@ -443,11 +451,11 @@ func TestRenderExecution(t *testing.T) {
 		}
 	})
 
-	t.Run("Path A streams -progress pipe:1 across norm_loop (20-35%) and mux (35-99%)", func(t *testing.T) {
+	t.Run("Path A streams -progress pipe:1 using BGDurationSec without re-probing ffprobe", func(t *testing.T) {
 		tempDir := t.TempDir()
 		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "ffprobe" {
-				return []byte(`{"format":{"duration":"4.0"}}`), nil
+				t.Fatalf("unexpected ffprobe invocation on Path A: %v", args)
 			}
 			return nil, nil
 		}
@@ -468,11 +476,22 @@ func TestRenderExecution(t *testing.T) {
 		}
 
 		var updates []ProgressUpdate
-		p, err := Render(context.Background(), "loop.mp4", filepath.Join(tempDir, "merged_audio.m4a"), "", tempDir, "out.mp4", false, 10.0, "linux", runner, streamRunner, func(u ProgressUpdate) {
-			updates = append(updates, u)
+		p, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "loop.mp4",
+			BGDurationSec:   4.0,
+			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+			TempDir:         tempDir,
+			OutPath:         "out.mp4",
+			TotalDuration:   10.0,
+			GOOS:            "linux",
+			Runner:          runner,
+			StreamRunner:    streamRunner,
+			OnProgress: func(u ProgressUpdate) {
+				updates = append(updates, u)
+			},
 		})
 		if err != nil {
-			t.Fatalf("Render Path A stream error: %v", err)
+			t.Fatalf("RenderWithOptions Path A stream error: %v", err)
 		}
 		if p != PathA {
 			t.Fatalf("path = %q, want %q", p, PathA)
@@ -504,11 +523,11 @@ func TestRenderExecution(t *testing.T) {
 		}
 	})
 
-	t.Run("Path A handles unavailable GIF loop duration gracefully", func(t *testing.T) {
+	t.Run("Path A handles unavailable GIF loop duration gracefully without ffprobe", func(t *testing.T) {
 		tempDir := t.TempDir()
 		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "ffprobe" {
-				return []byte(`{"format":{"duration":"N/A"}}`), nil
+				t.Fatalf("unexpected ffprobe invocation on Path A GIF: %v", args)
 			}
 			return nil, nil
 		}
@@ -527,11 +546,21 @@ func TestRenderExecution(t *testing.T) {
 		}
 
 		var updates []ProgressUpdate
-		_, err := Render(context.Background(), "anim.gif", filepath.Join(tempDir, "merged_audio.m4a"), "", tempDir, "out.mp4", false, 10.0, "linux", runner, streamRunner, func(u ProgressUpdate) {
-			updates = append(updates, u)
+		_, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "anim.gif",
+			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+			TempDir:         tempDir,
+			OutPath:         "out.mp4",
+			TotalDuration:   10.0,
+			GOOS:            "linux",
+			Runner:          runner,
+			StreamRunner:    streamRunner,
+			OnProgress: func(u ProgressUpdate) {
+				updates = append(updates, u)
+			},
 		})
 		if err != nil {
-			t.Fatalf("Render Path A GIF error: %v", err)
+			t.Fatalf("RenderWithOptions Path A GIF error: %v", err)
 		}
 		if len(updates) != 3 {
 			t.Fatalf("expected 3 updates, got %d: %+v", len(updates), updates)
@@ -558,9 +587,19 @@ func TestRenderExecution(t *testing.T) {
 			}
 			return nil, nil
 		}
-		p, err := Render(context.Background(), "loop.gif", filepath.Join(tempDir, "merged_audio.m4a"), assPath, tempDir, "out.mp4", true, 20.0, "linux", runner, nil, nil)
+		p, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "loop.gif",
+			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+			ASSPath:         assPath,
+			TempDir:         tempDir,
+			OutPath:         "out.mp4",
+			OverlayTitles:   true,
+			TotalDuration:   20.0,
+			GOOS:            "linux",
+			Runner:          runner,
+		})
 		if err != nil {
-			t.Fatalf("Render Path B error: %v", err)
+			t.Fatalf("RenderWithOptions Path B error: %v", err)
 		}
 		if p != PathB {
 			t.Fatalf("path = %q, want %q", p, PathB)
@@ -587,11 +626,20 @@ func TestRenderExecution(t *testing.T) {
 			return nil
 		}
 		var updates []ProgressUpdate
-		p, err := Render(context.Background(), "cover.png", filepath.Join(tempDir, "merged_audio.m4a"), "", tempDir, "out.mp4", false, 20.0, "linux", nil, streamRunner, func(u ProgressUpdate) {
-			updates = append(updates, u)
+		p, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "cover.png",
+			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
+			TempDir:         tempDir,
+			OutPath:         "out.mp4",
+			TotalDuration:   20.0,
+			GOOS:            "linux",
+			StreamRunner:    streamRunner,
+			OnProgress: func(u ProgressUpdate) {
+				updates = append(updates, u)
+			},
 		})
 		if err != nil {
-			t.Fatalf("Render Path C error: %v", err)
+			t.Fatalf("RenderWithOptions Path C error: %v", err)
 		}
 		if p != PathC {
 			t.Fatalf("path = %q, want %q", p, PathC)
@@ -606,7 +654,16 @@ func TestRenderExecution(t *testing.T) {
 
 	t.Run("errors when overlayTitles is true without assPath", func(t *testing.T) {
 		runner := func(_ context.Context, name string, args ...string) ([]byte, error) { return nil, nil }
-		if _, err := Render(context.Background(), "bg.png", "merged.m4a", "", t.TempDir(), "out.mp4", true, 10.0, "windows", runner, nil, nil); err == nil {
+		if _, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "bg.png",
+			MergedAudioPath: "merged.m4a",
+			TempDir:         t.TempDir(),
+			OutPath:         "out.mp4",
+			OverlayTitles:   true,
+			TotalDuration:   10.0,
+			GOOS:            "windows",
+			Runner:          runner,
+		}); err == nil {
 			t.Fatal("expected error when assPath is empty with overlayTitles=true")
 		}
 	})
@@ -615,11 +672,19 @@ func TestRenderExecution(t *testing.T) {
 		tempDir := t.TempDir()
 		nestedOut := filepath.Join(tempDir, "exports", "2026", "mix.mp4")
 		runner := func(_ context.Context, name string, args ...string) ([]byte, error) { return nil, nil }
-		if _, err := Render(context.Background(), "cover.png", filepath.Join(tempDir, "merged.m4a"), "", tempDir, nestedOut, false, 10.0, "linux", runner, nil, nil); err != nil {
-			t.Fatalf("Render nested outPath error: %v", err)
+		if _, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "cover.png",
+			MergedAudioPath: filepath.Join(tempDir, "merged.m4a"),
+			TempDir:         tempDir,
+			OutPath:         nestedOut,
+			TotalDuration:   10.0,
+			GOOS:            "linux",
+			Runner:          runner,
+		}); err != nil {
+			t.Fatalf("RenderWithOptions nested outPath error: %v", err)
 		}
 		if _, err := os.Stat(filepath.Dir(nestedOut)); err != nil {
-			t.Fatalf("expected Render to create parent directory %q: %v", filepath.Dir(nestedOut), err)
+			t.Fatalf("expected RenderWithOptions to create parent directory %q: %v", filepath.Dir(nestedOut), err)
 		}
 	})
 }

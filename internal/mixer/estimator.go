@@ -62,7 +62,7 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 		}
 	}
 
-	est, _, _, _, err := buildEstimateContextWithOptions(ctx, cfg, req.Tracks, estimateContextOpts{
+	estCtx, err := buildEstimateContextWithOptions(ctx, cfg, req.Tracks, estimateContextOpts{
 		pathOverride: req.Path,
 		bgMeta:       req.BGMeta,
 		encoderName:  req.EncoderName,
@@ -75,7 +75,7 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 	if err != nil {
 		return render.MixEstimate{}, err
 	}
-	return est, nil
+	return estCtx.est, nil
 }
 
 // EstimateConfig computes a pre-render wall-time estimate for plan and tracks without mutating files.
@@ -108,6 +108,14 @@ type estimateContextOpts struct {
 	runner       CommandRunner
 }
 
+type estimateContext struct {
+	est     render.MixEstimate
+	enc     *render.EncoderInfo
+	bgMeta  probe.BackgroundMeta
+	calPath string
+	cal     map[string]render.CalibrationEntry
+}
+
 func buildEstimateContext(
 	ctx context.Context,
 	cfg Config,
@@ -115,7 +123,7 @@ func buildEstimateContext(
 	bgMeta *probe.BackgroundMeta,
 	artProbed bool,
 	runner CommandRunner,
-) (render.MixEstimate, *render.EncoderInfo, string, map[string]render.CalibrationEntry, error) {
+) (estimateContext, error) {
 	return buildEstimateContextWithOptions(ctx, cfg, tracks, estimateContextOpts{
 		bgMeta:    bgMeta,
 		segmented: isSegmentedConfig(cfg),
@@ -129,7 +137,7 @@ func buildEstimateContextWithOptions(
 	cfg Config,
 	tracks []Track,
 	opts estimateContextOpts,
-) (render.MixEstimate, *render.EncoderInfo, string, map[string]render.CalibrationEntry, error) {
+) (estimateContext, error) {
 	var totalAudioSec float64
 	for _, tr := range tracks {
 		totalAudioSec += tr.Duration
@@ -158,7 +166,7 @@ func buildEstimateContextWithOptions(
 		} else {
 			layer0, segs, segInputs, _, err = resolveTrackSegmentsWithMeta(ctx, cfg, tracks, "", opts.artProbed, opts.runner)
 			if err != nil {
-				return render.MixEstimate{}, nil, "", nil, err
+				return estimateContext{}, err
 			}
 		}
 
@@ -241,7 +249,13 @@ func buildEstimateContextWithOptions(
 			Layer0:    layer0,
 			Segments:  segInputs,
 		}, cal)
-		return est, encPtr, calPath, cal, nil
+		return estimateContext{
+			est:     est,
+			enc:     encPtr,
+			bgMeta:  resolvedBG,
+			calPath: calPath,
+			cal:     cal,
+		}, nil
 	}
 
 	pathKind := opts.pathOverride
@@ -307,7 +321,13 @@ func buildEstimateContextWithOptions(
 		},
 	}, cal)
 
-	return est, encPtr, calPath, cal, nil
+	return estimateContext{
+		est:     est,
+		enc:     encPtr,
+		bgMeta:  resolvedBG,
+		calPath: calPath,
+		cal:     cal,
+	}, nil
 }
 
 // etaTracker unifies live Step 2 (normalize + merge) and Step 5 (single-pass + segmented)
