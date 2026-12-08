@@ -34,13 +34,16 @@ go test ./...
 
 *(On macOS/Linux: `./scripts/build.sh` or `go build -o ytmix ./cmd/ytmix`.)*
 
-- **End-to-end verification:** Whenever you implement or modify the rendering/audio/subtitle pipeline, run the synthetic `ffmpeg`/`ffprobe` verification suite defined in Section 5 of [`docs/specs/ytmix_technical_specification.md`](docs/specs/ytmix_technical_specification.md) across all three rendering paths (Path A: looping video copy, Path B: looping video with overlays + normalize, Path C: static image with overlays), assert streams/resolution/duration/`timestamps.txt` via `ffprobe`, and remove `test_assets/` and generated test outputs afterward.
+- **End-to-end verification:** Whenever you implement or modify the rendering, audio, or subtitle pipeline, run the automated synthetic `ffmpeg`/`ffprobe` verification suites defined in Section 5 of [`docs/specs/ytmix_technical_specification.md`](docs/specs/ytmix_technical_specification.md) (`internal/mixer/e2e_test.go`), covering all four Rendering Paths (**Path A**: stream-copy video loop, **Path B**: video loop with Title Overlays + Loudness Normalization, **Path C**: static image with Title Overlays, **Path D**: Auto Visualizer & blackout) plus **Dual-Layer** segmented rendering and local **Seamless Loop** / beat-reactive suites, asserting streams, resolution, duration, BT.709 signaling, and `timestamps.txt` via `ffprobe`.
 
 ## Architecture & Go Conventions
 
 1. **Directory Boundaries & Acyclic Dependencies**:
-   - `cmd/ytmix/main.go`: CLI flag parsing, signal handling (`context.Context`), and top-level execution ONLY. No business logic or FFmpeg filter strings in `main`.
-   - `internal/mixer`: Orchestrates the Mix workflow and seamless loop estimation/generation/caching, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, `internal/render`, and `internal/loopgen`.
+   - `cmd/ytmix/main.go`: CLI flag parsing, subcommand dispatch (`ui`, `mcp`), signal handling (`context.Context`), and top-level execution ONLY. No business logic or FFmpeg filter strings in `main`.
+   - `internal/ui`: Embedded stdlib `net/http` studio (`ytmix ui`), `embed.FS` assets, host/path security boundary, and SSE telemetry. Imports `internal/mixjob`, `internal/mixer`, `internal/probe`, `internal/render`, `internal/subtitle`, and `internal/loopgen` (must not import `internal/mcp`).
+   - `internal/mcp`: Stdio MCP server (`ytmix mcp`), tool registry, preset/theme resources, and guided Mix workflow prompts. Imports `internal/mixjob`, `internal/mixer`, `internal/probe`, `internal/render`, `internal/subtitle`, and `internal/loopgen` (must not import `internal/ui`).
+   - `internal/mixjob`: Shared async Mix render job lifecycle, bounded job ring, and progress telemetry for `internal/ui` and `internal/mcp`. Imports `internal/mixer` and `internal/render` only.
+   - `internal/mixer`: Orchestrates the Mix workflow and Seamless Loop estimation/generation/caching, holds `Config` and telemetry/calibration, and aliases `probe.Track` / `probe.NamedTrackFile`. Imports `internal/probe`, `internal/audio`, `internal/subtitle`, `internal/render`, and `internal/loopgen`.
    - `internal/probe`: Owns `Track` / `NamedTrackFile`, `.mp3` validation, bounded-parallel `ffprobe` Track/Background Visual probing, and `Display Title` resolution. Leaf package (no internal imports).
    - `internal/audio`: Pure functions for building FFmpeg audio filtergraphs (`acrossfade`, `loudnorm`) and concat lists, plus bounded-parallel normalization and merge execution over `[]probe.Track`. Imports `internal/probe` only.
    - `internal/subtitle`: Generates YouTube chapter timestamps and `.ass` subtitle files from cohesive `ChapterTrack` / `TitleCue` inputs. Leaf package (no internal imports).
@@ -59,7 +62,7 @@ go test ./...
 
 ## Architectural & Coding Conventions
 
-- **Minimal, vetted pure-Go dependencies:** Prefer Go standard library packages; any external dependency must be pure Go (zero CGo), vetted, and explicitly allowlisted in `.golangci.yml` (`depguard`, currently `golang.org/x/sync/errgroup`). Shell out to `ffmpeg` and `ffprobe` via `os/exec` rather than adding CGo bindings.
+- **Minimal, vetted pure-Go dependencies:** Prefer Go standard library packages; any external dependency must be pure Go (zero CGo), vetted, and explicitly allowlisted in `.golangci.yml` (`depguard`, currently `golang.org/x/sync/errgroup` and `golang.org/x/image/vector`). Shell out to `ffmpeg` and `ffprobe` via `os/exec` rather than adding CGo bindings.
 - **Deterministic temp workspace:** Create a per-run temp directory (`os.MkdirTemp("", "ytmix-*")`) for intermediate files (`merged_audio.m4a`, `concat_list.txt`, `norm_loop.mp4`, `titles.ass`, normalized tracks) and always clean it up with `defer os.RemoveAll(tempDir)`.
 - **Subtitle overlays:** Generate `.ass` subtitle files (`titles.ass`) for `--overlay-titles` instead of `drawtext` filters to avoid shell/filter escaping bugs.
 - **Stream mapping:** Explicitly pass `-map 0:v:0 -map 1:a:0` on final video mux/encode commands so stray audio streams in background videos are stripped.
