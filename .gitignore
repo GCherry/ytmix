@@ -42,3 +42,7 @@ decisions.tsv
 .claude/skills
 .cursor/skills
 
+# Default CLI render outputs and E2E scratch assets
+/output.mp4
+/timestamps.txt
+/test_assets/
