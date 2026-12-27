@@ -980,4 +980,110 @@ func TestPlanMixTrackMedia(t *testing.T) {
 			t.Fatalf("did not expect fadeToBlack warning for segmented mix, got %v", got.Warnings)
 		}
 	})
+
+	t.Run("trackOverrides schema parity, validation errors, and full override fields", func(t *testing.T) {
+		listResp := reg.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		var env struct {
+			Result struct {
+				Tools []Tool `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(listResp, &env); err != nil {
+			t.Fatalf("unmarshal tools/list: %v", err)
+		}
+		var planTool *Tool
+		for i := range env.Result.Tools {
+			if env.Result.Tools[i].Name == "plan_mix" {
+				planTool = &env.Result.Tools[i]
+				break
+			}
+		}
+		if planTool == nil {
+			t.Fatal("plan_mix not found in tools/list")
+		}
+		schema, ok := planTool.InputSchema.(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected inputSchema type: %T", planTool.InputSchema)
+		}
+		props, ok := schema["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected properties type: %T", schema["properties"])
+		}
+		ovSchema, ok := props["trackOverrides"].(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected trackOverrides schema type: %T", props["trackOverrides"])
+		}
+		ovItems, ok := ovSchema["items"].(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected trackOverrides.items type: %T", ovSchema["items"])
+		}
+		ovProps, ok := ovItems["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected trackOverrides.items.properties type: %T", ovItems["properties"])
+		}
+		for _, key := range []string{"visualizer", "overlayTitles", "dimTitles", "fontName", "titleDuration", "transition", "beatReactive", "trackBpm", "motionSubtlety"} {
+			if _, ok := ovProps[key]; !ok {
+				t.Fatalf("trackOverrides schema missing property %q", key)
+			}
+		}
+
+		badCases := []struct {
+			name string
+			ov   map[string]any
+		}{
+			{"invalid visualizer preset", map[string]any{"trackIndex": 0, "visualizer": map[string]any{"preset": "bogus"}}},
+			{"invalid visualizer brightness 0", map[string]any{"trackIndex": 0, "visualizer": map[string]any{"preset": "bars", "brightness": 0}}},
+			{"explicitEmpty with visualizer", map[string]any{"trackIndex": 0, "explicitEmpty": true, "visualizer": map[string]any{"preset": "bars"}}},
+			{"invalid transition", map[string]any{"trackIndex": 0, "transition": "wipe"}},
+			{"negative titleDuration", map[string]any{"trackIndex": 0, "titleDuration": -1}},
+			{"negative trackBpm", map[string]any{"trackIndex": 0, "trackBpm": -10}},
+			{"motionSubtlety > 100", map[string]any{"trackIndex": 0, "motionSubtlety": 101}},
+		}
+		for _, tc := range badCases {
+			_, rpcErr, raw := callToolRPC(t, reg, "plan_mix", map[string]any{
+				"tracks":         []map[string]any{{"fileName": "01_intro.mp3", "durationSec": 60}},
+				"trackOverrides": []map[string]any{tc.ov},
+			})
+			if rpcErr == nil || rpcErr.Code != ErrCodeInvalidParams {
+				t.Fatalf("%s: expected -32602, got rpcErr=%v raw=%s", tc.name, rpcErr, raw)
+			}
+		}
+
+		fullManifest := filepath.Join(dir, "full_override_manifest.json")
+		if err := os.WriteFile(fullManifest, []byte(`{
+			"layout": "card",
+			"transition": "dip",
+			"tracks": [
+				{
+					"file": "01_intro.mp3",
+					"layerMode": "backdrop",
+					"visualizer": {"preset": "bars", "brightness": 85},
+					"overlayTitles": false,
+					"dimTitles": true,
+					"fontName": "Georgia",
+					"titleDuration": 6,
+					"transition": "dip",
+					"beatReactive": false,
+					"trackBpm": 122,
+					"motionSubtlety": 45
+				}
+			]
+		}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		res, rpcErr, raw := callToolRPC(t, reg, "plan_mix", map[string]any{
+			"tracks":   []map[string]any{{"fileName": "01_intro.mp3", "durationSec": 60}},
+			"manifest": fullManifest,
+		})
+		if rpcErr != nil || res.IsError {
+			t.Fatalf("plan_mix full manifest failed: rpcErr=%v res=%+v raw=%s", rpcErr, res, raw)
+		}
+		var got PlanMixResult
+		if err := json.Unmarshal([]byte(res.Content[0].Text), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TrackMediaLayout != "card" || got.TrackTransition != "dip" {
+			t.Fatalf("expected card/dip from single-pass MixPlan, got %+v", got)
+		}
+	})
 }

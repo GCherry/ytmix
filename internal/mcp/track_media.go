@@ -9,13 +9,22 @@ import (
 )
 
 type trackOverrideInput struct {
-	TrackIndex      *int   `json:"trackIndex,omitempty"`
-	TrackFile       string `json:"trackFile,omitempty"`
-	MediaPath       string `json:"mediaPath,omitempty"`
-	LayerMode       string `json:"layerMode,omitempty"`
-	ArtCardPosition string `json:"artCardPosition,omitempty"`
-	ArtCardSize     string `json:"artCardSize,omitempty"`
-	ExplicitEmpty   bool   `json:"explicitEmpty,omitempty"`
+	TrackIndex      *int                           `json:"trackIndex,omitempty"`
+	TrackFile       string                         `json:"trackFile,omitempty"`
+	MediaPath       string                         `json:"mediaPath,omitempty"`
+	LayerMode       string                         `json:"layerMode,omitempty"`
+	ArtCardPosition string                         `json:"artCardPosition,omitempty"`
+	ArtCardSize     string                         `json:"artCardSize,omitempty"`
+	ExplicitEmpty   bool                           `json:"explicitEmpty,omitempty"`
+	Visualizer      *mixer.TrackVisualizerOverride `json:"visualizer,omitempty"`
+	OverlayTitles   *bool                          `json:"overlayTitles,omitempty"`
+	DimTitles       *bool                          `json:"dimTitles,omitempty"`
+	FontName        string                         `json:"fontName,omitempty"`
+	TitleDuration   *int                           `json:"titleDuration,omitempty"`
+	Transition      string                         `json:"transition,omitempty"`
+	BeatReactive    *bool                          `json:"beatReactive,omitempty"`
+	TrackBPM        float64                        `json:"trackBpm,omitempty"`
+	MotionSubtlety  int                            `json:"motionSubtlety,omitempty"`
 }
 
 func addTrackMediaSchemaProperties(props map[string]any) {
@@ -59,7 +68,7 @@ func addTrackMediaSchemaProperties(props map[string]any) {
 	}
 	props["trackOverrides"] = map[string]any{
 		"type":        "array",
-		"description": "Optional per-Track Layer 1 visual overrides applied on top of trackMedia/manifest discovery. Each entry targets a Track by 0-based trackIndex or trackFile.",
+		"description": "Optional per-Track Layer 1 visual and overlay overrides applied on top of trackMedia/manifest discovery. Each entry targets a Track by 0-based trackIndex or trackFile.",
 		"items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -98,113 +107,168 @@ func addTrackMediaSchemaProperties(props map[string]any) {
 					"description": "When true, forces this Track to L0 Only (backdrop) and suppresses auto-discovered sidecar/ID3 media.",
 					"default":     false,
 				},
+				"visualizer": map[string]any{
+					"type":        "object",
+					"description": "Optional per-Track Auto Visualizer override replacing Layer 0 for this Track segment.",
+					"properties": map[string]any{
+						"preset": map[string]any{
+							"type":        "string",
+							"description": "Auto Visualizer preset ID (e.g. bars, waves, radial, black).",
+						},
+						"theme": map[string]any{
+							"type":        "string",
+							"description": "Color Theme preset ID or \"custom\" when supplying custom hex colors.",
+						},
+						"primaryColor": map[string]any{
+							"type":        "string",
+							"description": "Custom primary hex color (#RRGGBB).",
+						},
+						"secondaryColor": map[string]any{
+							"type":        "string",
+							"description": "Custom secondary hex color (#RRGGBB).",
+						},
+						"bgColor": map[string]any{
+							"type":        "string",
+							"description": "Custom background hex color (#RRGGBB).",
+						},
+						"position": map[string]any{
+							"type":        "string",
+							"description": "Visualizer anchor preset (center, bottom, top, bottom-left, bottom-right).",
+						},
+						"size": map[string]any{
+							"type":        "string",
+							"description": "Visualizer size preset (full, large, medium, small, compact-bar) or custom WxH / W%xH%.",
+						},
+						"glow": map[string]any{
+							"type":        "boolean",
+							"description": "Enable subtle glow (default true).",
+						},
+						"brightness": map[string]any{
+							"type":        "integer",
+							"minimum":     render.MinVisualizerBrightness,
+							"maximum":     render.MaxVisualizerBrightness,
+							"description": "Visualizer brightness percentage (10-100; default 100).",
+						},
+					},
+					"additionalProperties": false,
+				},
+				"overlayTitles": map[string]any{
+					"type":        "boolean",
+					"description": "Optional per-Track Title Overlay visibility override.",
+				},
+				"dimTitles": map[string]any{
+					"type":        "boolean",
+					"description": "Optional per-Track dimmed Title Overlay override.",
+				},
+				"fontName": map[string]any{
+					"type":        "string",
+					"description": "Optional per-Track Title Overlay font family name.",
+				},
+				"titleDuration": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"description": "Optional per-Track Title Overlay display duration in seconds (0 = full Track).",
+				},
+				"transition": map[string]any{
+					"type":        "string",
+					"description": "Optional per-Track outgoing transition override: \"cut\" or \"dip\".",
+					"enum": []string{
+						string(render.TransitionCut),
+						string(render.TransitionDip),
+					},
+				},
+				"beatReactive": map[string]any{
+					"type":        "boolean",
+					"description": "Optional tri-state beat-reactive motion override (true forces on, false forces off, omit to inherit Mix default).",
+				},
+				"trackBpm": map[string]any{
+					"type":        "number",
+					"minimum":     0,
+					"description": "Optional per-Track BPM override for beat-reactive motion (0 = auto-detect).",
+				},
+				"motionSubtlety": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     100,
+					"description": "Optional per-Track beat-reactive motion subtlety (1-100; 0 inherits Mix default).",
+				},
 			},
 			"additionalProperties": false,
 		},
 	}
 }
 
-func resolveTrackMediaInputs(
-	trackMediaRaw string,
-	manifestRaw string,
-	layoutRaw string,
-	transitionRaw string,
-	overrides []trackOverrideInput,
-) (resolvedTrackMedia, resolvedLayout, resolvedTransition string, resolvedOverrides []mixer.TrackMediaOverride, err error) {
-	trackMedia := strings.TrimSpace(trackMediaRaw)
-	manifest := strings.TrimSpace(manifestRaw)
-	if trackMedia != "" && manifest != "" {
-		return "", "", "", nil, InvalidParamsError("trackMedia and manifest are mutually exclusive; provide only one")
+func resolveTrackOverrides(overrides []trackOverrideInput, defaultResolution string) ([]mixer.TrackMediaOverride, error) {
+	if len(overrides) == 0 {
+		return nil, nil
 	}
-
-	if manifest != "" {
-		if strings.EqualFold(manifest, string(mixer.TrackMediaOff)) || strings.EqualFold(manifest, string(mixer.TrackMediaAuto)) {
-			return "", "", "", nil, InvalidParamsError("manifest must be a .json file path (use trackMedia for \"off\" or \"auto\")")
-		}
-		if err := mixer.ValidateTrackMedia(manifest); err != nil {
-			return "", "", "", nil, InvalidParamsError(err.Error())
-		}
-		resolvedTrackMedia = manifest
-	} else if trackMedia != "" {
-		if err := mixer.ValidateTrackMedia(trackMedia); err != nil {
-			return "", "", "", nil, InvalidParamsError(err.Error())
-		}
-		resolvedTrackMedia = trackMedia
+	canvasW, canvasH := 1920, 1080
+	if resSpec, ok := render.LookupResolution(defaultResolution); ok {
+		canvasW, canvasH = resSpec.Width, resSpec.Height
 	}
-
-	if strings.TrimSpace(layoutRaw) != "" {
-		normLayout, err := mixer.ValidateTrackMediaLayout(layoutRaw)
+	resolved := make([]mixer.TrackMediaOverride, len(overrides))
+	for i, ov := range overrides {
+		trackFile := strings.TrimSpace(ov.TrackFile)
+		if ov.TrackIndex == nil && trackFile == "" {
+			return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d] must specify trackIndex or trackFile", i))
+		}
+		if ov.TrackIndex != nil && *ov.TrackIndex < 0 {
+			return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].trackIndex must be >= 0", i))
+		}
+		mediaPath := strings.TrimSpace(ov.MediaPath)
+		var vizCfg *render.VisualizerConfig
+		if ov.Visualizer != nil {
+			var err error
+			vizCfg, err = ov.Visualizer.ToVisualizerConfig(defaultResolution)
+			if err != nil {
+				return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].visualizer: %v", i, err))
+			}
+		}
+		var mediaKind render.BackgroundKind
+		if mediaPath != "" {
+			kind, _, err := render.ClassifyBackground(mediaPath)
+			if err != nil {
+				return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].mediaPath: %v", i, err))
+			}
+			mediaKind = kind
+		}
+		var layerMode render.TrackLayerMode
+		if strings.TrimSpace(ov.LayerMode) != "" {
+			normMode, err := render.ValidateTrackLayerMode(render.TrackLayerMode(ov.LayerMode))
+			if err != nil {
+				return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].layerMode: %v", i, err))
+			}
+			layerMode = normMode
+		}
+		trackIdx := 0
+		if ov.TrackIndex != nil {
+			trackIdx = *ov.TrackIndex
+		}
+		explicitEmpty := ov.ExplicitEmpty || (mediaPath == "" && layerMode == render.LayerBackdrop && vizCfg == nil)
+		candidate := mixer.TrackMediaOverride{
+			TrackIndex:      trackIdx,
+			TrackFile:       trackFile,
+			MediaPath:       mediaPath,
+			MediaKind:       mediaKind,
+			LayerMode:       layerMode,
+			ArtCardPosition: ov.ArtCardPosition,
+			ArtCardSize:     ov.ArtCardSize,
+			ExplicitEmpty:   explicitEmpty,
+			Visualizer:      vizCfg,
+			OverlayTitles:   ov.OverlayTitles,
+			DimTitles:       ov.DimTitles,
+			FontName:        ov.FontName,
+			TitleDuration:   ov.TitleDuration,
+			Transition:      render.TrackTransition(strings.TrimSpace(ov.Transition)),
+			BeatReactive:    ov.BeatReactive,
+			TrackBPM:        ov.TrackBPM,
+			MotionSubtlety:  ov.MotionSubtlety,
+		}
+		validated, err := mixer.ValidateTrackMediaOverride(candidate, canvasW, canvasH, render.DefaultArtCardPosition)
 		if err != nil {
-			return "", "", "", nil, InvalidParamsError(err.Error())
+			return nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d]: %v", i, err))
 		}
-		resolvedLayout = string(normLayout)
+		resolved[i] = validated
 	}
-
-	if strings.TrimSpace(transitionRaw) != "" {
-		normTransition, err := render.ValidateTrackTransition(render.TrackTransition(transitionRaw))
-		if err != nil {
-			return "", "", "", nil, InvalidParamsError(err.Error())
-		}
-		resolvedTransition = string(normTransition)
-	}
-
-	if len(overrides) > 0 {
-		resolvedOverrides = make([]mixer.TrackMediaOverride, len(overrides))
-		for i, ov := range overrides {
-			trackFile := strings.TrimSpace(ov.TrackFile)
-			if ov.TrackIndex == nil && trackFile == "" {
-				return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d] must specify trackIndex or trackFile", i))
-			}
-			if ov.TrackIndex != nil && *ov.TrackIndex < 0 {
-				return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].trackIndex must be >= 0", i))
-			}
-			if strings.ContainsRune(trackFile, '\x00') {
-				return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].trackFile must not contain null bytes", i))
-			}
-
-			mediaPath := strings.TrimSpace(ov.MediaPath)
-			if strings.ContainsRune(mediaPath, '\x00') {
-				return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].mediaPath must not contain null bytes", i))
-			}
-			if ov.ExplicitEmpty && mediaPath != "" {
-				return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d] cannot set explicitEmpty=true when mediaPath is provided", i))
-			}
-
-			var layerMode render.TrackLayerMode
-			if strings.TrimSpace(ov.LayerMode) != "" {
-				normMode, err := render.ValidateTrackLayerMode(render.TrackLayerMode(ov.LayerMode))
-				if err != nil {
-					return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].layerMode: %v", i, err))
-				}
-				layerMode = normMode
-			}
-
-			var mediaKind render.BackgroundKind
-			if mediaPath != "" {
-				kind, _, err := render.ClassifyBackground(mediaPath)
-				if err != nil {
-					return "", "", "", nil, InvalidParamsError(fmt.Sprintf("trackOverrides[%d].mediaPath: %v", i, err))
-				}
-				mediaKind = kind
-			}
-
-			trackIdx := 0
-			if ov.TrackIndex != nil {
-				trackIdx = *ov.TrackIndex
-			}
-			explicitEmpty := ov.ExplicitEmpty || (mediaPath == "" && layerMode == render.LayerBackdrop)
-			resolvedOverrides[i] = mixer.TrackMediaOverride{
-				TrackIndex:      trackIdx,
-				TrackFile:       trackFile,
-				MediaPath:       mediaPath,
-				MediaKind:       mediaKind,
-				LayerMode:       layerMode,
-				ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
-				ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
-				ExplicitEmpty:   explicitEmpty,
-			}
-		}
-	}
-
-	return resolvedTrackMedia, resolvedLayout, resolvedTransition, resolvedOverrides, nil
+	return resolved, nil
 }

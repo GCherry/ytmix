@@ -1028,8 +1028,24 @@ func TestStartRenderTrackMedia(t *testing.T) {
 			"trackMediaLayout": "card",
 			"trackTransition":  "dip",
 			"trackOverrides": []map[string]any{
-				{"trackIndex": 0, "mediaPath": coverPNG, "layerMode": "card"},
-				{"trackFile": "02_outro.mp3", "layerMode": "backdrop"},
+				{
+					"trackIndex":     0,
+					"mediaPath":      coverPNG,
+					"layerMode":      "card",
+					"overlayTitles":  false,
+					"dimTitles":      true,
+					"fontName":       "Georgia",
+					"titleDuration":  7,
+					"transition":     "dip",
+					"beatReactive":   false,
+					"trackBpm":       118,
+					"motionSubtlety": 60,
+				},
+				{
+					"trackFile":  "02_outro.mp3",
+					"layerMode":  "backdrop",
+					"visualizer": map[string]any{"preset": "bars", "brightness": 85},
+				},
 			},
 		})
 		if rpcErr != nil || res.IsError {
@@ -1051,11 +1067,20 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		if len(gotCfg.TrackOverrides) != 2 {
 			t.Fatalf("expected 2 TrackOverrides, got %+v", gotCfg.TrackOverrides)
 		}
-		if gotCfg.TrackOverrides[0].MediaPath != coverPNG || gotCfg.TrackOverrides[0].LayerMode != render.LayerArtCard || gotCfg.TrackOverrides[0].MediaKind != render.BackgroundKindImage {
-			t.Fatalf("unexpected first override: %+v", gotCfg.TrackOverrides[0])
+		ov0 := gotCfg.TrackOverrides[0]
+		if ov0.MediaPath != coverPNG || ov0.LayerMode != render.LayerArtCard || ov0.MediaKind != render.BackgroundKindImage {
+			t.Fatalf("unexpected first override media fields: %+v", ov0)
 		}
-		if gotCfg.TrackOverrides[1].TrackFile != "02_outro.mp3" || gotCfg.TrackOverrides[1].LayerMode != render.LayerBackdrop || !gotCfg.TrackOverrides[1].ExplicitEmpty {
-			t.Fatalf("unexpected second override: %+v", gotCfg.TrackOverrides[1])
+		if ov0.OverlayTitles == nil || *ov0.OverlayTitles || ov0.DimTitles == nil || !*ov0.DimTitles ||
+			ov0.FontName != "Georgia" || ov0.TitleDuration == nil || *ov0.TitleDuration != 7 ||
+			ov0.Transition != render.TransitionDip || ov0.BeatReactive == nil || *ov0.BeatReactive ||
+			ov0.TrackBPM != 118 || ov0.MotionSubtlety != 60 {
+			t.Fatalf("unexpected first override extended fields: %+v", ov0)
+		}
+		ov1 := gotCfg.TrackOverrides[1]
+		if ov1.TrackFile != "02_outro.mp3" || ov1.LayerMode != render.LayerBackdrop || ov1.ExplicitEmpty ||
+			ov1.Visualizer == nil || ov1.Visualizer.Preset != "bars" || ov1.Visualizer.Brightness != 85 {
+			t.Fatalf("unexpected second override: %+v", ov1)
 		}
 
 		statusRes, rpcErr, raw := callToolRPC(t, reg, "get_render_status", map[string]any{"jobId": startRes.JobID})

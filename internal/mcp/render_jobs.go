@@ -717,13 +717,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		return CallToolResult{}, InvalidParamsError("titleDuration must be >= 0")
 	}
 
-	_, _, _, resolvedOverrides, err := resolveTrackMediaInputs(
-		"",
-		"",
-		"",
-		"",
-		in.TrackOverrides,
-	)
+	resolvedOverrides, err := resolveTrackOverrides(in.TrackOverrides, in.VisualizerResolution)
 	if err != nil {
 		return CallToolResult{}, err
 	}

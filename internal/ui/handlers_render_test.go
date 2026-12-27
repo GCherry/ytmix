@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -941,10 +942,10 @@ func TestPerTrackVisualizerAndOverlayOverridesUI(t *testing.T) {
 		}
 	}
 
-	// 2. parseTrackVisualizerOverride handles custom 3-channel colors + PR #76 position/size.
+	// 2. mixer.TrackVisualizerOverride.ToVisualizerConfig handles custom 3-channel colors + PR #76 position/size.
 	glow := true
 	bright := 80
-	cfg, err := parseTrackVisualizerOverride(&trackVisualizerOverrideDTO{
+	cfg, err := (&mixer.TrackVisualizerOverride{
 		Preset:         "bars",
 		Theme:          "custom",
 		PrimaryColor:   "#3EE6B5",
@@ -954,26 +955,133 @@ func TestPerTrackVisualizerAndOverlayOverridesUI(t *testing.T) {
 		Size:           "compact-bar",
 		Glow:           &glow,
 		Brightness:     &bright,
-	}, render.Resolution1080p)
+	}).ToVisualizerConfig(render.Resolution1080p)
 	if err != nil {
-		t.Fatalf("parseTrackVisualizerOverride failed: %v", err)
+		t.Fatalf("ToVisualizerConfig failed: %v", err)
 	}
 	if cfg.Preset != "bars" || cfg.Position != "bottom" || cfg.Size != "compact-bar" || cfg.Brightness != 80 {
 		t.Fatalf("unexpected parsed visualizer config: %+v", cfg)
 	}
 
-	// 3. indexTrackOverrides rejects invalid per-Track visualizer preset and negative titleDuration.
+	// 3. indexTrackOverrides rejects invalid per-Track visualizer preset, transition, negative titleDuration, trackBpm, and motionSubtlety.
 	negDur := -5
 	for _, tc := range []struct {
 		name string
 		ov   trackOverrideDTO
 	}{
-		{"invalid viz preset", trackOverrideDTO{TrackID: "t1", Source: "visualizer", Visualizer: &trackVisualizerOverrideDTO{Preset: "bogus"}}},
+		{"invalid viz preset", trackOverrideDTO{TrackID: "t1", Source: "visualizer", Visualizer: &mixer.TrackVisualizerOverride{Preset: "bogus"}}},
 		{"invalid transition", trackOverrideDTO{TrackID: "t1", Transition: "wipe"}},
 		{"negative titleDuration", trackOverrideDTO{TrackID: "t1", TitleDuration: &negDur}},
+		{"negative trackBpm", trackOverrideDTO{TrackID: "t1", TrackBPM: -1}},
+		{"motionSubtlety > 100", trackOverrideDTO{TrackID: "t1", MotionSubtlety: 101}},
 	} {
 		if _, err := indexTrackOverrides([]string{"t1"}, []trackOverrideDTO{tc.ov}); err == nil {
 			t.Fatalf("%s: expected validation error, got nil", tc.name)
 		}
+	}
+
+	// 4. buildUITrackOverrides preserves UseEmbeddedArt on explicit source=id3 and blocks local/sidecar on LAN sessions.
+	tracks := []mixer.Track{
+		{Path: filepath.Join(t.TempDir(), "01.mp3"), FileName: "01.mp3", DisplayTitle: "One", Duration: 15, HasEmbeddedArt: true, EmbeddedArtWidth: 1600, EmbeddedArtHeight: 900},
+	}
+	sessMedia := []sessionTrackMedia{
+		{source: "inherit", sidecarPath: "/host/sidecar.png", sidecarKind: render.BackgroundKindImage, defaultMediaSource: "sidecar"},
+	}
+	id3Ov, status, err := srv.buildUITrackOverrides(context.Background(), "s1", []string{"t1"}, tracks, sessMedia, "", []trackOverrideDTO{
+		{TrackID: "t1", Source: "id3"},
+	}, false, false)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("expected source=id3 override to succeed on LAN, got status=%d err=%v", status, err)
+	}
+	if !id3Ov[0].UseEmbeddedArt || id3Ov[0].MediaWidth != 1600 || id3Ov[0].MediaHeight != 900 {
+		t.Fatalf("expected UseEmbeddedArt and embedded dimensions, got %+v", id3Ov[0])
+	}
+	// Inherit with sidecar on non-loopback must not attach host sidecar path.
+	lanInherit, status, err := srv.buildUITrackOverrides(context.Background(), "s1", []string{"t1"}, tracks, sessMedia, "", nil, false, false)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("expected inherit override to succeed on LAN, got status=%d err=%v", status, err)
+	}
+	if !lanInherit[0].ExplicitEmpty || lanInherit[0].MediaPath != "" {
+		t.Fatalf("expected non-loopback inherit to hide host sidecar, got %+v", lanInherit[0])
+	}
+	// Explicit sidecar source on non-loopback must return 403.
+	if _, status, err := srv.buildUITrackOverrides(context.Background(), "s1", []string{"t1"}, tracks, sessMedia, "", []trackOverrideDTO{
+		{TrackID: "t1", Source: "sidecar"},
+	}, false, false); err == nil || status != http.StatusForbidden {
+		t.Fatalf("expected 403 on non-loopback sidecar override, got status=%d err=%v", status, err)
+	}
+
+	// 5. /api/estimate delegates per-Track Auto Visualizer override through MixPlan.ResolveSegments (30 fps bump).
+	probeReq, _ := newMultipartProbeRequest(t, map[string][]byte{"01.mp3": []byte("a")}, []string{"01.mp3"})
+	probeReq.RemoteAddr = "127.0.0.1:50000"
+	probeRec := httptest.NewRecorder()
+	srv2, err := NewServer(Config{
+		Host:           "127.0.0.1",
+		LookPath:       okLookPath,
+		Runner:         stubPipelineRunner(t, map[string]string{"track_0001": "20.0"}),
+		MaxUploadBytes: 5 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+	srv2.Handler().ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("probe failed: %d %s", probeRec.Code, probeRec.Body.String())
+	}
+	var probed probeResponse
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probed); err != nil {
+		t.Fatal(err)
+	}
+	estBody, _ := json.Marshal(map[string]any{
+		"sessionId":  probed.SessionID,
+		"trackIds":   []string{probed.Tracks[0].ID},
+		"layer0Mode": "black",
+		"segmented":  true,
+		"trackOverrides": []map[string]any{
+			{
+				"trackId":       probed.Tracks[0].ID,
+				"source":        "visualizer",
+				"layerMode":     "backdrop",
+				"overlayTitles": true,
+				"visualizer":    map[string]any{"preset": "bars"},
+			},
+		},
+	})
+	estReq := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(estBody))
+	estReq.Header.Set("Content-Type", "application/json")
+	estReq.RemoteAddr = "127.0.0.1:50000"
+	estRec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(estRec, estReq)
+	if estRec.Code != http.StatusOK {
+		t.Fatalf("/api/estimate with per-Track visualizer failed: %d %s", estRec.Code, estRec.Body.String())
+	}
+	var est render.MixEstimate
+	if err := json.Unmarshal(estRec.Body.Bytes(), &est); err != nil {
+		t.Fatal(err)
+	}
+	blackBody, _ := json.Marshal(map[string]any{
+		"sessionId":  probed.SessionID,
+		"trackIds":   []string{probed.Tracks[0].ID},
+		"layer0Mode": "black",
+		"segmented":  true,
+		"trackOverrides": []map[string]any{
+			{"trackId": probed.Tracks[0].ID, "source": "backdrop", "layerMode": "backdrop"},
+		},
+	})
+	blackReq := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(blackBody))
+	blackReq.Header.Set("Content-Type", "application/json")
+	blackReq.RemoteAddr = "127.0.0.1:50000"
+	blackRec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(blackRec, blackReq)
+	if blackRec.Code != http.StatusOK {
+		t.Fatalf("/api/estimate black backdrop failed: %d %s", blackRec.Code, blackRec.Body.String())
+	}
+	var estBlack render.MixEstimate
+	if err := json.Unmarshal(blackRec.Body.Bytes(), &estBlack); err != nil {
+		t.Fatal(err)
+	}
+	if est.PointSec <= estBlack.PointSec {
+		t.Fatalf("expected per-Track bars visualizer estimate (%.2fs) > black backdrop estimate (%.2fs) due to 30 fps bump", est.PointSec, estBlack.PointSec)
 	}
 }

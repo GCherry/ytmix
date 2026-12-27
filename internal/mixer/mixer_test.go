@@ -1841,3 +1841,299 @@ func TestResolveTrackSegmentsArtCardGeometryAndTopAlign(t *testing.T) {
 		t.Fatalf("expected Alignment=1 (bottom-left) for right-half Art Card, got:\n%s", string(ass2))
 	}
 }
+
+func TestCanonicalOverrideManifestAndSinglePassMixPlan(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+	intPtr := func(n int) *int { return &n }
+
+	t.Run("17-field manifest round-trips via BuildTrackMediaManifest and ParseTrackMediaManifest", func(t *testing.T) {
+		tmp := t.TempDir()
+		coverPath := filepath.Join(tmp, "cover.png")
+		writeTestPNG(t, coverPath, 800, 800)
+
+		tracks := []Track{
+			{Path: filepath.Join(tmp, "01.mp3"), FileName: "01.mp3", Duration: 30, DisplayTitle: "One"},
+			{Path: filepath.Join(tmp, "02.mp3"), FileName: "02.mp3", Duration: 30, DisplayTitle: "Two"},
+			{Path: filepath.Join(tmp, "03.mp3"), FileName: "03.mp3", Duration: 30, DisplayTitle: "Three"},
+		}
+		cfg := Config{
+			Visualizer:           "bars",
+			VisualizerTheme:      "studio-mint",
+			VisualizerResolution: "1440p",
+			VisualizerPosition:   "bottom",
+			VisualizerSize:       "compact-bar",
+			VisualizerGlow:       false,
+			VisualizerBrightness: 70,
+			FadeToBlack:          10 * time.Minute,
+			TrackMedia:           "auto",
+			TrackMediaLayout:     "card",
+			ArtCardPosition:      "top-right",
+			ArtCardSize:          "medium",
+			TrackTransition:      "dip",
+			BeatReactive:         true,
+			TrackOverrides: []TrackMediaOverride{
+				{
+					TrackIndex:      0,
+					TrackFile:       "01.mp3",
+					MediaPath:       coverPath,
+					MediaKind:       render.BackgroundKindImage,
+					LayerMode:       render.LayerArtCard,
+					ArtCardPosition: "left-half",
+					ArtCardSize:     "small",
+					OverlayTitles:   boolPtr(false),
+					DimTitles:       boolPtr(true),
+					FontName:        "Georgia",
+					TitleDuration:   intPtr(9),
+					Transition:      render.TransitionDip,
+					BeatReactive:    boolPtr(false),
+					TrackBPM:        118.5,
+					MotionSubtlety:  65,
+				},
+				{
+					TrackIndex: 1,
+					TrackFile:  "02.mp3",
+					LayerMode:  render.LayerBackdrop,
+					Visualizer: &render.VisualizerConfig{
+						Preset:         "waves",
+						PrimaryColor:   "#3EE6B5",
+						SecondaryColor: "#E8BE5A",
+						BGColor:        "#0B0C0D",
+						Position:       "bottom",
+						Size:           "compact-bar",
+						Glow:           true,
+						Brightness:     85,
+					},
+					BeatReactive: boolPtr(true),
+				},
+				{
+					TrackIndex:    2,
+					TrackFile:     "03.mp3",
+					LayerMode:     render.LayerBackdrop,
+					ExplicitEmpty: true,
+				},
+			},
+		}
+
+		built := BuildTrackMediaManifest(cfg, tracks)
+		raw, err := json.Marshal(built)
+		if err != nil {
+			t.Fatalf("json.Marshal(BuildTrackMediaManifest) failed: %v", err)
+		}
+		manifestPath := filepath.Join(tmp, "canonical.json")
+		if err := os.WriteFile(manifestPath, raw, 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		parsed, err := ParseTrackMediaManifest(manifestPath)
+		if err != nil {
+			t.Fatalf("ParseTrackMediaManifest failed: %v", err)
+		}
+		if parsed.Layer0 == nil || parsed.Layer0.ArtCardPosition != "top-right" || parsed.Layer0.ArtCardSize != "medium" {
+			t.Fatalf("expected layer0 art card defaults preserved, got %+v", parsed.Layer0)
+		}
+		if len(parsed.Tracks) != 3 {
+			t.Fatalf("expected 3 manifest tracks, got %d", len(parsed.Tracks))
+		}
+		t0 := parsed.Tracks[0]
+		if t0.OverlayTitles == nil || *t0.OverlayTitles || t0.DimTitles == nil || !*t0.DimTitles ||
+			t0.FontName != "Georgia" || t0.TitleDuration == nil || *t0.TitleDuration != 9 ||
+			t0.Transition != "dip" || t0.BeatReactive == nil || *t0.BeatReactive ||
+			t0.TrackBPM != 118.5 || t0.MotionSubtlety != 65 ||
+			t0.ArtCardPosition != "left-half" || t0.ArtCardSize != "small" {
+			t.Fatalf("unexpected round-tripped track[0]: %+v", t0)
+		}
+		t1 := parsed.Tracks[1]
+		if t1.Visualizer == nil || t1.Visualizer.Preset != "waves" || t1.Visualizer.PrimaryColor != "#3EE6B5" || t1.ExplicitEmpty {
+			t.Fatalf("unexpected round-tripped track[1]: %+v", t1)
+		}
+		if !parsed.Tracks[2].ExplicitEmpty || parsed.Tracks[2].LayerMode != "backdrop" {
+			t.Fatalf("unexpected round-tripped track[2]: %+v", parsed.Tracks[2])
+		}
+	})
+
+	t.Run("BuildPlan parses manifest once and ResolveSegments/Estimate succeed after file deletion", func(t *testing.T) {
+		tmp := t.TempDir()
+		mp3 := filepath.Join(tmp, "01.mp3")
+		if err := os.WriteFile(mp3, []byte("mp3"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		manifestPath := filepath.Join(tmp, "once.json")
+		body := `{
+			"layout": "card",
+			"transition": "dip",
+			"tracks": [
+				{
+					"file": "01.mp3",
+					"mode": "backdrop",
+					"visualizer": {"preset": "bars", "theme": "custom", "primaryColor": "#3EE6B5", "secondaryColor": "#E8BE5A", "bgColor": "#0B0C0D", "brightness": 80},
+					"overlayTitles": false,
+					"beatReactive": false,
+					"trackBpm": 124,
+					"motionSubtlety": 50
+				}
+			]
+		}`
+		if err := os.WriteFile(manifestPath, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := BuildPlan(PlanInput{
+			Config: Config{
+				TrackMedia:   manifestPath,
+				BeatReactive: true,
+			},
+			SkipBinaryCheck: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildPlan failed: %v", err)
+		}
+		if plan.Manifest == nil || plan.EffectiveTrackLayout != TrackMediaLayoutCard || plan.EffectiveTrackTransition != render.TransitionDip {
+			t.Fatalf("expected retained Manifest and effective layout/transition, got %+v", plan)
+		}
+		if plan.Manifest.Tracks[0].Mode != "" || plan.Manifest.Tracks[0].LayerMode != "backdrop" {
+			t.Fatalf("expected legacy mode normalized into LayerMode, got %+v", plan.Manifest.Tracks[0])
+		}
+		// Delete manifest from disk to prove single-pass retention.
+		if err := os.Remove(manifestPath); err != nil {
+			t.Fatal(err)
+		}
+		tracks := []Track{{Path: mp3, FileName: "01.mp3", Duration: 20, DisplayTitle: "One"}}
+		resolved, err := plan.ResolveSegments(context.Background(), tracks, ResolveSegmentsOptions{ArtProbed: true})
+		if err != nil {
+			t.Fatalf("ResolveSegments failed after manifest deletion: %v", err)
+		}
+		if resolved.Transition != render.TransitionDip || len(resolved.Segments) != 1 {
+			t.Fatalf("unexpected resolved result: %+v", resolved)
+		}
+		seg := resolved.Segments[0]
+		if seg.Visualizer == nil || seg.Visualizer.Preset != "bars" || seg.Visualizer.Brightness != 80 {
+			t.Fatalf("expected per-Track visualizer from manifest, got %+v", seg.Visualizer)
+		}
+		if seg.OverlayTitles || seg.BeatReactive || seg.TrackBPM != 124 || seg.MotionSubtlety != 50 {
+			t.Fatalf("expected per-Track overlay/beat-reactive overrides applied, got %+v", seg)
+		}
+		okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+		if _, err := plan.Estimate(context.Background(), tracks, nil, okLookPath, nil); err != nil {
+			t.Fatalf("plan.Estimate failed after manifest deletion: %v", err)
+		}
+	})
+
+	t.Run("UseEmbeddedArt preserves Art Card layout and beats sidecar; tri-state BeatReactive inherits/overrides", func(t *testing.T) {
+		tmp := t.TempDir()
+		mp3 := filepath.Join(tmp, "01 - Art.mp3")
+		if err := os.WriteFile(mp3, []byte("mp3"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		writeTestPNG(t, filepath.Join(tmp, "01 - Art.png"), 1920, 1080)
+
+		tracks := []Track{
+			{Path: mp3, FileName: "01 - Art.mp3", Duration: 15, DisplayTitle: "Art", HasEmbeddedArt: true, EmbeddedArtWidth: 1600, EmbeddedArtHeight: 900},
+		}
+		plan := MixPlan{
+			Config: Config{
+				TrackMedia:   "auto",
+				BeatReactive: true,
+				TrackOverrides: []TrackMediaOverride{
+					{
+						TrackIndex:     0,
+						UseEmbeddedArt: true,
+						BeatReactive:   nil, // inherits Mix-wide true
+					},
+				},
+			},
+		}
+		res, err := plan.ResolveSegments(context.Background(), tracks, ResolveSegmentsOptions{ArtProbed: true})
+		if err != nil {
+			t.Fatalf("ResolveSegments failed: %v", err)
+		}
+		if res.Segments[0].LayerMode != render.LayerArtCard || res.Segments[0].MediaPath != "" {
+			t.Fatalf("expected ID3 Art Card without extraction when TempDir empty, got %+v", res.Segments[0])
+		}
+		if !res.Segments[0].BeatReactive {
+			t.Fatalf("expected nil BeatReactive to inherit Mix-wide true")
+		}
+		// DisableAutoDiscovery blocks sidecar when no override media provided.
+		resNoAuto, err := (MixPlan{Config: Config{TrackMedia: "auto"}}).ResolveSegments(context.Background(), tracks, ResolveSegmentsOptions{ArtProbed: true, DisableAutoDiscovery: true})
+		if err != nil {
+			t.Fatalf("ResolveSegments DisableAutoDiscovery failed: %v", err)
+		}
+		if resNoAuto.Segments[0].LayerMode != render.LayerBackdrop || resNoAuto.Segments[0].MediaPath != "" {
+			t.Fatalf("expected DisableAutoDiscovery to prevent sidecar scan, got %+v", resNoAuto.Segments[0])
+		}
+	})
+
+	t.Run("DecodeImageDimensions and ResolveAutoTrackLayerModeFromReader", func(t *testing.T) {
+		tmp := t.TempDir()
+		sq := filepath.Join(tmp, "sq.png")
+		wide := filepath.Join(tmp, "wide.png")
+		writeTestPNG(t, sq, 600, 600)
+		writeTestPNG(t, wide, 1920, 1080)
+
+		fSq, err := os.Open(sq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fSq.Close() }()
+		if mode := ResolveAutoTrackLayerModeFromReader(fSq, render.BackgroundKindImage); mode != render.LayerArtCard {
+			t.Fatalf("expected square image -> card, got %q", mode)
+		}
+
+		fWide, err := os.Open(wide)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fWide.Close() }()
+		if w, h := DecodeImageDimensions(fWide); w != 1920 || h != 1080 {
+			t.Fatalf("unexpected dimensions %dx%d", w, h)
+		}
+	})
+
+	t.Run("ValidateTrackMediaOverride and ParseTrackMediaManifest reject out-of-range fields", func(t *testing.T) {
+		neg := -1
+		zero := 0
+		badBright := 0
+		for _, tc := range []struct {
+			name string
+			ov   TrackMediaOverride
+		}{
+			{"explicitEmpty with media", TrackMediaOverride{ExplicitEmpty: true, MediaPath: "a.png"}},
+			{"explicitEmpty with visualizer", TrackMediaOverride{ExplicitEmpty: true, Visualizer: &render.VisualizerConfig{Preset: "bars"}}},
+			{"negative titleDuration", TrackMediaOverride{TitleDuration: &neg}},
+			{"negative trackBpm", TrackMediaOverride{TrackBPM: -1}},
+			{"NaN trackBpm", TrackMediaOverride{TrackBPM: math.NaN()}},
+			{"negative motionSubtlety", TrackMediaOverride{MotionSubtlety: -1}},
+			{"motionSubtlety > 100", TrackMediaOverride{MotionSubtlety: 101}},
+		} {
+			if _, err := ValidateTrackMediaOverride(tc.ov, 1920, 1080, render.DefaultArtCardPosition); err == nil {
+				t.Fatalf("%s: expected validation error, got nil", tc.name)
+			}
+		}
+		// Boundary checks: TitleDuration=0, TrackBPM=0, MotionSubtlety=0 and 100 pass.
+		for _, okOv := range []TrackMediaOverride{
+			{TitleDuration: &zero, TrackBPM: 0, MotionSubtlety: 0},
+			{MotionSubtlety: 100},
+		} {
+			if _, err := ValidateTrackMediaOverride(okOv, 1920, 1080, render.DefaultArtCardPosition); err != nil {
+				t.Fatalf("expected valid boundary override %+v, got err: %v", okOv, err)
+			}
+		}
+		// Explicit brightness=0 on TrackVisualizerOverride must fail (not silently default to 100).
+		if _, err := (&TrackVisualizerOverride{Preset: "bars", Brightness: &badBright}).ToVisualizerConfig(""); err == nil {
+			t.Fatal("expected brightness=0 error, got nil")
+		}
+		tmp := t.TempDir()
+		badManifest := filepath.Join(tmp, "bad.json")
+		if err := os.WriteFile(badManifest, []byte(`{"tracks":[{"file":"01.mp3","explicitEmpty":true,"media":"a.png"}]}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseTrackMediaManifest(badManifest); err == nil {
+			t.Fatal("expected explicitEmpty+media manifest rejection")
+		}
+		badVizManifest := filepath.Join(tmp, "bad_viz.json")
+		if err := os.WriteFile(badVizManifest, []byte(`{"tracks":[{"file":"01.mp3","explicitEmpty":true,"visualizer":{"preset":"bars"}}]}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseTrackMediaManifest(badVizManifest); err == nil {
+			t.Fatal("expected explicitEmpty+visualizer manifest rejection")
+		}
+	})
+}

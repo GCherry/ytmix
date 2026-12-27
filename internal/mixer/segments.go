@@ -8,6 +8,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -61,18 +62,45 @@ func matchTrackIndex(fileRef string, tracks []Track) (int, error) {
 	return -1, fmt.Errorf("unknown track %q not found in Mix", fileRef)
 }
 
-func decodeImageDimensions(path string) (int, int) {
-	// #nosec G304 -- validated background image path.
-	f, err := os.Open(path)
-	if err != nil {
+// DecodeImageDimensions reads image width and height from r, returning (0, 0) on error.
+func DecodeImageDimensions(r io.Reader) (int, int) {
+	if r == nil {
 		return 0, 0
 	}
-	defer func() { _ = f.Close() }()
-	cfg, _, err := image.DecodeConfig(f)
+	cfg, _, err := image.DecodeConfig(r)
 	if err != nil {
 		return 0, 0
 	}
 	return cfg.Width, cfg.Height
+}
+
+// ResolveAutoTrackLayerModeFromReader resolves auto Layer 1 framing from an open Track Visual reader.
+func ResolveAutoTrackLayerModeFromReader(r io.Reader, kind render.BackgroundKind) render.TrackLayerMode {
+	if kind != render.BackgroundKindImage || r == nil {
+		return render.LayerFullscreen
+	}
+	w, h := DecodeImageDimensions(r)
+	return render.ResolveAutoTrackLayerMode(false, w, h)
+}
+
+func decodeImageDimensions(path string) (int, int) {
+	cleanPath := filepath.Clean(path)
+	base := filepath.Base(cleanPath)
+	if base == "." || base == string(filepath.Separator) {
+		return 0, 0
+	}
+	// #nosec G703 -- path comes from validated Track Visual/override input; os.OpenRoot confines Open to base.
+	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return 0, 0
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(base)
+	if err != nil {
+		return 0, 0
+	}
+	defer func() { _ = f.Close() }()
+	return DecodeImageDimensions(f)
 }
 
 func effectiveTrackLayout(cfg Config, manifest TrackMediaManifest) (TrackMediaLayout, error) {
@@ -97,49 +125,81 @@ func effectiveTrackTransition(cfg Config, manifest TrackMediaManifest) (render.T
 	return cliTr, nil
 }
 
+// ResolveSegmentsOptions configures MixPlan.ResolveSegments across CLI, Studio UI, and Estimator callers.
+type ResolveSegmentsOptions struct {
+	TempDir              string
+	ArtProbed            bool
+	SkipFileCheck        bool
+	DisableAutoDiscovery bool
+	Runner               CommandRunner
+}
+
+// ResolvedTrackSegments holds resolved Layer 0, per-Track render segments, estimator inputs, and transition.
+type ResolvedTrackSegments struct {
+	Layer0     render.Layer0Spec
+	Segments   []render.TrackSegmentSpec
+	Estimates  []render.SegmentEstimateInput
+	Transition render.TrackTransition
+}
+
+// ResolveSegments resolves Layer 0 and per-Track visual segments for p while reusing any
+// manifest retained on p.Manifest (zero disk re-reads after BuildPlan).
+func (p MixPlan) ResolveSegments(ctx context.Context, tracks []Track, opts ResolveSegmentsOptions) (ResolvedTrackSegments, error) {
+	return resolveTrackSegmentsWithPlan(ctx, p, tracks, opts)
+}
+
 // ResolveTrackSegments resolves Layer 0 and per-Track visual segments according to precedence:
 // (1) explicit TrackOverrides / manifest entry, (2) sidecar media when auto-discovery is active,
 // (3) embedded ID3 attached_pic (extracted into tempDir when non-empty), and (4) LayerBackdrop (L0 Only).
 func ResolveTrackSegments(ctx context.Context, cfg Config, tracks []Track, tempDir string, runner CommandRunner) (render.Layer0Spec, []render.TrackSegmentSpec, error) {
-	layer0, segments, _, _, err := resolveTrackSegmentsWithMeta(ctx, cfg, tracks, tempDir, false, runner)
-	return layer0, segments, err
+	res, err := (MixPlan{Config: cfg}).ResolveSegments(ctx, tracks, ResolveSegmentsOptions{
+		TempDir: tempDir,
+		Runner:  runner,
+	})
+	return res.Layer0, res.Segments, err
 }
 
-func resolveTrackSegmentsWithMeta(
+func resolveTrackSegmentsWithPlan(
 	ctx context.Context,
-	cfg Config,
+	plan MixPlan,
 	tracks []Track,
-	tempDir string,
-	artProbed bool,
-	runner CommandRunner,
-) (render.Layer0Spec, []render.TrackSegmentSpec, []render.SegmentEstimateInput, render.TrackTransition, error) {
+	opts ResolveSegmentsOptions,
+) (ResolvedTrackSegments, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return render.Layer0Spec{}, nil, nil, "", err
+		return ResolvedTrackSegments{}, err
 	}
 	if len(tracks) == 0 {
-		return render.Layer0Spec{}, nil, nil, "", errors.New("at least one .mp3 Track is required")
+		return ResolvedTrackSegments{}, errors.New("at least one .mp3 Track is required")
 	}
 
+	cfg := plan.Config
+	tempDir := opts.TempDir
+	artProbed := opts.ArtProbed
+	runner := opts.Runner
+
 	var manifest TrackMediaManifest
-	if isManifestPath(cfg.TrackMedia) {
+	if plan.Manifest != nil {
+		manifest = *plan.Manifest
+		cfg = applyManifestLayer0(cfg, manifest.Layer0)
+	} else if isManifestPath(cfg.TrackMedia) {
 		var err error
 		manifest, err = ParseTrackMediaManifest(cfg.TrackMedia)
 		if err != nil {
-			return render.Layer0Spec{}, nil, nil, "", err
+			return ResolvedTrackSegments{}, err
 		}
 		cfg = applyManifestLayer0(cfg, manifest.Layer0)
 	}
 
 	layer0, err := buildLayer0SpecFromConfig(cfg)
 	if err != nil {
-		return render.Layer0Spec{}, nil, nil, "", err
+		return ResolvedTrackSegments{}, err
 	}
-	if layer0.Mode == render.Layer0Media {
+	if !opts.SkipFileCheck && layer0.Mode == render.Layer0Media {
 		if err := ValidateBackgroundFile(layer0.BGPath); err != nil {
-			return render.Layer0Spec{}, nil, nil, "", err
+			return ResolvedTrackSegments{}, err
 		}
 	}
 	layer0.BeatReactive = cfg.BeatReactive
@@ -156,7 +216,7 @@ func resolveTrackSegmentsWithMeta(
 		}
 		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, runner)
 		if animErr != nil {
-			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
+			return ResolvedTrackSegments{}, fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
 		}
 		layer0.BGPath = loopRes.CachedPath
 		layer0.BGKind = render.BackgroundKindVideo
@@ -164,41 +224,24 @@ func resolveTrackSegmentsWithMeta(
 
 	layout, err := effectiveTrackLayout(cfg, manifest)
 	if err != nil {
-		return render.Layer0Spec{}, nil, nil, "", err
+		return ResolvedTrackSegments{}, err
 	}
 	transition, err := effectiveTrackTransition(cfg, manifest)
 	if err != nil {
-		return render.Layer0Spec{}, nil, nil, "", err
+		return ResolvedTrackSegments{}, err
 	}
 
 	overridesByIdx := make(map[int]TrackMediaOverride, len(manifest.Tracks)+len(cfg.TrackOverrides))
 	for _, entry := range manifest.Tracks {
 		idx, err := matchTrackIndex(entry.File, tracks)
 		if err != nil {
-			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track media manifest: %w", err)
+			return ResolvedTrackSegments{}, fmt.Errorf("track media manifest: %w", err)
 		}
-		layerMode, err := resolveManifestEntryLayerMode(entry)
+		ov, err := entry.ToOverride(idx, cfg.VisualizerResolution)
 		if err != nil {
-			return render.Layer0Spec{}, nil, nil, "", err
+			return ResolvedTrackSegments{}, fmt.Errorf("track media manifest: %w", err)
 		}
-		var kind render.BackgroundKind
-		if strings.TrimSpace(entry.Media) != "" {
-			k, _, err := render.ClassifyBackground(entry.Media)
-			if err != nil {
-				return render.Layer0Spec{}, nil, nil, "", err
-			}
-			kind = k
-		}
-		overridesByIdx[idx] = TrackMediaOverride{
-			TrackIndex:      idx,
-			TrackFile:       entry.File,
-			MediaPath:       entry.Media,
-			MediaKind:       kind,
-			LayerMode:       layerMode,
-			ArtCardPosition: strings.TrimSpace(entry.ArtCardPosition),
-			ArtCardSize:     strings.TrimSpace(entry.ArtCardSize),
-			ExplicitEmpty:   strings.TrimSpace(entry.Media) == "" && layerMode == render.LayerBackdrop,
-		}
+		overridesByIdx[idx] = ov
 	}
 
 	for _, ov := range cfg.TrackOverrides {
@@ -206,16 +249,16 @@ func resolveTrackSegmentsWithMeta(
 		if strings.TrimSpace(ov.TrackFile) != "" {
 			matched, err := matchTrackIndex(ov.TrackFile, tracks)
 			if err != nil {
-				return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track override: %w", err)
+				return ResolvedTrackSegments{}, fmt.Errorf("track override: %w", err)
 			}
 			idx = matched
 		} else if idx < 0 || idx >= len(tracks) {
-			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track override index %d out of range [0, %d)", idx, len(tracks))
+			return ResolvedTrackSegments{}, fmt.Errorf("track override index %d out of range [0, %d)", idx, len(tracks))
 		}
 		if ov.LayerMode != "" {
 			normMode, err := render.ValidateTrackLayerMode(ov.LayerMode)
 			if err != nil {
-				return render.Layer0Spec{}, nil, nil, "", err
+				return ResolvedTrackSegments{}, err
 			}
 			ov.LayerMode = normMode
 		}
@@ -223,7 +266,7 @@ func resolveTrackSegmentsWithMeta(
 		overridesByIdx[idx] = ov
 	}
 
-	autoDiscover := strings.EqualFold(strings.TrimSpace(cfg.TrackMedia), string(TrackMediaAuto)) || manifest.Auto
+	autoDiscover := !opts.DisableAutoDiscovery && (strings.EqualFold(strings.TrimSpace(cfg.TrackMedia), string(TrackMediaAuto)) || manifest.Auto)
 	sched := subtitle.BuildChapterSchedule(toChapterTracks(tracks), cfg.Crossfade)
 
 	segments := make([]render.TrackSegmentSpec, len(tracks))
@@ -237,7 +280,7 @@ func resolveTrackSegmentsWithMeta(
 			slotDur = tr.Duration
 		}
 		if math.IsNaN(slotDur) || math.IsInf(slotDur, 0) || slotDur <= 0 {
-			return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) computed slot duration must be > 0 (got %v)", i+1, tr.FileName, slotDur)
+			return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s) computed slot duration must be > 0 (got %v)", i+1, tr.FileName, slotDur)
 		}
 
 		var (
@@ -258,32 +301,72 @@ func resolveTrackSegmentsWithMeta(
 			if ov.Visualizer != nil {
 				normViz, err := render.ValidateVisualizerConfig(*ov.Visualizer)
 				if err != nil {
-					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) visualizer: %w", i+1, tr.FileName, err)
+					return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s) visualizer: %w", i+1, tr.FileName, err)
 				}
 				segViz = &normViz
 			}
 			if strings.TrimSpace(string(ov.Transition)) != "" {
 				normTr, err := render.ValidateTrackTransition(ov.Transition)
 				if err != nil {
-					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) transition: %w", i+1, tr.FileName, err)
+					return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s) transition: %w", i+1, tr.FileName, err)
 				}
 				segTransition = normTr
 			}
 			if ov.ExplicitEmpty || ov.LayerMode == render.LayerBackdrop {
 				layerMode = render.LayerBackdrop
+			} else if ov.UseEmbeddedArt {
+				if !tr.HasEmbeddedArt && strings.TrimSpace(ov.MediaPath) == "" {
+					return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s) has no embedded ID3 art", i+1, tr.FileName)
+				}
+				isEmbeddedID3 = true
+				mediaKind = render.BackgroundKindImage
+				mediaW = tr.EmbeddedArtWidth
+				mediaH = tr.EmbeddedArtHeight
+				if ov.MediaWidth > 0 {
+					mediaW = ov.MediaWidth
+				}
+				if ov.MediaHeight > 0 {
+					mediaH = ov.MediaHeight
+				}
+				if strings.TrimSpace(ov.MediaPath) != "" {
+					mediaPath = strings.TrimSpace(ov.MediaPath)
+					if !opts.SkipFileCheck {
+						if err := ValidateBackgroundFile(mediaPath); err != nil {
+							return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s): %w", i+1, tr.FileName, err)
+						}
+					}
+				} else if tempDir != "" {
+					artOut := filepath.Join(tempDir, fmt.Sprintf("art_%d.jpg", i))
+					if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, runner); err != nil {
+						return ResolvedTrackSegments{}, err
+					}
+					mediaPath = artOut
+				}
+				overrideMode = ov.LayerMode
 			} else if strings.TrimSpace(ov.MediaPath) != "" {
 				mediaPath = strings.TrimSpace(ov.MediaPath)
-				if err := ValidateBackgroundFile(mediaPath); err != nil {
-					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s): %w", i+1, tr.FileName, err)
+				if !opts.SkipFileCheck {
+					if err := ValidateBackgroundFile(mediaPath); err != nil {
+						return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s): %w", i+1, tr.FileName, err)
+					}
 				}
 				if ov.MediaKind != "" {
 					mediaKind = ov.MediaKind
 				} else {
 					k, _, err := render.ClassifyBackground(mediaPath)
 					if err != nil {
-						return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s): %w", i+1, tr.FileName, err)
+						return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s): %w", i+1, tr.FileName, err)
 					}
 					mediaKind = k
+				}
+				if ov.MediaWidth > 0 {
+					mediaW = ov.MediaWidth
+				}
+				if ov.MediaHeight > 0 {
+					mediaH = ov.MediaHeight
+				}
+				if ov.MediaFPS > 0 {
+					mediaFPS = ov.MediaFPS
 				}
 				overrideMode = ov.LayerMode
 			} else {
@@ -291,7 +374,7 @@ func resolveTrackSegmentsWithMeta(
 			}
 		}
 
-		if segViz == nil && layerMode != render.LayerBackdrop && mediaPath == "" && autoDiscover {
+		if segViz == nil && layerMode != render.LayerBackdrop && !isEmbeddedID3 && mediaPath == "" && autoDiscover {
 			if sidecarPath, sidecarKind, ok := probe.DiscoverSidecarMedia(tr.Path); ok {
 				mediaPath = sidecarPath
 				mediaKind = render.BackgroundKind(sidecarKind)
@@ -302,7 +385,7 @@ func resolveTrackSegmentsWithMeta(
 				if !hasArt && !artProbed && runner != nil {
 					art, err := probe.ProbeEmbeddedArt(ctx, tr.Path, runner)
 					if err != nil {
-						return render.Layer0Spec{}, nil, nil, "", err
+						return ResolvedTrackSegments{}, err
 					}
 					hasArt = art.HasArt
 					artW = art.Width
@@ -316,7 +399,7 @@ func resolveTrackSegmentsWithMeta(
 					if tempDir != "" {
 						artOut := filepath.Join(tempDir, fmt.Sprintf("art_%d.jpg", i))
 						if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, runner); err != nil {
-							return render.Layer0Spec{}, nil, nil, "", err
+							return ResolvedTrackSegments{}, err
 						}
 						mediaPath = artOut
 					}
@@ -329,11 +412,13 @@ func resolveTrackSegmentsWithMeta(
 				layerMode = render.LayerBackdrop
 			} else if mediaPath == "" && !isEmbeddedID3 {
 				if overrideMode == render.LayerFullscreen || overrideMode == render.LayerArtCard {
-					return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("track %d (%s) requires visual media for layer mode %q", i+1, tr.FileName, overrideMode)
+					return ResolvedTrackSegments{}, fmt.Errorf("track %d (%s) requires visual media for layer mode %q", i+1, tr.FileName, overrideMode)
 				}
 				layerMode = render.LayerBackdrop
 			} else {
-				if mediaPath != "" && runner != nil && (mediaKind == render.BackgroundKindVideo || (overrideMode == "" && layout == TrackMediaLayoutAuto && !isEmbeddedID3)) {
+				needsProbe := (mediaKind == render.BackgroundKindVideo && (mediaFPS <= 0 || mediaW <= 0 || mediaH <= 0)) ||
+					(overrideMode == "" && layout == TrackMediaLayoutAuto && !isEmbeddedID3 && (mediaW <= 0 || mediaH <= 0))
+				if mediaPath != "" && runner != nil && needsProbe {
 					if meta, err := probe.ProbeBackgroundVisual(ctx, mediaPath, runner); err == nil {
 						if meta.Width > 0 {
 							mediaW = meta.Width
@@ -415,7 +500,7 @@ func resolveTrackSegmentsWithMeta(
 				DimTitles:     segDimTitles,
 				TopAlign:      topAlign,
 			}); err != nil {
-				return render.Layer0Spec{}, nil, nil, "", err
+				return ResolvedTrackSegments{}, err
 			}
 		}
 
@@ -423,8 +508,8 @@ func resolveTrackSegmentsWithMeta(
 		trackBPM := 0.0
 		motionSubtlety := cfg.MotionSubtlety
 		if hasOv {
-			if ov.BeatReactive {
-				beatReactive = true
+			if ov.BeatReactive != nil {
+				beatReactive = *ov.BeatReactive
 			}
 			if ov.TrackBPM > 0 {
 				trackBPM = ov.TrackBPM
@@ -441,7 +526,7 @@ func resolveTrackSegmentsWithMeta(
 		if cfg.AnimateLoops && tempDir != "" && layerMode != render.LayerBackdrop && mediaPath != "" && mediaKind == render.BackgroundKindImage {
 			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, runner)
 			if animErr != nil {
-				return render.Layer0Spec{}, nil, nil, "", fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
+				return ResolvedTrackSegments{}, fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
 			}
 			mediaPath = loopRes.CachedPath
 			mediaKind = render.BackgroundKindVideo
@@ -483,7 +568,12 @@ func resolveTrackSegmentsWithMeta(
 		}
 	}
 
-	return layer0, segments, estInputs, transition, nil
+	return ResolvedTrackSegments{
+		Layer0:     layer0,
+		Segments:   segments,
+		Estimates:  estInputs,
+		Transition: transition,
+	}, nil
 }
 
 func animateStaticVisualForConfig(

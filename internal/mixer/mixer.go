@@ -137,7 +137,12 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	}
 	defer os.RemoveAll(tempDir)
 
-	estCtx, err := buildEstimateContext(ctx, cfg, tracks, nil, artProbed, runner)
+	estCtx, err := buildEstimateContextWithOptions(ctx, cfg, tracks, estimateContextOpts{
+		segmented: isSegmentedConfig(cfg),
+		manifest:  plan.Manifest,
+		artProbed: artProbed,
+		runner:    runner,
+	})
 	if err != nil {
 		return err
 	}
@@ -269,10 +274,17 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		} else {
 			emitStep(sink, 4, 5, bounds.step4Start, math.Max(0, est.PointSec-time.Since(start).Seconds()), est.PointSec, "Resolving per-Track segments (--overlay-titles=false).")
 		}
-		layer0, segments, _, transition, err = resolveTrackSegmentsWithMeta(ctx, cfg, tracksForSegs, tempDir, artProbed, runner)
+		resolved, err := plan.ResolveSegments(ctx, tracksForSegs, ResolveSegmentsOptions{
+			TempDir:   tempDir,
+			ArtProbed: artProbed,
+			Runner:    runner,
+		})
 		if err != nil {
 			return err
 		}
+		layer0 = resolved.Layer0
+		segments = resolved.Segments
+		transition = resolved.Transition
 	} else {
 		if cfg.AnimateLoops && strings.TrimSpace(cfg.BG) != "" {
 			if bgKind, _, kErr := render.ClassifyBackground(cfg.BG); kErr == nil && bgKind == render.BackgroundKindImage {

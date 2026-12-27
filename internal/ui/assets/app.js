@@ -2188,16 +2188,64 @@
         bgPath: activeBgName() || "<background-visual>",
       };
     }
+    const mixCardPos = effectiveMixArtCardPosition();
+    if (mixCardPos && mixCardPos !== "center") layer0.artCardPosition = mixCardPos;
+    const mixCardSize = effectiveMixArtCardSize();
+    if (mixCardSize && mixCardSize !== "auto") layer0.artCardSize = mixCardSize;
 
     const tracks = state.tracks.map((tr) => {
-      const effectiveMode = effectiveTrackLayerMode(tr);
       const entry = {
         file: tr.fileName,
-        layerMode: effectiveMode,
       };
-      if (effectiveMode !== "backdrop" && (tr.mediaSource === "upload" || tr.mediaSource === "local" || tr.mediaSource === "sidecar") && tr.mediaName) {
-        entry.media = tr.mediaName;
+      if (tr.explicitEmpty) {
+        entry.layerMode = "backdrop";
+        entry.explicitEmpty = true;
+      } else if (tr.mediaSource === "visualizer") {
+        ensureTrackOverrides(tr);
+        const v = tr.vizOverride;
+        entry.layerMode = "backdrop";
+        entry.visualizer = {
+          preset: v.preset || "bars",
+          theme: v.theme === "custom" ? "" : (v.theme || "studio-mint"),
+          position: v.position || "center",
+          size: effectiveTrackVisualizerSize(v),
+          glow: v.glow !== false,
+          brightness: Number(v.brightness) || 100,
+        };
+        if (v.theme === "custom") {
+          entry.visualizer.primaryColor = v.primaryColor || "#3EE6B5";
+          entry.visualizer.secondaryColor = v.secondaryColor || "#E8BE5A";
+          entry.visualizer.bgColor = v.bgColor || "#0B0C0D";
+        }
+      } else {
+        const effectiveMode = effectiveTrackLayerMode(tr);
+        entry.layerMode = effectiveMode;
+        if (effectiveMode !== "backdrop" && (tr.mediaSource === "upload" || tr.mediaSource === "local" || tr.mediaSource === "sidecar") && tr.mediaName) {
+          entry.media = tr.mediaName;
+        }
       }
+      const trCardPos = effectiveTrackArtCardPosition(tr);
+      if (trCardPos) entry.artCardPosition = trCardPos;
+      const trCardSize = effectiveTrackArtCardSize(tr);
+      if (trCardSize) entry.artCardSize = trCardSize;
+      if (tr.overlayOverride) {
+        const o = tr.overlayOverride;
+        if (o.show === "show") entry.overlayTitles = true;
+        else if (o.show === "hide") entry.overlayTitles = false;
+        if (o.dim === "on") entry.dimTitles = true;
+        else if (o.dim === "off") entry.dimTitles = false;
+        if (String(o.font || "").trim() !== "") entry.fontName = String(o.font).trim();
+        if (String(o.duration ?? "").trim() !== "") {
+          const parsedDur = parseInt(String(o.duration).trim(), 10);
+          if (!Number.isNaN(parsedDur) && parsedDur >= 0) {
+            entry.titleDuration = parsedDur;
+          }
+        }
+        if (String(o.transition || "").trim() !== "") entry.transition = String(o.transition).trim();
+      }
+      if (tr.beatReactive) entry.beatReactive = true;
+      if (Number(tr.trackBpm) > 0) entry.trackBpm = Number(tr.trackBpm);
+      if (Number(tr.motionSubtlety) > 0) entry.motionSubtlety = Number(tr.motionSubtlety);
       return entry;
     });
 
@@ -5230,6 +5278,7 @@
         tr.effectStyle = data.effectStyle || loopState.effectStyle;
         tr.beatReactive = Boolean(data.beatReactive);
         tr.trackBpm = Number(data.trackBpm || activeBPM || 0);
+        tr.motionSubtlety = Number(data.motionSubtlety || opts.motionSubtlety || 0);
         state.perTrackEnabled = true;
 
         statusEl.textContent = data.fromCache

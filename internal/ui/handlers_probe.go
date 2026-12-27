@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"math"
 	"net/http"
@@ -37,30 +33,21 @@ type trackDTO struct {
 	PreviewURL         string  `json:"previewUrl"`
 }
 
-type trackVisualizerOverrideDTO struct {
-	Preset         string `json:"preset,omitempty"`
-	Theme          string `json:"theme,omitempty"`
-	PrimaryColor   string `json:"primaryColor,omitempty"`
-	SecondaryColor string `json:"secondaryColor,omitempty"`
-	BGColor        string `json:"bgColor,omitempty"`
-	Position       string `json:"position,omitempty"`
-	Size           string `json:"size,omitempty"`
-	Glow           *bool  `json:"glow,omitempty"`
-	Brightness     *int   `json:"brightness,omitempty"`
-}
-
 type trackOverrideDTO struct {
-	TrackID         string                      `json:"trackId"`
-	LayerMode       string                      `json:"layerMode"`
-	ArtCardPosition string                      `json:"artCardPosition,omitempty"`
-	ArtCardSize     string                      `json:"artCardSize,omitempty"`
-	Source          string                      `json:"source"`
-	Visualizer      *trackVisualizerOverrideDTO `json:"visualizer,omitempty"`
-	OverlayTitles   *bool                       `json:"overlayTitles,omitempty"`
-	DimTitles       *bool                       `json:"dimTitles,omitempty"`
-	FontName        string                      `json:"fontName,omitempty"`
-	TitleDuration   *int                        `json:"titleDuration,omitempty"`
-	Transition      string                      `json:"transition,omitempty"`
+	TrackID         string                         `json:"trackId"`
+	LayerMode       string                         `json:"layerMode"`
+	ArtCardPosition string                         `json:"artCardPosition,omitempty"`
+	ArtCardSize     string                         `json:"artCardSize,omitempty"`
+	Source          string                         `json:"source"`
+	Visualizer      *mixer.TrackVisualizerOverride `json:"visualizer,omitempty"`
+	OverlayTitles   *bool                          `json:"overlayTitles,omitempty"`
+	DimTitles       *bool                          `json:"dimTitles,omitempty"`
+	FontName        string                         `json:"fontName,omitempty"`
+	TitleDuration   *int                           `json:"titleDuration,omitempty"`
+	Transition      string                         `json:"transition,omitempty"`
+	BeatReactive    *bool                          `json:"beatReactive,omitempty"`
+	TrackBPM        float64                        `json:"trackBpm,omitempty"`
+	MotionSubtlety  int                            `json:"motionSubtlety,omitempty"`
 }
 
 type trackMediaUpdateRequest struct {
@@ -1020,17 +1007,6 @@ func (s *Server) ensureSessionTrackExtractedArt(ctx context.Context, sessionID, 
 	return tempDir, artPath, nil
 }
 
-func decodeImageDimensionsFromFile(f *os.File) (int, int) {
-	if f == nil {
-		return 0, 0
-	}
-	cfg, _, err := image.DecodeConfig(f)
-	if err != nil {
-		return 0, 0
-	}
-	return cfg.Width, cfg.Height
-}
-
 func resolveAutoLayerModeInDir(dir, path string, kind render.BackgroundKind) render.TrackLayerMode {
 	if kind != render.BackgroundKindImage || dir == "" || path == "" {
 		return render.LayerFullscreen
@@ -1040,8 +1016,7 @@ func resolveAutoLayerModeInDir(dir, path string, kind render.BackgroundKind) ren
 		return render.LayerFullscreen
 	}
 	defer func() { _ = f.Close() }()
-	w, h := decodeImageDimensionsFromFile(f)
-	return render.ResolveAutoTrackLayerMode(false, w, h)
+	return mixer.ResolveAutoTrackLayerModeFromReader(f, kind)
 }
 
 func (s *Server) resolveAutoLayerModeAllowed(path string, kind render.BackgroundKind) render.TrackLayerMode {
@@ -1053,8 +1028,7 @@ func (s *Server) resolveAutoLayerModeAllowed(path string, kind render.Background
 		return render.LayerFullscreen
 	}
 	defer func() { _ = f.Close() }()
-	w, h := decodeImageDimensionsFromFile(f)
-	return render.ResolveAutoTrackLayerMode(false, w, h)
+	return mixer.ResolveAutoTrackLayerModeFromReader(f, kind)
 }
 
 func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
@@ -1078,7 +1052,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, sessMedia, err := s.resolveEstimateTracks(req)
+	tracks, sessMedia, tempDir, err := s.resolveEstimateTracks(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1137,6 +1111,26 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		effectiveBG = safeBG
 	}
 
+	var trackOverrides []mixer.TrackMediaOverride
+	if isSegmented && len(tracks) > 0 {
+		var ovStatus int
+		trackOverrides, ovStatus, err = s.buildUITrackOverrides(
+			r.Context(),
+			req.SessionID,
+			req.TrackIDs,
+			tracks,
+			sessMedia,
+			tempDir,
+			req.TrackOverrides,
+			s.localPathsAllowed(r),
+			false,
+		)
+		if err != nil {
+			writeError(w, ovStatus, err.Error())
+			return
+		}
+	}
+
 	plan, err := mixer.BuildPlan(mixer.PlanInput{
 		Config: mixer.Config{
 			BG:                   effectiveBG,
@@ -1151,6 +1145,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			VisualizerResolution: req.VisualizerResolution,
 			TrackMediaLayout:     req.TrackMediaLayout,
 			TrackTransition:      req.TrackTransition,
+			TrackOverrides:       trackOverrides,
 			Segmented:            isSegmented,
 		},
 		BGMode:                bgMode,
@@ -1168,8 +1163,6 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 
 	pathKind := plan.Path
 	vizCfg := plan.Visualizer
-	layer0 := plan.Layer0
-	layoutMode, _ := mixer.ValidateTrackMediaLayout(plan.Config.TrackMediaLayout)
 
 	var (
 		bgMeta  probe.BackgroundMeta
@@ -1203,23 +1196,20 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isSegmented {
-		segs, segInputs, statusCode, segErr := buildEstimateSegments(
-			tracks,
-			req.TrackIDs,
-			sessMedia,
-			req.TrackOverrides,
-			layoutMode,
-			req.Crossfade,
-			req.OverlayTitles,
-			s.localPathsAllowed(r),
-		)
+		resolved, segErr := plan.ResolveSegments(r.Context(), tracks, mixer.ResolveSegmentsOptions{
+			ArtProbed:            true,
+			SkipFileCheck:        skipFileCheck,
+			DisableAutoDiscovery: true,
+			Runner:               s.cfg.Runner,
+		})
 		if segErr != nil {
-			writeError(w, statusCode, segErr.Error())
+			writeError(w, http.StatusBadRequest, segErr.Error())
 			return
 		}
+		layer0 := resolved.Layer0
 		uniformFPS := render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
 			Layer0:   layer0,
-			Segments: segs,
+			Segments: resolved.Segments,
 		})
 		if uniformFPS > 10 && s.cfg.Runner != nil {
 			if layer0.Mode == render.Layer0Visualizer && layer0.Visualizer.Preset != "black" {
@@ -1230,17 +1220,6 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		} else if uniformFPS <= 10 {
 			encName = "libx264"
 		}
-		if s.cfg.Runner != nil {
-			for i := range segInputs {
-				if segInputs[i].MediaKind == render.BackgroundKindVideo && segInputs[i].MediaFPS == 0 && segs[i].MediaPath != "" {
-					if probed, probeErr := probe.ProbeBackgroundVisual(r.Context(), segs[i].MediaPath, s.cfg.Runner); probeErr == nil {
-						segInputs[i].MediaFPS = probed.FPS
-						segInputs[i].MediaWidth = probed.Width
-						segInputs[i].MediaHeight = probed.Height
-					}
-				}
-			}
-		}
 		est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
 			Config:             plan.Config,
 			Tracks:             tracks,
@@ -1249,7 +1228,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			EncoderName:        encName,
 			Segmented:          true,
 			Layer0:             &layer0,
-			Segments:           segInputs,
+			Segments:           resolved.Estimates,
 			SkipFileValidation: true,
 			Runner:             s.cfg.Runner,
 		})
@@ -1277,25 +1256,25 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, est)
 }
 
-func (s *Server) resolveEstimateTracks(req estimateRequest) ([]mixer.Track, []sessionTrackMedia, error) {
+func (s *Server) resolveEstimateTracks(req estimateRequest) ([]mixer.Track, []sessionTrackMedia, string, error) {
 	if strings.TrimSpace(req.SessionID) != "" {
-		tracks, media, _, _, err := s.store.resolveTracksWithMedia(req.SessionID, req.TrackIDs)
-		return tracks, media, err
+		tracks, media, _, tempDir, err := s.store.resolveTracksWithMedia(req.SessionID, req.TrackIDs)
+		return tracks, media, tempDir, err
 	}
 	if len(req.TrackDurations) == 0 {
-		return nil, nil, errors.New("sessionId and trackIds (or trackDurations) are required")
+		return nil, nil, "", errors.New("sessionId and trackIds (or trackDurations) are required")
 	}
 	tracks := make([]mixer.Track, len(req.TrackDurations))
 	for i, dur := range req.TrackDurations {
 		if math.IsNaN(dur) || math.IsInf(dur, 0) || dur <= 0 {
-			return nil, nil, fmt.Errorf("trackDurations[%d] must be positive and finite", i)
+			return nil, nil, "", fmt.Errorf("trackDurations[%d] must be positive and finite", i)
 		}
 		tracks[i] = mixer.Track{
 			Duration:     dur,
 			DisplayTitle: fmt.Sprintf("Track %d", i+1),
 		}
 	}
-	return tracks, nil, nil
+	return tracks, nil, "", nil
 }
 
 func sanitizeBGMeta(dto *bgMetaDTO, pathKind render.Path) probe.BackgroundMeta {

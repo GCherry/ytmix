@@ -17,7 +17,6 @@ import (
 	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
-	"github.com/GCherry/ytmix/internal/subtitle"
 )
 
 type renderConfigRequest struct {
@@ -215,10 +214,10 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "sessionId is required when trackOverrides are specified")
 			return
 		}
-		trackMediaMode = string(mixer.TrackMediaAuto)
 		if strings.TrimSpace(req.SessionID) != "" {
+			trackMediaMode = string(mixer.TrackMediaOff)
 			var ovStatus int
-			trackOverrides, ovStatus, err = s.resolveRenderTrackOverrides(
+			trackOverrides, ovStatus, err = s.buildUITrackOverrides(
 				r.Context(),
 				req.SessionID,
 				req.TrackIDs,
@@ -227,11 +226,14 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 				tempDir,
 				req.TrackOverrides,
 				localAllowed,
+				true,
 			)
 			if err != nil {
 				writeError(w, ovStatus, err.Error())
 				return
 			}
+		} else {
+			trackMediaMode = string(mixer.TrackMediaAuto)
 		}
 	}
 
@@ -419,41 +421,6 @@ func validateOverrideSource(raw string) (string, error) {
 	}
 }
 
-func parseTrackVisualizerOverride(dto *trackVisualizerOverrideDTO, defaultResolution string) (*render.VisualizerConfig, error) {
-	if dto == nil {
-		return nil, nil
-	}
-	glow := true
-	if dto.Glow != nil {
-		glow = *dto.Glow
-	}
-	brightness := render.MaxVisualizerBrightness
-	if dto.Brightness != nil {
-		brightness = *dto.Brightness
-	}
-	theme := strings.TrimSpace(dto.Theme)
-	if strings.EqualFold(theme, "custom") {
-		theme = ""
-	}
-	cfg := render.VisualizerConfig{
-		Preset:         strings.TrimSpace(dto.Preset),
-		Theme:          theme,
-		PrimaryColor:   strings.TrimSpace(dto.PrimaryColor),
-		SecondaryColor: strings.TrimSpace(dto.SecondaryColor),
-		BGColor:        strings.TrimSpace(dto.BGColor),
-		Resolution:     defaultResolution,
-		Position:       strings.TrimSpace(dto.Position),
-		Size:           strings.TrimSpace(dto.Size),
-		Glow:           glow,
-		Brightness:     brightness,
-	}
-	validated, err := render.ValidateVisualizerConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &validated, nil
-}
-
 func indexTrackOverrides(trackIDs []string, overrides []trackOverrideDTO) (map[string]trackOverrideDTO, error) {
 	if len(overrides) == 0 {
 		return nil, nil
@@ -482,7 +449,7 @@ func indexTrackOverrides(trackIDs []string, overrides []trackOverrideDTO) (map[s
 			}
 		}
 		if ov.Visualizer != nil {
-			if _, err := parseTrackVisualizerOverride(ov.Visualizer, ""); err != nil {
+			if _, err := ov.Visualizer.ToVisualizerConfig(""); err != nil {
 				return nil, fmt.Errorf("track %q visualizer: %w", tid, err)
 			}
 		}
@@ -493,6 +460,12 @@ func indexTrackOverrides(trackIDs []string, overrides []trackOverrideDTO) (map[s
 		}
 		if ov.TitleDuration != nil && *ov.TitleDuration < 0 {
 			return nil, fmt.Errorf("track %q titleDuration must be >= 0 (got %d)", tid, *ov.TitleDuration)
+		}
+		if math.IsNaN(ov.TrackBPM) || math.IsInf(ov.TrackBPM, 0) || ov.TrackBPM < 0 {
+			return nil, fmt.Errorf("track %q trackBpm must be finite and >= 0 (got %v)", tid, ov.TrackBPM)
+		}
+		if ov.MotionSubtlety < 0 || ov.MotionSubtlety > 100 {
+			return nil, fmt.Errorf("track %q motionSubtlety must be between 0 and 100 (got %d)", tid, ov.MotionSubtlety)
 		}
 		byID[tid] = ov
 	}
@@ -526,223 +499,10 @@ func resolveTrackSourceAndLayer(
 	return effSource, effLayer, nil
 }
 
-type resolvedUITrack struct {
-	mediaPath     string
-	mediaKind     render.BackgroundKind
-	layerMode     render.TrackLayerMode
-	explicitEmpty bool
-	isID3         bool
-	effSource     string
-}
-
-func resolveUITrackItem(
-	tr mixer.Track,
-	tm sessionTrackMedia,
-	ov trackOverrideDTO,
-	hasOv bool,
-	localAllowed bool,
-	tempDir string,
-	checkUploadFile bool,
-) (resolvedUITrack, int, error) {
-	effSource, effLayer, err := resolveTrackSourceAndLayer(tm, ov, hasOv)
-	if err != nil {
-		return resolvedUITrack{}, http.StatusBadRequest, err
-	}
-
-	isExplicitEmpty := effLayer == render.LayerBackdrop ||
-		effSource == "backdrop" ||
-		(tm.explicitEmpty && (!hasOv || (strings.TrimSpace(ov.Source) == "" && strings.TrimSpace(ov.LayerMode) == "")))
-
-	res := resolvedUITrack{
-		layerMode: effLayer,
-		effSource: effSource,
-	}
-
-	switch {
-	case isExplicitEmpty:
-		res.layerMode = render.LayerBackdrop
-		res.explicitEmpty = true
-	case effSource == "visualizer":
-		if hasOv && ov.Visualizer == nil {
-			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q visualizer config is required when source is visualizer", tr.DisplayTitle)
-		}
-		res.layerMode = render.LayerBackdrop
-	case effSource == "upload":
-		if tm.source != "upload" || tm.filePath == "" || (checkUploadFile && tempDir == "") {
-			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q has no uploaded visual media", tr.DisplayTitle)
-		}
-		if checkUploadFile {
-			f, openErr := openFileInDir(tempDir, tm.filePath)
-			if openErr != nil {
-				return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q uploaded visual unavailable: %w", tr.DisplayTitle, openErr)
-			}
-			_ = f.Close()
-		}
-		res.mediaKind = tm.mediaKind
-		res.mediaPath = tm.filePath
-	case effSource == "local":
-		if !localAllowed {
-			return resolvedUITrack{}, http.StatusForbidden, errors.New("local Track media is disabled on non-loopback or --host 0.0.0.0 sessions")
-		}
-		if tm.source != "local" || tm.filePath == "" {
-			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q has no local visual media", tr.DisplayTitle)
-		}
-		res.mediaKind = tm.mediaKind
-		res.mediaPath = tm.filePath
-	case effSource == "sidecar":
-		if !localAllowed {
-			return resolvedUITrack{}, http.StatusForbidden, errors.New("local sidecar media is disabled on non-loopback or --host 0.0.0.0 sessions")
-		}
-		if tm.sidecarPath == "" {
-			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q has no sidecar media", tr.DisplayTitle)
-		}
-		res.mediaKind = tm.sidecarKind
-		res.mediaPath = tm.sidecarPath
-	case effSource == "id3":
-		if !tr.HasEmbeddedArt {
-			return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q has no embedded ID3 art", tr.DisplayTitle)
-		}
-		res.mediaKind = render.BackgroundKindImage
-		res.isID3 = true
-	default:
-		if tm.defaultMediaSource == "sidecar" && tm.sidecarPath != "" && localAllowed {
-			res.mediaKind = tm.sidecarKind
-			res.mediaPath = tm.sidecarPath
-		} else if tm.defaultMediaSource == "id3" && tr.HasEmbeddedArt {
-			res.mediaKind = render.BackgroundKindImage
-			res.isID3 = true
-		} else {
-			if effLayer == render.LayerFullscreen || effLayer == render.LayerArtCard {
-				return resolvedUITrack{}, http.StatusBadRequest, fmt.Errorf("track %q requires visual media for layer mode %q", tr.DisplayTitle, effLayer)
-			}
-			res.layerMode = render.LayerBackdrop
-			res.explicitEmpty = true
-		}
-	}
-
-	return res, http.StatusOK, nil
-}
-
-func buildEstimateSegments(
-	tracks []mixer.Track,
-	trackIDs []string,
-	sessMedia []sessionTrackMedia,
-	overrides []trackOverrideDTO,
-	layoutMode mixer.TrackMediaLayout,
-	crossfade float64,
-	overlayTitles bool,
-	localAllowed bool,
-) ([]render.TrackSegmentSpec, []render.SegmentEstimateInput, int, error) {
-	byID, err := indexTrackOverrides(trackIDs, overrides)
-	if err != nil {
-		return nil, nil, http.StatusBadRequest, err
-	}
-
-	chapters := make([]subtitle.ChapterTrack, len(tracks))
-	for i, tr := range tracks {
-		chapters[i] = subtitle.ChapterTrack{
-			Title:    tr.DisplayTitle,
-			Duration: tr.Duration,
-		}
-	}
-	sched := subtitle.BuildChapterSchedule(chapters, crossfade)
-
-	segs := make([]render.TrackSegmentSpec, len(tracks))
-	segInputs := make([]render.SegmentEstimateInput, len(tracks))
-
-	for i, tr := range tracks {
-		slotDur := tr.Duration
-		if i < len(tracks)-1 {
-			slotDur = sched.Starts[i+1] - sched.Starts[i]
-		}
-		var tm sessionTrackMedia
-		if i < len(sessMedia) {
-			tm = sessMedia[i]
-		}
-		var tid string
-		if i < len(trackIDs) {
-			tid = trackIDs[i]
-		}
-		ov, hasOv := byID[tid]
-		resolved, status, err := resolveUITrackItem(tr, tm, ov, hasOv, localAllowed, "", false)
-		if err != nil {
-			return nil, nil, status, err
-		}
-
-		layerMode := resolved.layerMode
-		if layerMode == "" {
-			switch {
-			case layoutMode == mixer.TrackMediaLayoutFullscreen:
-				layerMode = render.LayerFullscreen
-			case layoutMode == mixer.TrackMediaLayoutCard:
-				layerMode = render.LayerArtCard
-			case resolved.isID3:
-				layerMode = render.LayerArtCard
-			case (resolved.effSource == "upload" || resolved.effSource == "local") && tm.layerMode != "" && tm.layerMode != render.LayerBackdrop:
-				layerMode = tm.layerMode
-			case tm.defaultLayerMode != "" && tm.defaultLayerMode != render.LayerBackdrop:
-				layerMode = tm.defaultLayerMode
-			default:
-				layerMode = render.LayerFullscreen
-			}
-		}
-
-		var segViz *render.VisualizerConfig
-		if hasOv && resolved.effSource == "visualizer" && ov.Visualizer != nil {
-			segViz, err = parseTrackVisualizerOverride(ov.Visualizer, "")
-			if err != nil {
-				return nil, nil, http.StatusBadRequest, err
-			}
-		}
-		segOverlayTitles := overlayTitles
-		if hasOv && ov.OverlayTitles != nil {
-			segOverlayTitles = *ov.OverlayTitles
-		}
-
-		var segFPS float64
-		var segW, segH int
-		switch {
-		case resolved.isID3:
-			segW = tr.EmbeddedArtWidth
-			segH = tr.EmbeddedArtHeight
-		case resolved.effSource == "sidecar" || (resolved.effSource == "inherit" && tm.defaultMediaSource == "sidecar"):
-			segFPS = tm.sidecarFPS
-			segW = tm.sidecarWidth
-			segH = tm.sidecarHeight
-		case resolved.effSource == "local" || resolved.effSource == "upload":
-			segFPS = tm.mediaFPS
-			segW = tm.mediaWidth
-			segH = tm.mediaHeight
-		}
-
-		segs[i] = render.TrackSegmentSpec{
-			Index:          i,
-			StartSec:       sched.Starts[i],
-			SlotDuration:   slotDur,
-			MediaPath:      resolved.mediaPath,
-			MediaKind:      resolved.mediaKind,
-			LayerMode:      layerMode,
-			Visualizer:     segViz,
-			OverlayTitles:  segOverlayTitles,
-			BeatReactive:   tm.beatReactive,
-			TrackBPM:       tm.trackBPM,
-			MotionSubtlety: tm.motionSubtlety,
-		}
-		segInputs[i] = render.SegmentEstimateInput{
-			SlotDurationSec: slotDur,
-			LayerMode:       layerMode,
-			MediaKind:       resolved.mediaKind,
-			OverlayTitles:   segOverlayTitles,
-			MediaFPS:        segFPS,
-			MediaWidth:      segW,
-			MediaHeight:     segH,
-		}
-	}
-
-	return segs, segInputs, http.StatusOK, nil
-}
-
-func (s *Server) resolveRenderTrackOverrides(
+// buildUITrackOverrides enforces ADR-0002 HTTP-intake confinement (allowedRoots, session tempDir,
+// and non-loopback 403 checks) and converts UI session media + DTO overrides into canonical
+// mixer.TrackMediaOverride values consumed by MixPlan.ResolveSegments.
+func (s *Server) buildUITrackOverrides(
 	ctx context.Context,
 	sessionID string,
 	trackIDs []string,
@@ -751,6 +511,7 @@ func (s *Server) resolveRenderTrackOverrides(
 	tempDir string,
 	overrides []trackOverrideDTO,
 	localAllowed bool,
+	forRender bool,
 ) ([]mixer.TrackMediaOverride, int, error) {
 	byID, err := indexTrackOverrides(trackIDs, overrides)
 	if err != nil {
@@ -759,33 +520,23 @@ func (s *Server) resolveRenderTrackOverrides(
 
 	out := make([]mixer.TrackMediaOverride, len(tracks))
 	for i, tr := range tracks {
-		tid := trackIDs[i]
+		var tid string
+		if i < len(trackIDs) {
+			tid = trackIDs[i]
+		}
 		var tm sessionTrackMedia
 		if i < len(sessMedia) {
 			tm = sessMedia[i]
 		}
 		ov, hasOv := byID[tid]
-		resolved, status, err := resolveUITrackItem(tr, tm, ov, hasOv, localAllowed, tempDir, true)
+		effSource, effLayer, err := resolveTrackSourceAndLayer(tm, ov, hasOv)
 		if err != nil {
-			return nil, status, err
+			return nil, http.StatusBadRequest, err
 		}
 
-		mediaPath := resolved.mediaPath
-		if resolved.isID3 && resolved.effSource == "id3" {
-			_, artPath, extractErr := s.ensureSessionTrackExtractedArt(ctx, sessionID, tid, tr, tm)
-			if extractErr != nil {
-				return nil, http.StatusInternalServerError, fmt.Errorf("extract embedded ID3 art for %q: %w", tr.DisplayTitle, extractErr)
-			}
-			mediaPath = artPath
-		}
-
-		var segViz *render.VisualizerConfig
-		if hasOv && resolved.effSource == "visualizer" && ov.Visualizer != nil {
-			segViz, err = parseTrackVisualizerOverride(ov.Visualizer, "")
-			if err != nil {
-				return nil, http.StatusBadRequest, err
-			}
-		}
+		isExplicitEmpty := effSource != "visualizer" && (effLayer == render.LayerBackdrop ||
+			effSource == "backdrop" ||
+			(tm.explicitEmpty && (!hasOv || (strings.TrimSpace(ov.Source) == "" && strings.TrimSpace(ov.LayerMode) == ""))))
 
 		var segTransition render.TrackTransition
 		if hasOv && strings.TrimSpace(ov.Transition) != "" {
@@ -795,24 +546,129 @@ func (s *Server) resolveRenderTrackOverrides(
 			}
 		}
 
-		out[i] = mixer.TrackMediaOverride{
+		var beatReactive *bool
+		if hasOv && ov.BeatReactive != nil {
+			v := *ov.BeatReactive
+			beatReactive = &v
+		} else if tm.beatReactive {
+			v := true
+			beatReactive = &v
+		}
+		trackBPM := tm.trackBPM
+		if hasOv && ov.TrackBPM > 0 {
+			trackBPM = ov.TrackBPM
+		}
+		motionSubtlety := tm.motionSubtlety
+		if hasOv && ov.MotionSubtlety > 0 {
+			motionSubtlety = ov.MotionSubtlety
+		}
+
+		res := mixer.TrackMediaOverride{
 			TrackIndex:      i,
-			MediaPath:       mediaPath,
-			MediaKind:       resolved.mediaKind,
-			LayerMode:       resolved.layerMode,
+			LayerMode:       effLayer,
 			ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
 			ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
-			ExplicitEmpty:   resolved.explicitEmpty,
-			Visualizer:      segViz,
 			OverlayTitles:   ov.OverlayTitles,
 			DimTitles:       ov.DimTitles,
 			FontName:        strings.TrimSpace(ov.FontName),
 			TitleDuration:   ov.TitleDuration,
 			Transition:      segTransition,
-			BeatReactive:    tm.beatReactive,
-			TrackBPM:        tm.trackBPM,
-			MotionSubtlety:  tm.motionSubtlety,
+			BeatReactive:    beatReactive,
+			TrackBPM:        trackBPM,
+			MotionSubtlety:  motionSubtlety,
 		}
+
+		switch {
+		case effSource == "visualizer":
+			if !hasOv || ov.Visualizer == nil {
+				return nil, http.StatusBadRequest, fmt.Errorf("track %q visualizer config is required when source is visualizer", tr.DisplayTitle)
+			}
+			segViz, vizErr := ov.Visualizer.ToVisualizerConfig("")
+			if vizErr != nil {
+				return nil, http.StatusBadRequest, vizErr
+			}
+			res.Visualizer = segViz
+			res.LayerMode = render.LayerBackdrop
+		case isExplicitEmpty:
+			res.LayerMode = render.LayerBackdrop
+			res.ExplicitEmpty = true
+		case effSource == "upload":
+			if tm.source != "upload" || tm.filePath == "" || (forRender && tempDir == "") {
+				return nil, http.StatusBadRequest, fmt.Errorf("track %q has no uploaded visual media", tr.DisplayTitle)
+			}
+			if forRender {
+				f, openErr := openFileInDir(tempDir, tm.filePath)
+				if openErr != nil {
+					return nil, http.StatusBadRequest, fmt.Errorf("track %q uploaded visual unavailable: %w", tr.DisplayTitle, openErr)
+				}
+				_ = f.Close()
+			}
+			res.MediaKind = tm.mediaKind
+			res.MediaPath = tm.filePath
+			res.MediaWidth = tm.mediaWidth
+			res.MediaHeight = tm.mediaHeight
+			res.MediaFPS = tm.mediaFPS
+		case effSource == "local":
+			if !localAllowed {
+				return nil, http.StatusForbidden, errors.New("local Track media is disabled on non-loopback or --host 0.0.0.0 sessions")
+			}
+			if tm.source != "local" || tm.filePath == "" {
+				return nil, http.StatusBadRequest, fmt.Errorf("track %q has no local visual media", tr.DisplayTitle)
+			}
+			res.MediaKind = tm.mediaKind
+			res.MediaPath = tm.filePath
+			res.MediaWidth = tm.mediaWidth
+			res.MediaHeight = tm.mediaHeight
+			res.MediaFPS = tm.mediaFPS
+		case effSource == "sidecar":
+			if !localAllowed {
+				return nil, http.StatusForbidden, errors.New("local sidecar media is disabled on non-loopback or --host 0.0.0.0 sessions")
+			}
+			if tm.sidecarPath == "" {
+				return nil, http.StatusBadRequest, fmt.Errorf("track %q has no sidecar media", tr.DisplayTitle)
+			}
+			res.MediaKind = tm.sidecarKind
+			res.MediaPath = tm.sidecarPath
+			res.MediaWidth = tm.sidecarWidth
+			res.MediaHeight = tm.sidecarHeight
+			res.MediaFPS = tm.sidecarFPS
+		case effSource == "id3":
+			if !tr.HasEmbeddedArt {
+				return nil, http.StatusBadRequest, fmt.Errorf("track %q has no embedded ID3 art", tr.DisplayTitle)
+			}
+			res.UseEmbeddedArt = true
+			res.MediaKind = render.BackgroundKindImage
+			res.MediaWidth = tr.EmbeddedArtWidth
+			res.MediaHeight = tr.EmbeddedArtHeight
+			if forRender {
+				_, artPath, extractErr := s.ensureSessionTrackExtractedArt(ctx, sessionID, tid, tr, tm)
+				if extractErr != nil {
+					return nil, http.StatusInternalServerError, fmt.Errorf("extract embedded ID3 art for %q: %w", tr.DisplayTitle, extractErr)
+				}
+				res.MediaPath = artPath
+			}
+		default:
+			if tm.defaultMediaSource == "sidecar" && tm.sidecarPath != "" && localAllowed {
+				res.MediaKind = tm.sidecarKind
+				res.MediaPath = tm.sidecarPath
+				res.MediaWidth = tm.sidecarWidth
+				res.MediaHeight = tm.sidecarHeight
+				res.MediaFPS = tm.sidecarFPS
+			} else if tm.defaultMediaSource == "id3" && tr.HasEmbeddedArt {
+				res.UseEmbeddedArt = true
+				res.MediaKind = render.BackgroundKindImage
+				res.MediaWidth = tr.EmbeddedArtWidth
+				res.MediaHeight = tr.EmbeddedArtHeight
+			} else {
+				if effLayer == render.LayerFullscreen || effLayer == render.LayerArtCard {
+					return nil, http.StatusBadRequest, fmt.Errorf("track %q requires visual media for layer mode %q", tr.DisplayTitle, effLayer)
+				}
+				res.LayerMode = render.LayerBackdrop
+				res.ExplicitEmpty = true
+			}
+		}
+
+		out[i] = res
 	}
 	return out, http.StatusOK, nil
 }
