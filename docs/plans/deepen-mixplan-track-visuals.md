@@ -79,7 +79,7 @@ _(none — all product/trade-off questions were locked in Grill Round 1.)_
 
 ### Phase 0: Confirm #94, Write Plan, Claim Issue
 
-Status: In Progress <!-- Not Started | In Progress | Complete | Abandoned -->
+Status: Complete <!-- Not Started | In Progress | Complete | Abandoned -->
 **Triggered by:** Agent (Planner) — Dec 27, 2026 09:30:08 AM PST
 
 - [x] Verify `#94` claims live against `main@2e030ff` (`manifest.go`, `segments.go`, `plan.go`, `handlers_render.go`, `handlers_probe.go`, `mcp/track_media.go`, `mcp/plan.go`, `app.js`).
@@ -103,12 +103,12 @@ Completed Wave 0 on Dec 27, 2026: verified all `#94` findings live on `main@2e03
 
 ### Phase 1: Canonical Override Schema & Single-Pass `MixPlan` in `internal/mixer`
 
-Status: In Progress
+Status: Complete
 **Triggered by:** Agent (Engineering) — Dec 27, 2026 09:30:08 AM PST
 
 - [x] Add `TrackVisualizerOverride` (`ToVisualizerConfig`, `TrackVisualizerOverrideFromConfig`) in `internal/mixer/manifest.go`.
 - [x] Upgrade `TrackMediaOverride.BeatReactive` to `*bool` and add non-JSON caller hints (`UseEmbeddedArt`, `MediaWidth`, `MediaHeight`, `MediaFPS`).
-- [x] Expand `ManifestTrackEntry` to full 17-field parity while retaining legacy `Mode` normalization on parse.
+- [x] Expand `ManifestTrackEntry` to full parity (15 canonical fields + legacy `Mode` alias, matching all 17 core `TrackMediaOverride` fields) while retaining legacy `Mode` normalization on parse.
 - [x] Add `ValidateTrackMediaOverride`, `ManifestTrackEntry.ToOverride`, `ManifestTrackEntryFromOverride`, and `BuildTrackMediaManifest` in `internal/mixer/manifest.go`; route `ParseTrackMediaManifest` and `ValidateConfig` through them.
 - [x] Add `PlanInput.ManifestData`, `MixPlan.Manifest`, `MixPlan.EffectiveTrackLayout`, and `MixPlan.EffectiveTrackTransition` in `internal/mixer/plan.go` so manifests are parsed once per plan.
 - [x] Export `DecodeImageDimensions` and `ResolveAutoTrackLayerModeFromReader`, add `os.OpenRoot`-confined `decodeImageDimensions`, and add `ResolveSegmentsOptions`, `ResolvedTrackSegments`, and `MixPlan.ResolveSegments` in `internal/mixer/segments.go` (supporting `SkipFileCheck`, `DisableAutoDiscovery`, `UseEmbeddedArt`, pre-seeded dimensions/FPS, and tri-state `BeatReactive`).
