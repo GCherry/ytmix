@@ -547,13 +547,7 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 		return CallToolResult{}, InvalidParamsError("titleDuration must be >= 0")
 	}
 
-	_, _, _, resolvedOverrides, err := resolveTrackMediaInputs(
-		"",
-		"",
-		"",
-		"",
-		in.TrackOverrides,
-	)
+	resolvedOverrides, err := resolveTrackOverrides(in.TrackOverrides, in.VisualizerResolution)
 	if err != nil {
 		return CallToolResult{}, err
 	}
@@ -657,21 +651,11 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 		if outTrackMedia == "" {
 			outTrackMedia = "overrides"
 		}
-		outTrackLayout = preparedCfg.TrackMediaLayout
-		outTrackTransition = preparedCfg.TrackTransition
-		if strings.EqualFold(filepath.Ext(strings.TrimSpace(preparedCfg.TrackMedia)), ".json") {
-			if mf, mfErr := mixer.ParseTrackMediaManifest(preparedCfg.TrackMedia); mfErr == nil {
-				if (outTrackLayout == "" || outTrackLayout == string(mixer.TrackMediaLayoutAuto)) && strings.TrimSpace(mf.Layout) != "" {
-					outTrackLayout = mf.Layout
-				}
-				if (outTrackTransition == "" || outTrackTransition == string(render.TransitionCut)) && strings.TrimSpace(mf.Transition) != "" {
-					outTrackTransition = mf.Transition
-				}
-			}
-		}
+		outTrackLayout = string(plan.EffectiveTrackLayout)
 		if outTrackLayout == "" {
 			outTrackLayout = string(mixer.TrackMediaLayoutAuto)
 		}
+		outTrackTransition = string(plan.EffectiveTrackTransition)
 		if outTrackTransition == "" {
 			outTrackTransition = string(render.TransitionCut)
 		}

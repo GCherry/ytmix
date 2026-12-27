@@ -26,6 +26,7 @@ type EstimateRequest struct {
 	Segmented          bool
 	Layer0             *render.Layer0Spec
 	Segments           []render.SegmentEstimateInput
+	Manifest           *TrackMediaManifest
 	ArtProbed          bool
 	SkipFileValidation bool
 	LookPath           func(string) (string, error)
@@ -43,15 +44,18 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 	}
 
 	cfg := req.Config
+	manifest := req.Manifest
 	if !req.SkipFileValidation {
 		plan, err := BuildPlan(PlanInput{
-			Config:   cfg,
-			LookPath: req.LookPath,
+			Config:       cfg,
+			ManifestData: manifest,
+			LookPath:     req.LookPath,
 		})
 		if err != nil {
 			return render.MixEstimate{}, err
 		}
 		cfg = plan.Config
+		manifest = plan.Manifest
 		if req.Path == "" {
 			req.Path = plan.Path
 		}
@@ -69,6 +73,7 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 		segmented:    req.Segmented || isSegmentedConfig(cfg),
 		layer0:       req.Layer0,
 		segInputs:    req.Segments,
+		manifest:     manifest,
 		artProbed:    req.ArtProbed,
 		runner:       req.Runner,
 	})
@@ -92,6 +97,7 @@ func EstimateConfig(
 		Path:     plan.Path,
 		Tracks:   tracks,
 		BGMeta:   bgMeta,
+		Manifest: plan.Manifest,
 		LookPath: lookPath,
 		Runner:   runner,
 	})
@@ -104,6 +110,7 @@ type estimateContextOpts struct {
 	segmented    bool
 	layer0       *render.Layer0Spec
 	segInputs    []render.SegmentEstimateInput
+	manifest     *TrackMediaManifest
 	artProbed    bool
 	runner       CommandRunner
 }
@@ -114,22 +121,6 @@ type estimateContext struct {
 	bgMeta  probe.BackgroundMeta
 	calPath string
 	cal     map[string]render.CalibrationEntry
-}
-
-func buildEstimateContext(
-	ctx context.Context,
-	cfg Config,
-	tracks []Track,
-	bgMeta *probe.BackgroundMeta,
-	artProbed bool,
-	runner CommandRunner,
-) (estimateContext, error) {
-	return buildEstimateContextWithOptions(ctx, cfg, tracks, estimateContextOpts{
-		bgMeta:    bgMeta,
-		segmented: isSegmentedConfig(cfg),
-		artProbed: artProbed,
-		runner:    runner,
-	})
 }
 
 func buildEstimateContextWithOptions(
@@ -158,16 +149,21 @@ func buildEstimateContextWithOptions(
 			layer0    render.Layer0Spec
 			segInputs []render.SegmentEstimateInput
 			segs      []render.TrackSegmentSpec
-			err       error
 		)
 		if opts.layer0 != nil && len(opts.segInputs) > 0 {
 			layer0 = *opts.layer0
 			segInputs = opts.segInputs
 		} else {
-			layer0, segs, segInputs, _, err = resolveTrackSegmentsWithMeta(ctx, cfg, tracks, "", opts.artProbed, opts.runner)
+			resolved, err := (MixPlan{Config: cfg, Manifest: opts.manifest}).ResolveSegments(ctx, tracks, ResolveSegmentsOptions{
+				ArtProbed: opts.artProbed,
+				Runner:    opts.runner,
+			})
 			if err != nil {
 				return estimateContext{}, err
 			}
+			layer0 = resolved.Layer0
+			segs = resolved.Segments
+			segInputs = resolved.Estimates
 		}
 
 		pathKind := opts.pathOverride

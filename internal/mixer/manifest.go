@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,85 @@ const (
 	TrackMediaLayoutCard TrackMediaLayout = "card"
 )
 
-// TrackMediaOverride configures a per-Track visual and overlay override for programmatic callers and ytmix ui.
+// TrackVisualizerOverride is the shared JSON schema for per-Track Auto Visualizer overrides
+// across manifests, Studio UI, and MCP.
+type TrackVisualizerOverride struct {
+	Preset         string `json:"preset,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+	PrimaryColor   string `json:"primaryColor,omitempty"`
+	SecondaryColor string `json:"secondaryColor,omitempty"`
+	BGColor        string `json:"bgColor,omitempty"`
+	Position       string `json:"position,omitempty"`
+	Size           string `json:"size,omitempty"`
+	Glow           *bool  `json:"glow,omitempty"`
+	Brightness     *int   `json:"brightness,omitempty"`
+}
+
+// ToVisualizerConfig converts and validates a TrackVisualizerOverride into a normalized render.VisualizerConfig.
+func (v *TrackVisualizerOverride) ToVisualizerConfig(defaultResolution string) (*render.VisualizerConfig, error) {
+	if v == nil {
+		return nil, nil
+	}
+	glow := true
+	if v.Glow != nil {
+		glow = *v.Glow
+	}
+	brightness := render.DefaultVisualizerBrightness
+	if v.Brightness != nil {
+		brightness = *v.Brightness
+		if brightness < render.MinVisualizerBrightness || brightness > render.MaxVisualizerBrightness {
+			return nil, fmt.Errorf("visualizer brightness must be between %d and %d (got %d)",
+				render.MinVisualizerBrightness, render.MaxVisualizerBrightness, brightness)
+		}
+	}
+	theme := strings.TrimSpace(v.Theme)
+	if strings.EqualFold(theme, "custom") {
+		theme = ""
+	}
+	cfg := render.VisualizerConfig{
+		Preset:         strings.TrimSpace(v.Preset),
+		Theme:          theme,
+		PrimaryColor:   strings.TrimSpace(v.PrimaryColor),
+		SecondaryColor: strings.TrimSpace(v.SecondaryColor),
+		BGColor:        strings.TrimSpace(v.BGColor),
+		Resolution:     strings.TrimSpace(defaultResolution),
+		Position:       strings.TrimSpace(v.Position),
+		Size:           strings.TrimSpace(v.Size),
+		Glow:           glow,
+		Brightness:     brightness,
+	}
+	validated, err := render.ValidateVisualizerConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &validated, nil
+}
+
+// TrackVisualizerOverrideFromConfig converts a render.VisualizerConfig into its JSON override representation.
+func TrackVisualizerOverrideFromConfig(cfg *render.VisualizerConfig) *TrackVisualizerOverride {
+	if cfg == nil {
+		return nil
+	}
+	glow := cfg.Glow
+	out := &TrackVisualizerOverride{
+		Preset:         strings.TrimSpace(cfg.Preset),
+		Theme:          strings.TrimSpace(cfg.Theme),
+		PrimaryColor:   strings.TrimSpace(cfg.PrimaryColor),
+		SecondaryColor: strings.TrimSpace(cfg.SecondaryColor),
+		BGColor:        strings.TrimSpace(cfg.BGColor),
+		Position:       strings.TrimSpace(cfg.Position),
+		Size:           strings.TrimSpace(cfg.Size),
+		Glow:           &glow,
+	}
+	if cfg.Brightness > 0 {
+		brightness := cfg.Brightness
+		out.Brightness = &brightness
+	}
+	return out
+}
+
+// TrackMediaOverride configures a per-Track visual and overlay override for programmatic callers,
+// manifests, ytmix ui, and ytmix mcp.
 type TrackMediaOverride struct {
 	TrackIndex      int
 	TrackFile       string
@@ -50,9 +129,15 @@ type TrackMediaOverride struct {
 	FontName        string
 	TitleDuration   *int
 	Transition      render.TrackTransition
-	BeatReactive    bool
+	BeatReactive    *bool
 	TrackBPM        float64
 	MotionSubtlety  int
+
+	// Non-JSON caller hints seeded by HTTP intake / callers that already probed Track Visual metadata.
+	UseEmbeddedArt bool    `json:"-"`
+	MediaWidth     int     `json:"-"`
+	MediaHeight    int     `json:"-"`
+	MediaFPS       float64 `json:"-"`
 }
 
 // ManifestLayer0 configures optional Mix Backdrop (Layer 0) settings inside a track-media JSON manifest.
@@ -164,13 +249,24 @@ func (m *ManifestLayer0) UnmarshalJSON(data []byte) error {
 }
 
 // ManifestTrackEntry configures a single Track's visual attachment in a track-media JSON manifest.
+// Mode is retained as a legacy alias for LayerMode and is normalized to LayerMode on parse.
 type ManifestTrackEntry struct {
-	File            string `json:"file"`
-	Media           string `json:"media,omitempty"`
-	Mode            string `json:"mode,omitempty"`
-	LayerMode       string `json:"layerMode,omitempty"`
-	ArtCardPosition string `json:"artCardPosition,omitempty"`
-	ArtCardSize     string `json:"artCardSize,omitempty"`
+	File            string                   `json:"file"`
+	Media           string                   `json:"media,omitempty"`
+	Mode            string                   `json:"mode,omitempty"`
+	LayerMode       string                   `json:"layerMode,omitempty"`
+	ArtCardPosition string                   `json:"artCardPosition,omitempty"`
+	ArtCardSize     string                   `json:"artCardSize,omitempty"`
+	ExplicitEmpty   bool                     `json:"explicitEmpty,omitempty"`
+	Visualizer      *TrackVisualizerOverride `json:"visualizer,omitempty"`
+	OverlayTitles   *bool                    `json:"overlayTitles,omitempty"`
+	DimTitles       *bool                    `json:"dimTitles,omitempty"`
+	FontName        string                   `json:"fontName,omitempty"`
+	TitleDuration   *int                     `json:"titleDuration,omitempty"`
+	Transition      string                   `json:"transition,omitempty"`
+	BeatReactive    *bool                    `json:"beatReactive,omitempty"`
+	TrackBPM        float64                  `json:"trackBpm,omitempty"`
+	MotionSubtlety  int                      `json:"motionSubtlety,omitempty"`
 }
 
 // TrackMediaManifest is the JSON manifest schema loaded by `--track-media <manifest.json>`.
@@ -180,6 +276,22 @@ type TrackMediaManifest struct {
 	Layout     string               `json:"layout,omitempty"`
 	Transition string               `json:"transition,omitempty"`
 	Tracks     []ManifestTrackEntry `json:"tracks,omitempty"`
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func resolveManifestPathRef(baseDir, raw string) string {
@@ -204,6 +316,220 @@ func resolveManifestEntryLayerMode(entry ManifestTrackEntry) (render.TrackLayerM
 		return "", nil
 	}
 	return render.ValidateTrackLayerMode(render.TrackLayerMode(raw))
+}
+
+// ValidateTrackMediaOverride normalizes and validates a canonical TrackMediaOverride against
+// the target canvas dimensions and default Art Card position.
+func ValidateTrackMediaOverride(ov TrackMediaOverride, canvasW, canvasH int, defaultArtPos string) (TrackMediaOverride, error) {
+	ov.TrackFile = strings.TrimSpace(ov.TrackFile)
+	ov.MediaPath = strings.TrimSpace(ov.MediaPath)
+	ov.ArtCardPosition = strings.TrimSpace(ov.ArtCardPosition)
+	ov.ArtCardSize = strings.TrimSpace(ov.ArtCardSize)
+	ov.FontName = strings.TrimSpace(ov.FontName)
+
+	if strings.ContainsRune(ov.TrackFile, '\x00') {
+		return TrackMediaOverride{}, errors.New("track file must not contain null bytes")
+	}
+	if strings.ContainsRune(ov.MediaPath, '\x00') {
+		return TrackMediaOverride{}, errors.New("media path must not contain null bytes")
+	}
+	if ov.ExplicitEmpty && ov.MediaPath != "" {
+		return TrackMediaOverride{}, errors.New("cannot set explicitEmpty=true when mediaPath is provided")
+	}
+	if ov.ExplicitEmpty && ov.Visualizer != nil {
+		return TrackMediaOverride{}, errors.New("cannot set explicitEmpty=true when visualizer is provided")
+	}
+	if ov.LayerMode != "" {
+		normMode, err := render.ValidateTrackLayerMode(ov.LayerMode)
+		if err != nil {
+			return TrackMediaOverride{}, err
+		}
+		ov.LayerMode = normMode
+	}
+	if canvasW <= 0 || canvasH <= 0 {
+		canvasW, canvasH = 1920, 1080
+	}
+	ovArtPos := defaultArtPos
+	if strings.TrimSpace(ovArtPos) == "" {
+		ovArtPos = render.DefaultArtCardPosition
+	}
+	if ov.ArtCardPosition != "" {
+		_, _, _, parsedPos, err := render.ParseArtCardPosition(ov.ArtCardPosition, canvasW, canvasH)
+		if err != nil {
+			return TrackMediaOverride{}, err
+		}
+		ov.ArtCardPosition = parsedPos
+		ovArtPos = parsedPos
+	}
+	if ov.ArtCardSize != "" {
+		if _, _, _, _, err := render.ParseArtCardSize(ov.ArtCardSize, ovArtPos, canvasW, canvasH); err != nil {
+			return TrackMediaOverride{}, err
+		}
+	}
+	if ov.MediaPath != "" {
+		if _, _, err := render.ClassifyBackground(ov.MediaPath); err != nil {
+			return TrackMediaOverride{}, fmt.Errorf("media: %w", err)
+		}
+	}
+	if ov.MediaKind != "" && ov.MediaKind != render.BackgroundKindImage && ov.MediaKind != render.BackgroundKindVideo {
+		return TrackMediaOverride{}, fmt.Errorf("invalid media kind %q", ov.MediaKind)
+	}
+	if ov.Visualizer != nil {
+		validated, err := render.ValidateVisualizerConfig(*ov.Visualizer)
+		if err != nil {
+			return TrackMediaOverride{}, fmt.Errorf("visualizer: %w", err)
+		}
+		ov.Visualizer = &validated
+	}
+	if strings.TrimSpace(string(ov.Transition)) != "" {
+		normTr, err := render.ValidateTrackTransition(ov.Transition)
+		if err != nil {
+			return TrackMediaOverride{}, fmt.Errorf("transition: %w", err)
+		}
+		ov.Transition = normTr
+	}
+	if ov.TitleDuration != nil && *ov.TitleDuration < 0 {
+		return TrackMediaOverride{}, fmt.Errorf("titleDuration must be >= 0 (got %d)", *ov.TitleDuration)
+	}
+	if math.IsNaN(ov.TrackBPM) || math.IsInf(ov.TrackBPM, 0) || ov.TrackBPM < 0 {
+		return TrackMediaOverride{}, fmt.Errorf("trackBpm must be finite and >= 0 (got %v)", ov.TrackBPM)
+	}
+	if ov.MotionSubtlety < 0 || ov.MotionSubtlety > 100 {
+		return TrackMediaOverride{}, fmt.Errorf("motionSubtlety must be between 0 and 100 (got %d)", ov.MotionSubtlety)
+	}
+	return ov, nil
+}
+
+// ToOverride converts a ManifestTrackEntry into a canonical TrackMediaOverride.
+func (e ManifestTrackEntry) ToOverride(trackIndex int, defaultResolution string) (TrackMediaOverride, error) {
+	mode, err := resolveManifestEntryLayerMode(e)
+	if err != nil {
+		return TrackMediaOverride{}, err
+	}
+	mediaRef := strings.TrimSpace(e.Media)
+	if strings.ContainsRune(mediaRef, '\x00') {
+		return TrackMediaOverride{}, errors.New("media path must not contain null bytes")
+	}
+	if e.ExplicitEmpty && mediaRef != "" {
+		return TrackMediaOverride{}, errors.New("cannot set explicitEmpty=true when media is provided")
+	}
+	if e.ExplicitEmpty && e.Visualizer != nil {
+		return TrackMediaOverride{}, errors.New("cannot set explicitEmpty=true when visualizer is provided")
+	}
+	var mediaKind render.BackgroundKind
+	if mediaRef != "" {
+		k, _, err := render.ClassifyBackground(mediaRef)
+		if err != nil {
+			return TrackMediaOverride{}, fmt.Errorf("media: %w", err)
+		}
+		mediaKind = k
+	}
+	var vizCfg *render.VisualizerConfig
+	if e.Visualizer != nil {
+		vizCfg, err = e.Visualizer.ToVisualizerConfig(defaultResolution)
+		if err != nil {
+			return TrackMediaOverride{}, fmt.Errorf("visualizer: %w", err)
+		}
+	}
+	explicitEmpty := e.ExplicitEmpty || (mediaRef == "" && mode == render.LayerBackdrop && vizCfg == nil)
+	return TrackMediaOverride{
+		TrackIndex:      trackIndex,
+		TrackFile:       strings.TrimSpace(e.File),
+		MediaPath:       mediaRef,
+		MediaKind:       mediaKind,
+		LayerMode:       mode,
+		ArtCardPosition: strings.TrimSpace(e.ArtCardPosition),
+		ArtCardSize:     strings.TrimSpace(e.ArtCardSize),
+		ExplicitEmpty:   explicitEmpty,
+		Visualizer:      vizCfg,
+		OverlayTitles:   cloneBoolPtr(e.OverlayTitles),
+		DimTitles:       cloneBoolPtr(e.DimTitles),
+		FontName:        strings.TrimSpace(e.FontName),
+		TitleDuration:   cloneIntPtr(e.TitleDuration),
+		Transition:      render.TrackTransition(strings.TrimSpace(e.Transition)),
+		BeatReactive:    cloneBoolPtr(e.BeatReactive),
+		TrackBPM:        e.TrackBPM,
+		MotionSubtlety:  e.MotionSubtlety,
+	}, nil
+}
+
+// ManifestTrackEntryFromOverride builds a canonical ManifestTrackEntry from a TrackMediaOverride
+// (omitting the legacy Mode alias).
+func ManifestTrackEntryFromOverride(file string, ov TrackMediaOverride) ManifestTrackEntry {
+	return ManifestTrackEntry{
+		File:            strings.TrimSpace(file),
+		Media:           strings.TrimSpace(ov.MediaPath),
+		LayerMode:       string(ov.LayerMode),
+		ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
+		ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
+		ExplicitEmpty:   ov.ExplicitEmpty,
+		Visualizer:      TrackVisualizerOverrideFromConfig(ov.Visualizer),
+		OverlayTitles:   cloneBoolPtr(ov.OverlayTitles),
+		DimTitles:       cloneBoolPtr(ov.DimTitles),
+		FontName:        strings.TrimSpace(ov.FontName),
+		TitleDuration:   cloneIntPtr(ov.TitleDuration),
+		Transition:      strings.TrimSpace(string(ov.Transition)),
+		BeatReactive:    cloneBoolPtr(ov.BeatReactive),
+		TrackBPM:        ov.TrackBPM,
+		MotionSubtlety:  ov.MotionSubtlety,
+	}
+}
+
+// BuildTrackMediaManifest constructs a canonical, round-trip-safe TrackMediaManifest from cfg and tracks.
+func BuildTrackMediaManifest(cfg Config, tracks []Track) TrackMediaManifest {
+	l0 := &ManifestLayer0{}
+	if bg := strings.TrimSpace(cfg.BG); bg != "" {
+		l0.Mode = string(render.Layer0Media)
+		l0.BGPath = bg
+	} else if strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black") {
+		l0.Mode = string(render.Layer0Black)
+	} else {
+		l0.Mode = string(render.Layer0Visualizer)
+		l0.Visualizer = strings.TrimSpace(cfg.Visualizer)
+		l0.VisualizerTheme = strings.TrimSpace(cfg.VisualizerTheme)
+		l0.VisualizerPrimary = strings.TrimSpace(cfg.VisualizerPrimary)
+		l0.VisualizerSecondary = strings.TrimSpace(cfg.VisualizerSecondary)
+		l0.VisualizerBG = strings.TrimSpace(cfg.VisualizerBG)
+		l0.VisualizerResolution = strings.TrimSpace(cfg.VisualizerResolution)
+		l0.VisualizerPosition = strings.TrimSpace(cfg.VisualizerPosition)
+		l0.VisualizerSize = strings.TrimSpace(cfg.VisualizerSize)
+		glow := cfg.VisualizerGlow
+		l0.VisualizerGlow = &glow
+		if cfg.VisualizerBrightness > 0 {
+			brightness := cfg.VisualizerBrightness
+			l0.VisualizerBrightness = &brightness
+		}
+		if cfg.FadeToBlack > 0 {
+			l0.FadeToBlack = cfg.FadeToBlack
+		}
+	}
+	if pos := strings.TrimSpace(cfg.ArtCardPosition); pos != "" && pos != render.DefaultArtCardPosition {
+		l0.ArtCardPosition = pos
+	}
+	if size := strings.TrimSpace(cfg.ArtCardSize); size != "" && size != render.DefaultArtCardSize {
+		l0.ArtCardSize = size
+	}
+
+	out := TrackMediaManifest{
+		Layer0:     l0,
+		Auto:       strings.EqualFold(strings.TrimSpace(cfg.TrackMedia), string(TrackMediaAuto)),
+		Layout:     strings.TrimSpace(cfg.TrackMediaLayout),
+		Transition: strings.TrimSpace(cfg.TrackTransition),
+	}
+	if len(cfg.TrackOverrides) > 0 {
+		out.Tracks = make([]ManifestTrackEntry, 0, len(cfg.TrackOverrides))
+		for _, ov := range cfg.TrackOverrides {
+			fileRef := strings.TrimSpace(ov.TrackFile)
+			if fileRef == "" && ov.TrackIndex >= 0 && ov.TrackIndex < len(tracks) {
+				fileRef = strings.TrimSpace(tracks[ov.TrackIndex].FileName)
+				if fileRef == "" {
+					fileRef = filepath.Base(tracks[ov.TrackIndex].Path)
+				}
+			}
+			out.Tracks = append(out.Tracks, ManifestTrackEntryFromOverride(fileRef, ov))
+		}
+	}
+	return out
 }
 
 // ParseTrackMediaManifest reads, normalizes, and validates a per-Track media JSON manifest file.
@@ -339,7 +665,9 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 
 	manifestCanvasW, manifestCanvasH := 1920, 1080
 	defaultArtPos := render.DefaultArtCardPosition
+	manifestRes := ""
 	if manifest.Layer0 != nil {
+		manifestRes = manifest.Layer0.VisualizerResolution
 		if resSpec, ok := render.LookupResolution(manifest.Layer0.VisualizerResolution); ok {
 			manifestCanvasW, manifestCanvasH = resSpec.Width, resSpec.Height
 		}
@@ -363,35 +691,19 @@ func ParseTrackMediaManifest(path string) (TrackMediaManifest, error) {
 		}
 		seenFiles[normKey] = struct{}{}
 
-		mode, err := resolveManifestEntryLayerMode(entry)
+		entry.File = fileRef
+		if strings.TrimSpace(entry.Media) != "" {
+			entry.Media = resolveManifestPathRef(baseDir, entry.Media)
+		}
+		ov, err := entry.ToOverride(i, manifestRes)
 		if err != nil {
-			return TrackMediaManifest{}, err
+			return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, fileRef, err)
 		}
-		entryArtPos := defaultArtPos
-		if strings.TrimSpace(entry.ArtCardPosition) != "" {
-			_, _, _, parsedPos, err := render.ParseArtCardPosition(entry.ArtCardPosition, manifestCanvasW, manifestCanvasH)
-			if err != nil {
-				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
-			}
-			entryArtPos = parsedPos
+		ov, err = ValidateTrackMediaOverride(ov, manifestCanvasW, manifestCanvasH, defaultArtPos)
+		if err != nil {
+			return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, fileRef, err)
 		}
-		if strings.TrimSpace(entry.ArtCardSize) != "" {
-			if _, _, _, _, err := render.ParseArtCardSize(entry.ArtCardSize, entryArtPos, manifestCanvasW, manifestCanvasH); err != nil {
-				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s): %w", i, entry.File, err)
-			}
-		}
-		mediaRef := strings.TrimSpace(entry.Media)
-		if mediaRef != "" {
-			mediaRef = resolveManifestPathRef(baseDir, mediaRef)
-			if _, _, err := render.ClassifyBackground(mediaRef); err != nil {
-				return TrackMediaManifest{}, fmt.Errorf("manifest tracks[%d] (%s) media: %w", i, entry.File, err)
-			}
-		}
-		manifest.Tracks[i].File = fileRef
-		manifest.Tracks[i].Media = mediaRef
-		if mode != "" {
-			manifest.Tracks[i].LayerMode = string(mode)
-		}
+		manifest.Tracks[i] = ManifestTrackEntryFromOverride(fileRef, ov)
 	}
 
 	return manifest, nil

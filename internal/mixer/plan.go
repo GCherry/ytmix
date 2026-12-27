@@ -87,6 +87,7 @@ type PlanInput struct {
 	FadeToBlackMinutes    *float64
 	Segmented             *bool
 	Manifest              string
+	ManifestData          *TrackMediaManifest
 	SkipBinaryCheck       bool
 	SkipFileCheck         bool
 	PrepareOutputs        bool
@@ -95,15 +96,18 @@ type PlanInput struct {
 
 // MixPlan is the validated, normalized Mix execution plan shared by CLI, UI, MCP, Estimator, and Run.
 type MixPlan struct {
-	Config              Config
-	Path                render.Path
-	RenderingPathDetail string
-	Segmented           bool
-	Layer0              render.Layer0Spec
-	Visualizer          render.VisualizerConfig
-	OutPath             string
-	TimestampsPath      string
-	OutputsPrepared     bool
+	Config                   Config
+	Path                     render.Path
+	RenderingPathDetail      string
+	Segmented                bool
+	Layer0                   render.Layer0Spec
+	Visualizer               render.VisualizerConfig
+	Manifest                 *TrackMediaManifest
+	EffectiveTrackLayout     TrackMediaLayout
+	EffectiveTrackTransition render.TrackTransition
+	OutPath                  string
+	TimestampsPath           string
+	OutputsPrepared          bool
 }
 
 // ValidateVisualizerFilters verifies that all FFmpeg filters required for this plan's Path D preset exist.
@@ -226,13 +230,19 @@ func BuildPlan(in PlanInput) (MixPlan, error) {
 	}
 
 	// 7. Resolve segmented mode, apply manifest Layer 0, and verify referenced files.
+	var parsedManifest *TrackMediaManifest
 	if isSegmentedConfig(cfg) {
 		cfg.Segmented = true
-		if !in.SkipFileCheck && isManifestPath(cfg.TrackMedia) {
-			parsedManifest, err := ParseTrackMediaManifest(cfg.TrackMedia)
+		if in.ManifestData != nil {
+			mCopy := *in.ManifestData
+			parsedManifest = &mCopy
+			cfg = applyManifestLayer0(cfg, parsedManifest.Layer0)
+		} else if !in.SkipFileCheck && isManifestPath(cfg.TrackMedia) {
+			pm, err := ParseTrackMediaManifest(cfg.TrackMedia)
 			if err != nil {
 				return MixPlan{}, err
 			}
+			parsedManifest = &pm
 			cfg = applyManifestLayer0(cfg, parsedManifest.Layer0)
 		}
 		if !in.SkipFileCheck {
@@ -244,6 +254,19 @@ func BuildPlan(in PlanInput) (MixPlan, error) {
 				}
 			}
 		}
+	}
+
+	var manifestVal TrackMediaManifest
+	if parsedManifest != nil {
+		manifestVal = *parsedManifest
+	}
+	effLayout, err := effectiveTrackLayout(cfg, manifestVal)
+	if err != nil {
+		return MixPlan{}, err
+	}
+	effTransition, err := effectiveTrackTransition(cfg, manifestVal)
+	if err != nil {
+		return MixPlan{}, err
 	}
 
 	if !in.SkipFileCheck && strings.TrimSpace(cfg.BG) != "" {
@@ -290,15 +313,18 @@ func BuildPlan(in PlanInput) (MixPlan, error) {
 	}
 
 	return MixPlan{
-		Config:              cfg,
-		Path:                pathKind,
-		RenderingPathDetail: DescribeRenderingPath(pathKind),
-		Segmented:           cfg.Segmented,
-		Layer0:              layer0,
-		Visualizer:          vizCfg,
-		OutPath:             outPath,
-		TimestampsPath:      tsPath,
-		OutputsPrepared:     outputsPrepared,
+		Config:                   cfg,
+		Path:                     pathKind,
+		RenderingPathDetail:      DescribeRenderingPath(pathKind),
+		Segmented:                cfg.Segmented,
+		Layer0:                   layer0,
+		Visualizer:               vizCfg,
+		Manifest:                 parsedManifest,
+		EffectiveTrackLayout:     effLayout,
+		EffectiveTrackTransition: effTransition,
+		OutPath:                  outPath,
+		TimestampsPath:           tsPath,
+		OutputsPrepared:          outputsPrepared,
 	}, nil
 }
 
@@ -433,47 +459,8 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 		return err
 	}
 	for i, ov := range cfg.TrackOverrides {
-		if ov.LayerMode != "" {
-			if _, err := render.ValidateTrackLayerMode(ov.LayerMode); err != nil {
-				return fmt.Errorf("track override %d: %w", i, err)
-			}
-		}
-		ovArtPos := normArtPos
-		if strings.TrimSpace(ov.ArtCardPosition) != "" {
-			_, _, _, parsedPos, err := render.ParseArtCardPosition(ov.ArtCardPosition, canvasW, canvasH)
-			if err != nil {
-				return fmt.Errorf("track override %d: %w", i, err)
-			}
-			ovArtPos = parsedPos
-		}
-		if strings.TrimSpace(ov.ArtCardSize) != "" {
-			if _, _, _, _, err := render.ParseArtCardSize(ov.ArtCardSize, ovArtPos, canvasW, canvasH); err != nil {
-				return fmt.Errorf("track override %d: %w", i, err)
-			}
-		}
-		if strings.ContainsRune(ov.MediaPath, '\x00') {
-			return fmt.Errorf("track override %d media path must not contain null bytes", i)
-		}
-		if strings.TrimSpace(ov.MediaPath) != "" {
-			if _, _, err := render.ClassifyBackground(ov.MediaPath); err != nil {
-				return fmt.Errorf("track override %d media: %w", i, err)
-			}
-		}
-		if ov.MediaKind != "" && ov.MediaKind != render.BackgroundKindImage && ov.MediaKind != render.BackgroundKindVideo {
-			return fmt.Errorf("track override %d invalid media kind %q", i, ov.MediaKind)
-		}
-		if ov.Visualizer != nil {
-			if _, err := render.ValidateVisualizerConfig(*ov.Visualizer); err != nil {
-				return fmt.Errorf("track override %d visualizer: %w", i, err)
-			}
-		}
-		if strings.TrimSpace(string(ov.Transition)) != "" {
-			if _, err := render.ValidateTrackTransition(ov.Transition); err != nil {
-				return fmt.Errorf("track override %d transition: %w", i, err)
-			}
-		}
-		if ov.TitleDuration != nil && *ov.TitleDuration < 0 {
-			return fmt.Errorf("track override %d titleDuration must be >= 0 (got %d)", i, *ov.TitleDuration)
+		if _, err := ValidateTrackMediaOverride(ov, canvasW, canvasH, normArtPos); err != nil {
+			return fmt.Errorf("track override %d: %w", i, err)
 		}
 	}
 	if math.IsNaN(cfg.Crossfade) || math.IsInf(cfg.Crossfade, 0) || cfg.Crossfade < 0 {
