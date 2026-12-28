@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -119,11 +118,13 @@ func (p MixPlan) ValidateVisualizerFilters(ctx context.Context, runner CommandRu
 func (p MixPlan) Estimate(
 	ctx context.Context,
 	tracks []Track,
-	bgMeta *probe.BackgroundMeta,
-	lookPath func(string) (string, error),
-	runner CommandRunner,
+	opts EstimateOptions,
 ) (render.MixEstimate, error) {
-	return EstimateConfig(ctx, p, tracks, bgMeta, lookPath, runner)
+	estCtx, err := estimateWithPlan(ctx, p, tracks, opts)
+	if err != nil {
+		return render.MixEstimate{}, err
+	}
+	return estCtx.est, nil
 }
 
 // FormatEstimateReport formats a multi-line dry-run breakdown for this MixPlan.
@@ -468,6 +469,9 @@ func ValidateConfig(cfg Config, lookPath func(string) (string, error)) error {
 	}
 	if cfg.TitleDuration < 0 {
 		return fmt.Errorf("--title-duration must be >= 0 (got %d)", cfg.TitleDuration)
+	}
+	if cfg.MotionSubtlety < 0 || cfg.MotionSubtlety > 100 {
+		return fmt.Errorf("--motion-subtlety must be between 0 and 100 (got %d)", cfg.MotionSubtlety)
 	}
 	if lookPath != nil {
 		for _, bin := range []string{"ffmpeg", "ffprobe"} {

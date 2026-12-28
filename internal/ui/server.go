@@ -55,29 +55,26 @@ type Config struct {
 
 // Server serves the embedded Editorial Mix Studio web UI and REST/SSE endpoints.
 type Server struct {
-	cfg                Config
-	workspaceRoot      string
-	homeDir            string
-	rootsMu            sync.RWMutex
-	allowedRoots       []string
-	quickRoots         []fsRootDTO
-	defaultOutDir      string
-	pickActive         atomic.Bool
-	baseCtx            context.Context
-	cancel             context.CancelFunc
-	wg                 sync.WaitGroup
-	renderJobs         *mixjob.Manager
-	store              *jobStore
-	mux                *http.ServeMux
-	assetsFS           fs.FS
-	encoderOnce        sync.Once
-	cachedEncoder      render.EncoderInfo
-	pathDEncoderOnce   sync.Once
-	cachedPathDEncoder render.EncoderInfo
-	filtersOnce        sync.Once
-	cachedFilters      map[string]bool
-	fontsOnce          sync.Once
-	cachedFonts        subtitle.FontCatalog
+	cfg           Config
+	workspaceRoot string
+	homeDir       string
+	rootsMu       sync.RWMutex
+	allowedRoots  []string
+	quickRoots    []fsRootDTO
+	defaultOutDir string
+	pickActive    atomic.Bool
+	baseCtx       context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	renderJobs    *mixjob.Manager
+	store         *jobStore
+	mux           *http.ServeMux
+	assetsFS      fs.FS
+	encoderCache  *mixer.EncoderCache
+	filtersOnce   sync.Once
+	cachedFilters map[string]bool
+	fontsOnce     sync.Once
+	cachedFonts   subtitle.FontCatalog
 }
 
 type visualizerDTO struct {
@@ -192,9 +189,10 @@ func NewServer(cfg Config) (*Server, error) {
 			StreamRunner: cfg.StreamRunner,
 			OnEvict:      store.evictRenderJob,
 		}),
-		store:    store,
-		mux:      http.NewServeMux(),
-		assetsFS: sub,
+		store:        store,
+		mux:          http.NewServeMux(),
+		assetsFS:     sub,
+		encoderCache: mixer.NewEncoderCache(baseCtx, cfg.GOOS),
 	}
 
 	s.addAllowedRoot("Workspace", absRoot)
@@ -304,31 +302,11 @@ func (s *Server) serveEmbeddedAsset(w http.ResponseWriter, name, contentType str
 }
 
 func (s *Server) detectEncoder(ctx context.Context) render.EncoderInfo {
-	s.encoderOnce.Do(func() {
-		probeCtx := s.baseCtx
-		if probeCtx == nil {
-			probeCtx = ctx
-		}
-		s.cachedEncoder = render.DetectEncoder(probeCtx, s.cfg.GOOS, s.cfg.Runner)
-	})
-	return render.EncoderInfo{
-		Name: s.cachedEncoder.Name,
-		Args: append([]string(nil), s.cachedEncoder.Args...),
-	}
+	return s.encoderCache.DetectEncoder(ctx, s.cfg.Runner)
 }
 
 func (s *Server) detectPathDEncoder(ctx context.Context, resolution string) render.EncoderInfo {
-	s.pathDEncoderOnce.Do(func() {
-		probeCtx := s.baseCtx
-		if probeCtx == nil {
-			probeCtx = ctx
-		}
-		s.cachedPathDEncoder = render.DetectPathDEncoder(probeCtx, s.cfg.GOOS, resolution, s.cfg.Runner)
-	})
-	return render.EncoderInfo{
-		Name: s.cachedPathDEncoder.Name,
-		Args: append([]string(nil), s.cachedPathDEncoder.Args...),
-	}
+	return s.encoderCache.DetectPathDEncoder(ctx, resolution, s.cfg.Runner)
 }
 
 func (s *Server) detectFilters(ctx context.Context) map[string]bool {

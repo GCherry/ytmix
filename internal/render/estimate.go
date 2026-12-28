@@ -151,6 +151,9 @@ type SegmentEstimateInput struct {
 	MediaFPS        float64
 	MediaWidth      int
 	MediaHeight     int
+	BeatReactive    bool
+	HasReactiveViz  bool
+	Visualizer      *VisualizerConfig
 }
 
 // EstimateInput describes the full Mix configuration for pre-render duration estimation.
@@ -345,16 +348,46 @@ func artCardCompositeMultiplier(segUsesReactiveViz, segUsesVideo bool, res strin
 	return 1.25
 }
 
-func resolveSegmentedEstimateFPS(in EstimateInput) int {
-	items := make([]segmentedFPSItem, len(in.Segments))
+func segmentSpecsFromEstimateInput(in EstimateInput) []TrackSegmentSpec {
+	if len(in.Segments) == 0 {
+		return []TrackSegmentSpec{{
+			SlotDuration:  in.MixDurationSec,
+			LayerMode:     LayerBackdrop,
+			OverlayTitles: in.OverlayTitles,
+		}}
+	}
+	specs := make([]TrackSegmentSpec, len(in.Segments))
 	for i, seg := range in.Segments {
-		items[i] = segmentedFPSItem{
-			OverlayTitles: seg.OverlayTitles,
+		viz := seg.Visualizer
+		if viz == nil && seg.HasReactiveViz {
+			defaultViz := VisualizerConfig{Preset: DefaultVisualizerPreset}
+			viz = &defaultViz
+		}
+		specs[i] = TrackSegmentSpec{
+			SlotDuration:  seg.SlotDurationSec,
 			LayerMode:     seg.LayerMode,
 			MediaKind:     seg.MediaKind,
+			OverlayTitles: seg.OverlayTitles,
+			BeatReactive:  seg.BeatReactive,
+			Visualizer:    viz,
 		}
 	}
-	return resolveUniformSegmentedFPS(in.Layer0, in.Layer0.BGKind, in.OverlayTitles, items)
+	return specs
+}
+
+// ResolveSegmentedEstimateFPS computes the uniform segmented render FPS for an EstimateInput
+// using the single ResolveSegmentedFPS implementation shared with RenderSegmented.
+func ResolveSegmentedEstimateFPS(in EstimateInput) int {
+	return ResolveSegmentedFPS(SegmentedRenderOptions{
+		Layer0:   in.Layer0,
+		Segments: segmentSpecsFromEstimateInput(in),
+	})
+}
+
+// EstimateUsesReactiveVisualizer reports whether Layer 0 or any segment in an EstimateInput
+// renders an audio-reactive Auto Visualizer preset.
+func EstimateUsesReactiveVisualizer(in EstimateInput) bool {
+	return SegmentedUsesReactiveVisualizer(in.Layer0, segmentSpecsFromEstimateInput(in))
 }
 
 func estimateWorkerCount(cpuCores int) int {
@@ -374,7 +407,7 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 		}}
 	}
 
-	uniformFPS := resolveSegmentedEstimateFPS(in)
+	uniformFPS := ResolveSegmentedEstimateFPS(in)
 	l0Mode := normalizeLayer0Mode(in.Layer0.Mode)
 	res := Resolution1080p
 	if l0Mode == Layer0Visualizer || l0Mode == Layer0Black {
@@ -385,8 +418,9 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 		vizCfg.Preset = DefaultVisualizerPreset
 	}
 	l0VizPreset := strings.ToLower(strings.TrimSpace(vizCfg.Preset))
-	l0IsVideo := l0Mode == Layer0Media && in.Layer0.BGKind == BackgroundKindVideo
-	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
+	l0BGKind := resolveMediaKind(in.Layer0.BGPath, in.Layer0.BGKind)
+	l0IsVideo := (l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo) || in.Layer0.BeatReactive
+	l0IsReactiveViz := l0Mode == Layer0Visualizer && isReactiveVisualizerConfig(&in.Layer0.Visualizer)
 
 	hasArtCard := false
 	hasReactiveVizSeg := false
@@ -401,7 +435,8 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 		if mode == LayerArtCard {
 			hasArtCard = true
 		}
-		if (mode == LayerArtCard || mode == LayerBackdrop) && l0IsReactiveViz {
+		segHasReactiveViz := seg.HasReactiveViz || isReactiveVisualizerConfig(seg.Visualizer)
+		if segHasReactiveViz || ((mode == LayerArtCard || mode == LayerBackdrop) && l0IsReactiveViz) {
 			hasReactiveVizSeg = true
 		}
 	}
@@ -428,7 +463,8 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 			mode = LayerBackdrop
 		}
 		usesLayer0 := mode == LayerArtCard || mode == LayerBackdrop
-		segUsesReactiveViz := usesLayer0 && l0IsReactiveViz
+		segHasReactiveViz := seg.HasReactiveViz || isReactiveVisualizerConfig(seg.Visualizer)
+		segUsesReactiveViz := segHasReactiveViz || (usesLayer0 && l0IsReactiveViz)
 		segUsesVideo := ((mode == LayerFullscreen || mode == LayerArtCard) && seg.MediaKind == BackgroundKindVideo) || (usesLayer0 && l0IsVideo)
 		cardCompositeMult := 1.0
 		if mode == LayerArtCard {
@@ -440,8 +476,12 @@ func estimateSegmentedVideo(in EstimateInput, enc string, fCPU, mixDur float64, 
 
 		switch {
 		case segUsesReactiveViz:
+			segVizCfg := vizCfg
+			if seg.Visualizer != nil {
+				segVizCfg = *seg.Visualizer
+			}
 			priorSegViz := segmentedVizPriorSpeed(enc, fCPU)
-			segWork = dur * resolutionMultiplier(res) * visualizerComplexity(vizCfg) * cardCompositeMult
+			segWork = dur * resolutionMultiplier(res) * visualizerComplexity(segVizCfg) * cardCompositeMult
 			// Never fall back to single-pass PathDCalibrationKey: segmented renders pay per-segment
 			// piping/filtergraph, Art Card gbrp overlay, and multi-worker contention overhead.
 			segSpeed, segCal = lookupCalibratedSpeed(cal, segCalKey, priorSegViz)

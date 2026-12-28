@@ -557,6 +557,14 @@ func resolveTrackSegmentsWithPlan(
 			TrackBPM:        trackBPM,
 			MotionSubtlety:  motionSubtlety,
 		}
+		hasReactiveViz := false
+		if segViz != nil {
+			p := strings.ToLower(strings.TrimSpace(segViz.Preset))
+			if p == "" {
+				p = render.DefaultVisualizerPreset
+			}
+			hasReactiveViz = p != "black"
+		}
 		estInputs[i] = render.SegmentEstimateInput{
 			SlotDurationSec: slotDur,
 			LayerMode:       layerMode,
@@ -565,6 +573,9 @@ func resolveTrackSegmentsWithPlan(
 			MediaFPS:        mediaFPS,
 			MediaWidth:      mediaW,
 			MediaHeight:     mediaH,
+			BeatReactive:    beatReactive,
+			HasReactiveViz:  hasReactiveViz,
+			Visualizer:      segViz,
 		}
 	}
 

@@ -668,4 +668,123 @@ func TestEstimateMix(t *testing.T) {
 			t.Fatalf("expected video BG Art Card (%v) significantly slower than backdrop-only (%v)", estArtCard.VideoSec, estBackdrop.VideoSec)
 		}
 	})
+
+	t.Run("ResolveSegmentedEstimateFPS and EstimateUsesReactiveVisualizer match ResolveSegmentedFPS for BeatReactive and per-Track visualizers", func(t *testing.T) {
+		barsViz := VisualizerConfig{Preset: "bars", Resolution: Resolution1080p}
+		blackViz := VisualizerConfig{Preset: "black", Resolution: Resolution1080p}
+		cases := []struct {
+			name        string
+			layer0      Layer0Spec
+			segEst      []SegmentEstimateInput
+			segSpec     []TrackSegmentSpec
+			wantFPS     int
+			wantReactVz bool
+		}{
+			{
+				name:    "static image with per-Track BeatReactive promotes to 30 fps",
+				layer0:  Layer0Spec{Mode: Layer0Black},
+				segEst:  []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerFullscreen, MediaKind: BackgroundKindImage, BeatReactive: true}},
+				segSpec: []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerFullscreen, MediaKind: BackgroundKindImage, BeatReactive: true}},
+				wantFPS: 30,
+			},
+			{
+				name:    "Layer0 BeatReactive promotes backdrop segments to 30 fps",
+				layer0:  Layer0Spec{Mode: Layer0Media, BGKind: BackgroundKindImage, BeatReactive: true},
+				segEst:  []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop}},
+				segSpec: []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerBackdrop}},
+				wantFPS: 30,
+			},
+			{
+				name:        "static mix with per-Track Visualizer struct promotes to 30 fps reactive",
+				layer0:      Layer0Spec{Mode: Layer0Black},
+				segEst:      []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop, Visualizer: &barsViz}},
+				segSpec:     []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerBackdrop, Visualizer: &barsViz}},
+				wantFPS:     30,
+				wantReactVz: true,
+			},
+			{
+				name:        "static mix with per-Track HasReactiveViz flag promotes to 30 fps reactive",
+				layer0:      Layer0Spec{Mode: Layer0Black},
+				segEst:      []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop, HasReactiveViz: true}},
+				segSpec:     []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerBackdrop, Visualizer: &barsViz}},
+				wantFPS:     30,
+				wantReactVz: true,
+			},
+			{
+				name:    "per-Track black visualizer stays at 2 fps without titles",
+				layer0:  Layer0Spec{Mode: Layer0Black},
+				segEst:  []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop, Visualizer: &blackViz}},
+				segSpec: []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerBackdrop, Visualizer: &blackViz}},
+				wantFPS: 2,
+			},
+			{
+				name:    "per-Track black visualizer with titles stays at 10 fps",
+				layer0:  Layer0Spec{Mode: Layer0Black},
+				segEst:  []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop, Visualizer: &blackViz, OverlayTitles: true}},
+				segSpec: []TrackSegmentSpec{{SlotDuration: 120, LayerMode: LayerBackdrop, Visualizer: &blackViz, OverlayTitles: true}},
+				wantFPS: 10,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				estIn := EstimateInput{
+					EncoderName:    "libx264",
+					MixDurationSec: 120,
+					TotalAudioSec:  120,
+					TrackCount:     1,
+					CPUCores:       8,
+					Segmented:      true,
+					Layer0:         tc.layer0,
+					Segments:       tc.segEst,
+				}
+				gotEstFPS := ResolveSegmentedEstimateFPS(estIn)
+				gotRenFPS := ResolveSegmentedFPS(SegmentedRenderOptions{Layer0: tc.layer0, Segments: tc.segSpec})
+				if gotEstFPS != tc.wantFPS || gotRenFPS != tc.wantFPS {
+					t.Fatalf("FPS mismatch: est=%d render=%d want=%d", gotEstFPS, gotRenFPS, tc.wantFPS)
+				}
+				if got, want := EstimateUsesReactiveVisualizer(estIn), SegmentedUsesReactiveVisualizer(tc.layer0, tc.segSpec); got != tc.wantReactVz || want != tc.wantReactVz {
+					t.Fatalf("reactive viz mismatch: est=%v render=%v want=%v", got, want, tc.wantReactVz)
+				}
+			})
+		}
+
+		// Verify VideoSec reflects the 30 fps beat-reactive and per-Track visualizer bump over 2 fps static.
+		baseEst := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 120,
+			TotalAudioSec:  120,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Black},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerFullscreen, MediaKind: BackgroundKindImage}},
+		}, nil)
+		beatEst := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 120,
+			TotalAudioSec:  120,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Black},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerFullscreen, MediaKind: BackgroundKindImage, BeatReactive: true}},
+		}, nil)
+		vizEst := EstimateMix(EstimateInput{
+			EncoderName:    "libx264",
+			MixDurationSec: 120,
+			TotalAudioSec:  120,
+			TrackCount:     1,
+			CPUCores:       8,
+			Segmented:      true,
+			Layer0:         Layer0Spec{Mode: Layer0Black},
+			Segments:       []SegmentEstimateInput{{SlotDurationSec: 120, LayerMode: LayerBackdrop, Visualizer: &barsViz}},
+		}, nil)
+		if beatEst.VideoSec <= baseEst.VideoSec*1.5 {
+			t.Fatalf("expected beat-reactive VideoSec (%.2f) >> static 2fps (%.2f)", beatEst.VideoSec, baseEst.VideoSec)
+		}
+		if vizEst.VideoSec <= beatEst.VideoSec {
+			t.Fatalf("expected per-Track reactive visualizer VideoSec (%.2f) > beat-reactive static (%.2f)", vizEst.VideoSec, beatEst.VideoSec)
+		}
+	})
 }

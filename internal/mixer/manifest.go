@@ -788,12 +788,16 @@ func buildLayer0SpecFromConfig(cfg Config) (render.Layer0Spec, error) {
 			Visualizer: render.VisualizerConfig{
 				FadeToBlack: cfg.FadeToBlack,
 			},
+			BeatReactive:   cfg.BeatReactive,
+			MotionSubtlety: cfg.MotionSubtlety,
 		})
 	}
 	if strings.EqualFold(viz, "black") {
 		return render.ValidateLayer0Spec(render.Layer0Spec{
-			Mode:       render.Layer0Black,
-			Visualizer: cfg.VisualizerConfig(),
+			Mode:           render.Layer0Black,
+			Visualizer:     cfg.VisualizerConfig(),
+			BeatReactive:   cfg.BeatReactive,
+			MotionSubtlety: cfg.MotionSubtlety,
 		})
 	}
 	vizCfg, err := render.ValidateVisualizerConfig(cfg.VisualizerConfig())
@@ -801,7 +805,9 @@ func buildLayer0SpecFromConfig(cfg Config) (render.Layer0Spec, error) {
 		return render.Layer0Spec{}, err
 	}
 	return render.ValidateLayer0Spec(render.Layer0Spec{
-		Mode:       render.Layer0Visualizer,
-		Visualizer: vizCfg,
+		Mode:           render.Layer0Visualizer,
+		Visualizer:     vizCfg,
+		BeatReactive:   cfg.BeatReactive,
+		MotionSubtlety: cfg.MotionSubtlety,
 	})
 }
