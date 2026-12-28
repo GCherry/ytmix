@@ -351,6 +351,34 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 	if gotHealthy.Name != "h264_videotoolbox" || !slices.Contains(gotHealthy.Args, "36000k") {
 		t.Fatalf("expected cancelled probe not to poison cache, got %+v", gotHealthy)
 	}
+	// Cancelled waiter unblocks immediately on ctx.Done() without waiting for a slow in-flight probe.
+	releaseProbe := make(chan struct{})
+	probeStarted := make(chan struct{})
+	waiterCache := NewEncoderCache(context.Background(), "darwin")
+	slowRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+		select {
+		case <-probeStarted:
+		default:
+			close(probeStarted)
+		}
+		<-releaseProbe
+		return nil, nil
+	}
+	var leaderWG sync.WaitGroup
+	leaderWG.Add(1)
+	go func() {
+		defer leaderWG.Done()
+		_ = waiterCache.DetectPathDEncoder(context.Background(), render.Resolution4K, slowRunner)
+	}()
+	<-probeStarted
+	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
+	cancelWaiter()
+	gotWaiter := waiterCache.DetectPathDEncoder(waiterCtx, render.Resolution4K, slowRunner)
+	if gotWaiter.Name != "libx264" {
+		t.Fatalf("expected cancelled in-flight waiter to return libx264 immediately, got %q", gotWaiter.Name)
+	}
+	close(releaseProbe)
+	leaderWG.Wait()
 }
 
 func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
@@ -382,6 +410,48 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		}
 		return nil, nil
 	}
+
+	t.Run("SkipFileCheck true still probes real video Background Visual when BGMeta is nil", func(t *testing.T) {
+		bgProbed = 0
+		planA, err := BuildPlan(PlanInput{Config: Config{BG: loopMP4, OverlayTitles: false}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estCtx, err := estimateWithPlan(context.Background(), planA, tracks, EstimateOptions{
+			SkipFileCheck:        true,
+			SkipFilterValidation: true,
+			Runner:               runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bgProbed != 1 || estCtx.bgMeta.DurationSec != 6.0 || estCtx.est.LoopDurationSec != 6.0 || estCtx.est.LoopCycles != 50 || estCtx.est.PathANormWorkSec <= 0 {
+			t.Fatalf("expected SkipFileCheck=true (mixer.runPipeline path) to still ffprobe video BG: bgProbed=%d bgMeta=%+v est=%+v", bgProbed, estCtx.bgMeta, estCtx.est)
+		}
+
+		// Segmented video Layer 0 must also still probe when SkipFileCheck is true and BGMeta is nil.
+		bgProbed = 0
+		planSegVideo, err := BuildPlan(PlanInput{Config: Config{BG: loopMP4, Segmented: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		segCtx, err := estimateWithPlan(context.Background(), planSegVideo, tracks, EstimateOptions{
+			SkipFileCheck:        true,
+			SkipFilterValidation: true,
+			Runner:               runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bgProbed != 1 || segCtx.bgMeta.DurationSec != 6.0 {
+			t.Fatalf("expected segmented SkipFileCheck=true to still ffprobe video BG: bgProbed=%d bgMeta=%+v", bgProbed, segCtx.bgMeta)
+		}
+
+		// Explicit Layer0Black must not be overridden by BackdropLoopPath when Visualizer is empty.
+		if backdropLoopAppliesToPlan(Config{}, render.Layer0Black, loopMP4, true) {
+			t.Fatal("expected backdropLoopAppliesToPlan to return false for Layer0Black")
+		}
+	})
 
 	t.Run("Backdrop Seamless Loop upgrades Path C to Path A/B and probes loop mp4", func(t *testing.T) {
 		planC, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, OverlayTitles: false}, LookPath: okLookPath})

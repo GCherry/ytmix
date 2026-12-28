@@ -172,7 +172,7 @@ func backdropLoopAppliesToPlan(cfg Config, layer0Mode render.Layer0Mode, backdro
 	if !hasBackdropLoop || strings.TrimSpace(cfg.Visualizer) != "" {
 		return false
 	}
-	return (layer0Mode != render.Layer0Black && layer0Mode != render.Layer0Visualizer) || backdropLoopPath != ""
+	return layer0Mode != render.Layer0Black && layer0Mode != render.Layer0Visualizer
 }
 
 func isVideoMediaPath(path string) bool {
@@ -307,7 +307,7 @@ func buildEstimateContextWithOptions(
 			resolvedBG = *opts.bgMeta
 		} else if opts.runner != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo &&
 			strings.TrimSpace(layer0.BGPath) != "" &&
-			((!opts.skipFileCheck && isVideoMediaPath(layer0.BGPath)) || (backdropLoopPath != "" && layer0.BGPath == backdropLoopPath)) {
+			(isVideoMediaPath(layer0.BGPath) || (backdropLoopPath != "" && layer0.BGPath == backdropLoopPath)) {
 			if probed, err := probe.ProbeBackgroundVisual(ctx, layer0.BGPath, opts.runner); err == nil {
 				resolvedBG = probed
 			}
@@ -390,7 +390,7 @@ func buildEstimateContextWithOptions(
 	if opts.bgMeta != nil {
 		resolvedBG = *opts.bgMeta
 	} else if opts.runner != nil && strings.TrimSpace(probeBGPath) != "" && (pathKind == render.PathA || pathKind == render.PathB) &&
-		((!opts.skipFileCheck && isVideoMediaPath(probeBGPath)) || (backdropLoopPath != "" && probeBGPath == backdropLoopPath)) {
+		(isVideoMediaPath(probeBGPath) || (backdropLoopPath != "" && probeBGPath == backdropLoopPath)) {
 		if probed, err := probe.ProbeBackgroundVisual(ctx, probeBGPath, opts.runner); err == nil {
 			resolvedBG = probed
 		}

@@ -110,16 +110,20 @@ func (c *EncoderCache) getOrProbe(key string, ctx context.Context, runner Comman
 	c.inFlight[key] = call
 	c.mu.Unlock()
 
+	completed := false
+	defer func() {
+		c.mu.Lock()
+		if completed && probeCtx.Err() == nil {
+			c.cached[key] = cloneEncoderInfo(call.info)
+		}
+		delete(c.inFlight, key)
+		close(call.done)
+		c.mu.Unlock()
+	}()
+
 	info := probeFn(probeCtx)
 	call.info = info
-
-	c.mu.Lock()
-	if probeCtx.Err() == nil {
-		c.cached[key] = cloneEncoderInfo(info)
-	}
-	delete(c.inFlight, key)
-	close(call.done)
-	c.mu.Unlock()
+	completed = true
 
 	return cloneEncoderInfo(info)
 }

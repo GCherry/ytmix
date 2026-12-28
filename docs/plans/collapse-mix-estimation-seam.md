@@ -176,12 +176,15 @@ Extracted `internal/mcp/mix_input.go` as the single source of truth for `plan_mi
   - `go test -race -count=1 ./internal/render` → exit `0` (`53.047s`)
   - `go test -race -count=1 ./internal/sound` → exit `0` (`1.453s`)
   - `go test -race -count=1 ./internal/subtitle` → exit `0` (`1.068s`)
-  - `go test -race -count=1 -skip '^Test(LoopGenerateSecurityAndSpendConfirmation|TrackLoopRegenerate)' ./internal/ui` → exit `0` (`1.437s`)
+  - `go test -race -count=1 -skip '^Test(LoopGenerateSecurityAndSpendConfirmation|TrackLoopRegenerate)' ./internal/ui` → exit `0` (`1.422s`, re-run after Round 1 fix; confirms upload-mode `bgProbes == 0`)
   - `go test -count=1 ./internal/ui` → exit `0` (`108.108s`, covers the 3 real-FFmpeg loop-generation tests skipped under `-race` locally; full `-race` run executes in PR CI on `ubuntu-latest` without `ffmpeg`)
-  - `go test -race -count=1 -skip '^(TestE2E|TestGenerateLoop.*RealFFmpeg)' ./internal/mixer` → exit `0` (`86.924s`)
+  - `go test -race -count=1 -skip '^(TestE2E|TestGenerateLoop.*RealFFmpeg)' ./internal/mixer` → exit `0` (`89.187s`, re-run after Round 1 fix covering `SkipFileCheck` video BG probing, `Layer0Black` backdrop guard, and cancelled in-flight encoder-cache waiter)
   - `go test -count=1 -run '^TestGenerateLoop.*RealFFmpeg' ./internal/mixer` → exit `0` (`70.009s`)
-  - `go test -race -count=1 -run 'TestEncoderCache|TestMixPlanEstimate|TestEstimateTracks' ./internal/mixer` → exit `0` (`1.098s`, re-run after `encoder_cache.go` / `estimator_test.go` updates)
-- FFmpeg E2E pipeline suites (`ffmpeg 6.1.1-3ubuntu5`):
+- Round 1 review fixes (verified with `gofmt`, `go vet`, `golangci-lint` `0 issues.`, `go build ./...`, `GOOS=darwin go build ./...`, `node --check internal/ui/assets/app.js`, and the `-race` runs above):
+  - Removed `!opts.skipFileCheck &&` from both `probe.ProbeBackgroundVisual` guards in `internal/mixer/estimator.go` so `mixer.runPipeline` (`SkipFileCheck: true`, `BGMeta: nil`) continues to `ffprobe` real video Background Visuals while upload-mode `ui.handleEstimate` still hits `opts.bgMeta != nil` first.
+  - Tightened `backdropLoopAppliesToPlan` so explicit `Layer0Black` and `Layer0Visualizer` are never overridden by `BackdropLoopPath`.
+  - Wrapped `EncoderCache.getOrProbe` cleanup (`inFlight` delete, `close(call.done)`, cache insert) in `defer` with a `completed` flag so panics cannot deadlock waiters, and added a cancelled in-flight waiter regression test.
+- FFmpeg E2E pipeline suites (`ffmpeg 6.1.1-3ubuntu5`, run on commit `2d49834`):
   - `go test -race -count=1 -v -run 'TestE2EPipeline' ./internal/mixer` → exit `0` (`275.172s`, all 7 subtests passed)
   - `go test -race -count=1 -v -run '^(TestE2ESegmentedPerTrackMedia|TestE2ESegmentedAnimatedLoopAndBeatReactive)$' ./internal/mixer` → exit `0` (`228.121s`: `TestE2ESegmentedPerTrackMedia` `32.81s`, `TestE2ESegmentedAnimatedLoopAndBeatReactive` `194.10s`)
 - Note: Full `internal/ui` and `internal/mixer` `-race` combined with real-FFmpeg loop-generation tests were split locally to stay under the VM's 600s per-command limit; exact CI matrix (`ubuntu-latest` `-race -timeout 20m`, `windows-latest`, `e2e`) runs on the PR before merge.
