@@ -106,11 +106,18 @@ type estimateRequest struct {
 	VisualizerSecondary  string             `json:"visualizerSecondary"`
 	VisualizerBG         string             `json:"visualizerBg"`
 	VisualizerResolution string             `json:"visualizerResolution"`
+	VisualizerPosition   string             `json:"visualizerPosition"`
+	VisualizerSize       string             `json:"visualizerSize"`
 	VisualizerGlow       *bool              `json:"visualizerGlow"`
 	Segmented            *bool              `json:"segmented"`
 	TrackTransition      string             `json:"trackTransition"`
 	TrackMediaLayout     string             `json:"trackMediaLayout"`
+	ArtCardPosition      string             `json:"artCardPosition"`
+	ArtCardSize          string             `json:"artCardSize"`
 	TrackOverrides       []trackOverrideDTO `json:"trackOverrides"`
+	UseBackdropLoop      bool               `json:"useBackdropLoop"`
+	BeatReactive         bool               `json:"beatReactive"`
+	MotionSubtlety       int                `json:"motionSubtlety"`
 }
 
 func (s *Server) handleSessionTrackAudio(w http.ResponseWriter, r *http.Request) {
@@ -1069,10 +1076,15 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	rawBGPath := strings.TrimSpace(req.BGPath)
 	rawBGName := strings.TrimSpace(req.BGName)
 	rawViz := strings.TrimSpace(req.Visualizer)
-	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && rawBGPath == "" && rawBGName == "" && rawViz != "")
+	isVisualizerMode := bgMode == "visualizer" || (bgMode == "" && !req.UseBackdropLoop && rawBGPath == "" && rawBGName == "" && rawViz != "")
 
-	var effectiveBG string
-	skipFileCheck := bgMode == "black" || isVisualizerMode || bgMode == "upload"
+	var (
+		effectiveBG        string
+		backdropLoopPath   string
+		backdropLoopActive bool
+		useClientBGMeta    bool
+	)
+	skipFileCheck := bgMode == "black" || isVisualizerMode
 	switch {
 	case bgMode == "black":
 		if rawBGPath != "" || rawBGName != "" {
@@ -1084,12 +1096,48 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
 			return
 		}
+	case req.UseBackdropLoop:
+		if rawViz != "" {
+			writeError(w, http.StatusBadRequest, "--bg and --visualizer cannot be used together")
+			return
+		}
+		if strings.TrimSpace(req.SessionID) != "" {
+			loopPath, sessTempDir, lpErr := s.store.getSessionBackdropLoop(req.SessionID)
+			if lpErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", lpErr))
+				return
+			}
+			f, openErr := openFileInDir(sessTempDir, loopPath)
+			if openErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", openErr))
+				return
+			}
+			_ = f.Close()
+			backdropLoopPath = loopPath
+			backdropLoopActive = true
+			effectiveBG = loopPath
+			skipFileCheck = false
+		} else if bgMode == "upload" {
+			backdropLoopActive = true
+			skipFileCheck = true
+			useClientBGMeta = true
+			if rawBGName != "" {
+				effectiveBG = filepath.Base(rawBGName)
+			} else {
+				effectiveBG = "backdrop_loop.mp4"
+			}
+		} else {
+			writeError(w, http.StatusBadRequest, "sessionId is required when useBackdropLoop is enabled")
+			return
+		}
 	case bgMode == "upload":
 		if rawBGName == "" {
 			writeError(w, http.StatusBadRequest, "bgName is required in upload mode")
 			return
 		}
 		effectiveBG = filepath.Base(rawBGName)
+		skipFileCheck = true
+		useClientBGMeta = true
 	default:
 		if !s.localPathsAllowed(r) {
 			writeError(w, http.StatusForbidden, "local Background Visual paths are disabled on non-loopback or --host 0.0.0.0 sessions")
@@ -1143,10 +1191,16 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			VisualizerSecondary:  req.VisualizerSecondary,
 			VisualizerBG:         req.VisualizerBG,
 			VisualizerResolution: req.VisualizerResolution,
+			VisualizerPosition:   req.VisualizerPosition,
+			VisualizerSize:       req.VisualizerSize,
 			TrackMediaLayout:     req.TrackMediaLayout,
+			ArtCardPosition:      strings.TrimSpace(req.ArtCardPosition),
+			ArtCardSize:          strings.TrimSpace(req.ArtCardSize),
 			TrackTransition:      req.TrackTransition,
 			TrackOverrides:       trackOverrides,
 			Segmented:            isSegmented,
+			BeatReactive:         req.BeatReactive,
+			MotionSubtlety:       req.MotionSubtlety,
 		},
 		BGMode:                bgMode,
 		Layer0Mode:            req.Layer0Mode,
@@ -1161,93 +1215,30 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pathKind := plan.Path
-	vizCfg := plan.Visualizer
-
-	var (
-		bgMeta  probe.BackgroundMeta
-		encName = "libx264"
-	)
-	switch {
-	case pathKind == render.PathD:
-		if vizCfg.Preset != "black" && s.cfg.Runner != nil {
-			encName = s.detectPathDEncoder(r.Context(), vizCfg.Resolution).Name
-		}
-	case bgMode == "upload":
-		bgMeta = sanitizeBGMeta(req.BGMeta, pathKind)
-		if pathKind == render.PathB && s.cfg.Runner != nil {
-			encName = s.detectEncoder(r.Context()).Name
-		}
-	default:
-		if (pathKind == render.PathA || pathKind == render.PathB) && s.cfg.Runner != nil {
-			if probed, probeErr := probe.ProbeBackgroundVisual(r.Context(), plan.Config.BG, s.cfg.Runner); probeErr == nil {
-				bgMeta = probed
-			}
-		}
-		if !isSegmented {
-			est, err := plan.Estimate(r.Context(), tracks, &bgMeta, s.cfg.LookPath, s.cfg.Runner)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			writeJSON(w, http.StatusOK, est)
-			return
-		}
-	}
-
-	if isSegmented {
-		resolved, segErr := plan.ResolveSegments(r.Context(), tracks, mixer.ResolveSegmentsOptions{
-			ArtProbed:            true,
-			SkipFileCheck:        skipFileCheck,
-			DisableAutoDiscovery: true,
-			Runner:               s.cfg.Runner,
-		})
-		if segErr != nil {
-			writeError(w, http.StatusBadRequest, segErr.Error())
-			return
-		}
-		layer0 := resolved.Layer0
-		uniformFPS := render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
-			Layer0:   layer0,
-			Segments: resolved.Segments,
-		})
-		if uniformFPS > 10 && s.cfg.Runner != nil {
-			if layer0.Mode == render.Layer0Visualizer && layer0.Visualizer.Preset != "black" {
-				encName = s.detectPathDEncoder(r.Context(), layer0.Visualizer.Resolution).Name
+	var bgMetaPtr *probe.BackgroundMeta
+	if useClientBGMeta {
+		metaPath := plan.Path
+		if backdropLoopActive {
+			if req.OverlayTitles {
+				metaPath = render.PathB
 			} else {
-				encName = s.detectEncoder(r.Context()).Name
+				metaPath = render.PathA
 			}
-		} else if uniformFPS <= 10 {
-			encName = "libx264"
 		}
-		est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
-			Config:             plan.Config,
-			Tracks:             tracks,
-			Path:               pathKind,
-			BGMeta:             &bgMeta,
-			EncoderName:        encName,
-			Segmented:          true,
-			Layer0:             &layer0,
-			Segments:           resolved.Estimates,
-			SkipFileValidation: true,
-			Runner:             s.cfg.Runner,
-		})
-		if estErr != nil {
-			writeError(w, http.StatusBadRequest, estErr.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, est)
-		return
+		meta := sanitizeBGMeta(req.BGMeta, metaPath)
+		bgMetaPtr = &meta
 	}
 
-	est, estErr := mixer.EstimateTracks(r.Context(), mixer.EstimateRequest{
-		Config:             plan.Config,
-		Tracks:             tracks,
-		Path:               pathKind,
-		BGMeta:             &bgMeta,
-		EncoderName:        encName,
-		SkipFileValidation: true,
-		Runner:             s.cfg.Runner,
+	est, estErr := plan.Estimate(r.Context(), tracks, mixer.EstimateOptions{
+		BGMeta:               bgMetaPtr,
+		BackdropLoopPath:     backdropLoopPath,
+		BackdropLoopActive:   backdropLoopActive,
+		EncoderCache:         s.encoderCache,
+		ArtProbed:            true,
+		SkipFileCheck:        skipFileCheck,
+		SkipFilterValidation: true,
+		DisableAutoDiscovery: true,
+		Runner:               s.cfg.Runner,
 	})
 	if estErr != nil {
 		writeError(w, http.StatusBadRequest, estErr.Error())

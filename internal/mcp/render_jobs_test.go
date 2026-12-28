@@ -1144,3 +1144,67 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		}
 	})
 }
+
+func TestStartRenderForwardsLoopAndGeometryOptions(t *testing.T) {
+	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+	allFiltersOutput := []byte("Filters:\n .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n .. showwaves A->V w\n .. scale V->V s\n")
+	stubRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
+			return allFiltersOutput, nil
+		}
+		return nil, errors.New("no hwaccel")
+	}
+	dir := t.TempDir()
+	mp3 := filepath.Join(dir, "01.mp3")
+	cover := filepath.Join(dir, "cover.png")
+	if err := os.WriteFile(mp3, []byte("mp3"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cover, []byte("png"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotCfg mixer.Config
+	done := make(chan struct{})
+	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+	mgr := RegisterRenderTools(reg, RenderDeps{
+		LookPath: okLookPath,
+		Runner:   stubRunner,
+		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			gotCfg = plan.Config
+			close(done)
+			return nil
+		},
+	})
+	defer mgr.Close()
+
+	// Out-of-range motionSubtlety rejected with -32602.
+	for _, bad := range []int{-1, 101} {
+		_, rpcErr, raw := callToolRPC(t, reg, "start_render", map[string]any{
+			"tracks":         []map[string]any{{"path": mp3, "durationSec": 60}},
+			"motionSubtlety": bad,
+		})
+		if rpcErr == nil || rpcErr.Code != ErrCodeInvalidParams {
+			t.Fatalf("expected -32602 for motionSubtlety=%d, got rpcErr=%v raw=%s", bad, rpcErr, raw)
+		}
+	}
+
+	res, rpcErr, raw := callToolRPC(t, reg, "start_render", map[string]any{
+		"tracks":             []map[string]any{{"path": mp3, "durationSec": 60}},
+		"outDir":             filepath.Join(dir, "out"),
+		"bg":                 cover,
+		"animateLoops":       true,
+		"beatReactive":       true,
+		"motionSubtlety":     65,
+		"visualizerPosition": "bottom",
+		"visualizerSize":     "compact-bar",
+	})
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("start_render failed: rpcErr=%v res=%+v raw=%s", rpcErr, res, raw)
+	}
+	<-done
+	if !gotCfg.AnimateLoops || !gotCfg.BeatReactive || gotCfg.MotionSubtlety != 65 ||
+		gotCfg.VisualizerPosition != "bottom" || gotCfg.VisualizerSize != "compact-bar" || !gotCfg.Segmented {
+		t.Fatalf("expected loop/geometry flags forwarded to mixer.Config, got %+v", gotCfg)
+	}
+}

@@ -10,8 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1083,5 +1085,222 @@ func TestPerTrackVisualizerAndOverlayOverridesUI(t *testing.T) {
 	}
 	if est.PointSec <= estBlack.PointSec {
 		t.Fatalf("expected per-Track bars visualizer estimate (%.2fs) > black backdrop estimate (%.2fs) due to 30 fps bump", est.PointSec, estBlack.PointSec)
+	}
+}
+
+func TestServerDetectPathDEncoderResolutionKeyed(t *testing.T) {
+	var probes atomic.Int32
+	runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		probes.Add(1)
+		if strings.Contains(strings.Join(args, " "), "-q:v 80") {
+			return nil, errors.New("intel mac: -q:v unsupported")
+		}
+		return nil, nil
+	}
+	srv, err := NewServer(Config{
+		Host:     "127.0.0.1",
+		GOOS:     "darwin",
+		LookPath: okLookPath,
+		Runner:   runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	want := []struct {
+		res     string
+		bitrate string
+	}{
+		{render.Resolution1080p, "16000k"},
+		{render.Resolution1440p, "24000k"},
+		{render.Resolution4K, "36000k"},
+	}
+
+	var wg sync.WaitGroup
+	for range 6 {
+		for _, tc := range want {
+			wg.Add(1)
+			go func(res, bitrate string) {
+				defer wg.Done()
+				info := srv.detectPathDEncoder(context.Background(), res)
+				if info.Name != "h264_videotoolbox" {
+					t.Errorf("res=%s: got encoder %q, want h264_videotoolbox", res, info.Name)
+				}
+				if !slices.Contains(info.Args, bitrate) {
+					t.Errorf("res=%s: args=%v missing resolution-scaled bitrate %s", res, info.Args, bitrate)
+				}
+			}(tc.res, tc.bitrate)
+		}
+	}
+	wg.Wait()
+
+	// Switching 1080p -> 1440p -> 4k probes each resolution exactly once (2 calls per resolution for Intel fallback).
+	if got := probes.Load(); got != 6 {
+		t.Fatalf("expected 6 ffmpeg probe calls across 3 resolutions, got %d", got)
+	}
+}
+
+func TestHandleEstimateBackdropLoopBeatReactiveAndGeometry(t *testing.T) {
+	var bgProbes atomic.Int32
+	srv, err := NewServer(Config{
+		Host:     "0.0.0.0",
+		LookPath: okLookPath,
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if name == "ffprobe" {
+				if strings.Contains(joined, "backdrop_loop.mp4") {
+					bgProbes.Add(1)
+					return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
+				}
+				if strings.Contains(joined, "format_tags=title") {
+					return []byte(`{"format":{"duration":"120.0","tags":{"title":"Track One"}}}`), nil
+				}
+				return []byte(`{"streams":[]}`), nil
+			}
+			return nil, errors.New("no hwaccel")
+		},
+		MaxUploadBytes: 5 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	probeReq, _ := newMultipartProbeRequest(t, map[string][]byte{"01.mp3": []byte("a")}, []string{"01.mp3"})
+	probeReq.RemoteAddr = "127.0.0.1:50000"
+	probeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("probe failed: %d %s", probeRec.Code, probeRec.Body.String())
+	}
+	var probed probeResponse
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probed); err != nil {
+		t.Fatal(err)
+	}
+	tid := probed.Tracks[0].ID
+
+	postEst := func(remoteAddr string, payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Missing backdrop loop returns 400.
+	if rec := postEst("127.0.0.1:50000", map[string]any{
+		"sessionId":       probed.SessionID,
+		"trackIds":        []string{tid},
+		"bgMode":          "upload",
+		"bgName":          "cover.png",
+		"useBackdropLoop": true,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when backdrop loop missing, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Stage a session-confined backdrop_loop.mp4.
+	tempDir, err := srv.store.ensureSessionTempDir(probed.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopPath := filepath.Join(tempDir, "backdrop_loop.mp4")
+	if err := os.WriteFile(loopPath, []byte("mp4"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.setSessionBackdropLoop(probed.SessionID, loopPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// LAN useBackdropLoop succeeds without 403 and upgrades static cover.png from Path C to Path A (or Path B with titles).
+	recLoopA := postEst("192.168.1.25:50000", map[string]any{
+		"sessionId":       probed.SessionID,
+		"trackIds":        []string{tid},
+		"bgMode":          "upload",
+		"bgName":          "cover.png",
+		"useBackdropLoop": true,
+	})
+	if recLoopA.Code != http.StatusOK {
+		t.Fatalf("expected 200 for LAN useBackdropLoop estimate, got %d: %s", recLoopA.Code, recLoopA.Body.String())
+	}
+	var estA render.MixEstimate
+	if err := json.Unmarshal(recLoopA.Body.Bytes(), &estA); err != nil {
+		t.Fatal(err)
+	}
+	if estA.Path != render.PathA || estA.LoopDurationSec != 6.0 || estA.LoopFPS != 30 || bgProbes.Load() < 1 {
+		t.Fatalf("unexpected backdrop loop Path A estimate: %+v (bgProbes=%d)", estA, bgProbes.Load())
+	}
+
+	// Segmented + useBackdropLoop + overlayTitles upgrades to Path B video estimate > static Path C.
+	recStatic := postEst("127.0.0.1:50000", map[string]any{
+		"sessionId":     probed.SessionID,
+		"trackIds":      []string{tid},
+		"bgMode":        "upload",
+		"bgName":        "cover.png",
+		"segmented":     true,
+		"overlayTitles": true,
+	})
+	recLoopSeg := postEst("127.0.0.1:50000", map[string]any{
+		"sessionId":       probed.SessionID,
+		"trackIds":        []string{tid},
+		"bgMode":          "upload",
+		"bgName":          "cover.png",
+		"segmented":       true,
+		"overlayTitles":   true,
+		"useBackdropLoop": true,
+	})
+	if recStatic.Code != http.StatusOK || recLoopSeg.Code != http.StatusOK {
+		t.Fatalf("segmented estimates failed: static=%d loop=%d", recStatic.Code, recLoopSeg.Code)
+	}
+	var estStatic, estLoopSeg render.MixEstimate
+	_ = json.Unmarshal(recStatic.Body.Bytes(), &estStatic)
+	_ = json.Unmarshal(recLoopSeg.Body.Bytes(), &estLoopSeg)
+	if estLoopSeg.Path != render.PathB || estLoopSeg.VideoSec <= estStatic.VideoSec {
+		t.Fatalf("expected segmented backdrop loop Path B (%+v) > static (%+v)", estLoopSeg, estStatic)
+	}
+
+	// beatReactive promotes static upload cover.png estimate above static 2fps.
+	recBeat := postEst("127.0.0.1:50000", map[string]any{
+		"sessionId":    probed.SessionID,
+		"trackIds":     []string{tid},
+		"bgMode":       "upload",
+		"bgName":       "cover.png",
+		"beatReactive": true,
+	})
+	if recBeat.Code != http.StatusOK {
+		t.Fatalf("beatReactive estimate failed: %d %s", recBeat.Code, recBeat.Body.String())
+	}
+	var estBeat render.MixEstimate
+	_ = json.Unmarshal(recBeat.Body.Bytes(), &estBeat)
+	if !estBeat.Segmented || estBeat.VideoSec <= estStatic.VideoSec {
+		t.Fatalf("expected beatReactive segmented estimate (%+v) > static (%+v)", estBeat, estStatic)
+	}
+
+	// Valid Stage geometry succeeds; invalid visualizerPosition / visualizerSize / artCardPosition / artCardSize return 400.
+	if rec := postEst("127.0.0.1:50000", map[string]any{
+		"sessionId":          probed.SessionID,
+		"trackIds":           []string{tid},
+		"bgMode":             "visualizer",
+		"visualizer":         "bars",
+		"visualizerPosition": "bottom",
+		"visualizerSize":     "compact-bar",
+		"artCardPosition":    "top-right",
+		"artCardSize":        "small",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid Stage geometry, got %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, bad := range []map[string]any{
+		{"bgMode": "visualizer", "visualizer": "bars", "visualizerPosition": "nowhere"},
+		{"bgMode": "visualizer", "visualizer": "bars", "visualizerSize": "huge"},
+		{"bgMode": "visualizer", "visualizer": "bars", "artCardPosition": "corner-99"},
+		{"bgMode": "visualizer", "visualizer": "bars", "artCardSize": "0x0"},
+	} {
+		bad["sessionId"] = probed.SessionID
+		bad["trackIds"] = []string{tid}
+		if rec := postEst("127.0.0.1:50000", bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid geometry %+v, got %d: %s", bad, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -137,11 +137,11 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	}
 	defer os.RemoveAll(tempDir)
 
-	estCtx, err := buildEstimateContextWithOptions(ctx, cfg, tracks, estimateContextOpts{
-		segmented: isSegmentedConfig(cfg),
-		manifest:  plan.Manifest,
-		artProbed: artProbed,
-		runner:    runner,
+	estCtx, err := estimateWithPlan(ctx, plan, tracks, EstimateOptions{
+		ArtProbed:            artProbed,
+		SkipFileCheck:        true,
+		SkipFilterValidation: true,
+		Runner:               runner,
 	})
 	if err != nil {
 		return err

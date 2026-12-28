@@ -334,6 +334,14 @@
       };
     }
 
+    if (state.backdropLoopActive && state.backdropLoopUrl && (state.bgMode === "upload" || state.bgMode === "local")) {
+      return {
+        path: overlay ? "Path B" : "Path A",
+        kind: "video",
+        fpsLabel: overlay ? "Native FPS · Burned .ass" : "30 fps · Stream Copy Loop",
+      };
+    }
+
     const bgName = activeBgName();
     const ext = extOf(bgName);
     if (VIDEO_EXTS.has(ext)) {
@@ -2484,6 +2492,9 @@
         }
         if (String(o.transition || "").trim() !== "") dto.transition = String(o.transition).trim();
       }
+      if (typeof tr.beatReactive === "boolean") dto.beatReactive = tr.beatReactive;
+      if (Number(tr.trackBpm) > 0) dto.trackBpm = Number(tr.trackBpm);
+      if (Number(tr.motionSubtlety) > 0) dto.motionSubtlety = Number(tr.motionSubtlety);
       return dto;
     });
   }
@@ -2493,6 +2504,7 @@
     const info = detectRenderingPath();
     if (!info.path) return null;
 
+    const useBackdropLoop = Boolean(state.backdropLoopActive && state.backdropLoopUrl && (state.bgMode === "upload" || state.bgMode === "local"));
     const payload = {
       bgMode: state.bgMode,
       layer0Mode: state.bgMode,
@@ -2501,7 +2513,10 @@
       overlayTitles: $("overlay-toggle").checked,
       segmented: state.perTrackEnabled,
       trackMediaLayout: state.trackMediaLayout,
+      artCardPosition: effectiveMixArtCardPosition(),
+      artCardSize: effectiveMixArtCardSize(),
       trackTransition: state.trackTransition,
+      useBackdropLoop,
     };
     if (state.sessionId) {
       payload.sessionId = state.sessionId;
@@ -2525,18 +2540,26 @@
       if (thPayload.visualizerSecondary) payload.visualizerSecondary = thPayload.visualizerSecondary;
       if (thPayload.visualizerBg) payload.visualizerBg = thPayload.visualizerBg;
       payload.visualizerResolution = state.visualizerResolution;
+      payload.visualizerPosition = state.visualizerPosition;
+      payload.visualizerSize = effectiveVisualizerSize();
       payload.visualizerGlow = state.visualizerGlow;
     } else if (state.bgMode === "upload") {
-      if (!state.bgFile) return null;
-      payload.bgName = state.bgFile.name;
-      if (state.bgMeta) {
-        payload.bgMeta = state.bgMeta;
+      if (!useBackdropLoop) {
+        if (!state.bgFile) return null;
+        payload.bgName = state.bgFile.name;
+        if (state.bgMeta) {
+          payload.bgMeta = state.bgMeta;
+        }
       }
     } else if (state.bgMode === "local") {
-      if (!state.health || !state.health.localPathsAllowed) return null;
+      const localAllowed = Boolean(state.health && state.health.localPathsAllowed);
       const bgPath = $("bg-path-input").value.trim();
-      if (!bgPath) return null;
-      payload.bgPath = bgPath;
+      if (!useBackdropLoop) {
+        if (!localAllowed || !bgPath) return null;
+        payload.bgPath = bgPath;
+      } else if (localAllowed && bgPath) {
+        payload.bgPath = bgPath;
+      }
     }
     return payload;
   }

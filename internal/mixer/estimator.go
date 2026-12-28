@@ -16,21 +16,41 @@ import (
 
 var calibrationPathFn = DefaultCalibrationPath
 
+// EstimateOptions configures MixPlan.Estimate across CLI, Studio UI, MCP, and mixer.Run.
+type EstimateOptions struct {
+	BGMeta               *probe.BackgroundMeta
+	BackdropLoopPath     string
+	BackdropLoopActive   bool
+	EncoderName          string
+	EncoderCache         *EncoderCache
+	ArtProbed            bool
+	SkipFileCheck        bool
+	SkipFilterValidation bool
+	DisableAutoDiscovery bool
+	LookPath             func(string) (string, error)
+	Runner               CommandRunner
+}
+
 // EstimateRequest configures shared Mix duration estimation across CLI, UI, MCP, and mixer.Run.
 type EstimateRequest struct {
-	Config             Config
-	Tracks             []Track
-	Path               render.Path
-	BGMeta             *probe.BackgroundMeta
-	EncoderName        string
-	Segmented          bool
-	Layer0             *render.Layer0Spec
-	Segments           []render.SegmentEstimateInput
-	Manifest           *TrackMediaManifest
-	ArtProbed          bool
-	SkipFileValidation bool
-	LookPath           func(string) (string, error)
-	Runner             CommandRunner
+	Config               Config
+	Tracks               []Track
+	Path                 render.Path
+	BGMeta               *probe.BackgroundMeta
+	BackdropLoopPath     string
+	BackdropLoopActive   bool
+	EncoderName          string
+	EncoderCache         *EncoderCache
+	Segmented            bool
+	Layer0               *render.Layer0Spec
+	Segments             []render.SegmentEstimateInput
+	Manifest             *TrackMediaManifest
+	ArtProbed            bool
+	SkipFileValidation   bool
+	SkipFilterValidation bool
+	DisableAutoDiscovery bool
+	LookPath             func(string) (string, error)
+	Runner               CommandRunner
 }
 
 // EstimateTracks computes a pre-render wall-time estimate using the shared Mix Estimator model
@@ -43,39 +63,33 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 		return render.MixEstimate{}, errors.New("at least one .mp3 Track is required")
 	}
 
-	cfg := req.Config
-	manifest := req.Manifest
-	if !req.SkipFileValidation {
-		plan, err := BuildPlan(PlanInput{
-			Config:       cfg,
-			ManifestData: manifest,
-			LookPath:     req.LookPath,
-		})
-		if err != nil {
-			return render.MixEstimate{}, err
-		}
-		cfg = plan.Config
-		manifest = plan.Manifest
-		if req.Path == "" {
-			req.Path = plan.Path
-		}
-		if plan.Path == render.PathD && req.Runner != nil && (!isExecRunners(req.Runner, nil) || strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black")) {
-			if err := plan.ValidateVisualizerFilters(ctx, req.Runner, nil); err != nil {
-				return render.MixEstimate{}, err
-			}
-		}
+	plan := MixPlan{
+		Config:    req.Config,
+		Path:      req.Path,
+		Segmented: req.Segmented,
+		Manifest:  req.Manifest,
 	}
-
-	estCtx, err := buildEstimateContextWithOptions(ctx, cfg, req.Tracks, estimateContextOpts{
-		pathOverride: req.Path,
-		bgMeta:       req.BGMeta,
-		encoderName:  req.EncoderName,
-		segmented:    req.Segmented || isSegmentedConfig(cfg),
-		layer0:       req.Layer0,
-		segInputs:    req.Segments,
-		manifest:     manifest,
-		artProbed:    req.ArtProbed,
-		runner:       req.Runner,
+	if req.Layer0 != nil {
+		plan.Layer0 = *req.Layer0
+	}
+	estCtx, err := buildEstimateContextWithOptions(ctx, plan, req.Tracks, estimateContextOpts{
+		pathOverride:         req.Path,
+		bgMeta:               req.BGMeta,
+		backdropLoopPath:     req.BackdropLoopPath,
+		backdropLoopActive:   req.BackdropLoopActive,
+		encoderName:          req.EncoderName,
+		encoderCache:         req.EncoderCache,
+		segmented:            req.Segmented || isSegmentedConfig(req.Config),
+		layer0:               req.Layer0,
+		segInputs:            req.Segments,
+		manifest:             req.Manifest,
+		artProbed:            req.ArtProbed,
+		skipFileCheck:        req.SkipFileValidation,
+		skipFilterValidation: req.SkipFilterValidation,
+		disableAutoDiscovery: req.DisableAutoDiscovery,
+		lookPath:             req.LookPath,
+		runner:               req.Runner,
+		validatePlan:         !req.SkipFileValidation,
 	})
 	if err != nil {
 		return render.MixEstimate{}, err
@@ -92,27 +106,57 @@ func EstimateConfig(
 	lookPath func(string) (string, error),
 	runner CommandRunner,
 ) (render.MixEstimate, error) {
-	return EstimateTracks(ctx, EstimateRequest{
-		Config:   plan.Config,
-		Path:     plan.Path,
-		Tracks:   tracks,
+	return plan.Estimate(ctx, tracks, EstimateOptions{
 		BGMeta:   bgMeta,
-		Manifest: plan.Manifest,
 		LookPath: lookPath,
 		Runner:   runner,
 	})
 }
 
+func estimateWithPlan(ctx context.Context, plan MixPlan, tracks []Track, opts EstimateOptions) (estimateContext, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(tracks) < 1 {
+		return estimateContext{}, errors.New("at least one .mp3 Track is required")
+	}
+	return buildEstimateContextWithOptions(ctx, plan, tracks, estimateContextOpts{
+		pathOverride:         plan.Path,
+		bgMeta:               opts.BGMeta,
+		backdropLoopPath:     opts.BackdropLoopPath,
+		backdropLoopActive:   opts.BackdropLoopActive,
+		encoderName:          opts.EncoderName,
+		encoderCache:         opts.EncoderCache,
+		segmented:            plan.Segmented || isSegmentedConfig(plan.Config),
+		manifest:             plan.Manifest,
+		artProbed:            opts.ArtProbed,
+		skipFileCheck:        opts.SkipFileCheck,
+		skipFilterValidation: opts.SkipFilterValidation,
+		disableAutoDiscovery: opts.DisableAutoDiscovery,
+		lookPath:             opts.LookPath,
+		runner:               opts.Runner,
+		validatePlan:         !opts.SkipFileCheck && plan.Path == "",
+	})
+}
+
 type estimateContextOpts struct {
-	pathOverride render.Path
-	bgMeta       *probe.BackgroundMeta
-	encoderName  string
-	segmented    bool
-	layer0       *render.Layer0Spec
-	segInputs    []render.SegmentEstimateInput
-	manifest     *TrackMediaManifest
-	artProbed    bool
-	runner       CommandRunner
+	pathOverride         render.Path
+	bgMeta               *probe.BackgroundMeta
+	backdropLoopPath     string
+	backdropLoopActive   bool
+	encoderName          string
+	encoderCache         *EncoderCache
+	segmented            bool
+	layer0               *render.Layer0Spec
+	segInputs            []render.SegmentEstimateInput
+	manifest             *TrackMediaManifest
+	artProbed            bool
+	skipFileCheck        bool
+	skipFilterValidation bool
+	disableAutoDiscovery bool
+	lookPath             func(string) (string, error)
+	runner               CommandRunner
+	validatePlan         bool
 }
 
 type estimateContext struct {
@@ -123,12 +167,66 @@ type estimateContext struct {
 	cal     map[string]render.CalibrationEntry
 }
 
+func backdropLoopAppliesToPlan(cfg Config, layer0Mode render.Layer0Mode, backdropLoopPath string, backdropLoopActive bool) bool {
+	hasBackdropLoop := backdropLoopActive || backdropLoopPath != ""
+	if !hasBackdropLoop || strings.TrimSpace(cfg.Visualizer) != "" {
+		return false
+	}
+	return (layer0Mode != render.Layer0Black && layer0Mode != render.Layer0Visualizer) || backdropLoopPath != ""
+}
+
+func isVideoMediaPath(path string) bool {
+	kind, _, err := render.ClassifyBackground(path)
+	return err == nil && kind == render.BackgroundKindVideo
+}
+
 func buildEstimateContextWithOptions(
 	ctx context.Context,
-	cfg Config,
+	plan MixPlan,
 	tracks []Track,
 	opts estimateContextOpts,
 ) (estimateContext, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := plan.Config
+	manifest := opts.manifest
+	if manifest == nil {
+		manifest = plan.Manifest
+	}
+	pathKind := opts.pathOverride
+	if pathKind == "" {
+		pathKind = plan.Path
+	}
+
+	if opts.validatePlan {
+		built, err := BuildPlan(PlanInput{
+			Config:       cfg,
+			ManifestData: manifest,
+			LookPath:     opts.lookPath,
+		})
+		if err != nil {
+			return estimateContext{}, err
+		}
+		plan = built
+		cfg = built.Config
+		manifest = built.Manifest
+		if pathKind == "" {
+			pathKind = built.Path
+		}
+		opts.segmented = opts.segmented || built.Segmented || isSegmentedConfig(cfg)
+	}
+
+	backdropLoopPath := strings.TrimSpace(opts.backdropLoopPath)
+	backdropLoopApplies := backdropLoopAppliesToPlan(cfg, plan.Layer0.Mode, backdropLoopPath, opts.backdropLoopActive)
+
+	if !opts.skipFileCheck && !opts.skipFilterValidation && !backdropLoopApplies && pathKind == render.PathD && opts.runner != nil &&
+		(!isExecRunners(opts.runner, nil) || strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black")) {
+		if err := (MixPlan{Config: cfg}).ValidateVisualizerFilters(ctx, opts.runner, nil); err != nil {
+			return estimateContext{}, err
+		}
+	}
+
 	var totalAudioSec float64
 	for _, tr := range tracks {
 		totalAudioSec += tr.Duration
@@ -148,25 +246,24 @@ func buildEstimateContextWithOptions(
 		var (
 			layer0    render.Layer0Spec
 			segInputs []render.SegmentEstimateInput
-			segs      []render.TrackSegmentSpec
 		)
 		if opts.layer0 != nil && len(opts.segInputs) > 0 {
 			layer0 = *opts.layer0
-			segInputs = opts.segInputs
+			segInputs = append([]render.SegmentEstimateInput(nil), opts.segInputs...)
 		} else {
-			resolved, err := (MixPlan{Config: cfg, Manifest: opts.manifest}).ResolveSegments(ctx, tracks, ResolveSegmentsOptions{
-				ArtProbed: opts.artProbed,
-				Runner:    opts.runner,
+			resolved, err := (MixPlan{Config: cfg, Manifest: manifest}).ResolveSegments(ctx, tracks, ResolveSegmentsOptions{
+				ArtProbed:            opts.artProbed,
+				SkipFileCheck:        opts.skipFileCheck,
+				DisableAutoDiscovery: opts.disableAutoDiscovery,
+				Runner:               opts.runner,
 			})
 			if err != nil {
 				return estimateContext{}, err
 			}
 			layer0 = resolved.Layer0
-			segs = resolved.Segments
 			segInputs = resolved.Estimates
 		}
 
-		pathKind := opts.pathOverride
 		if pathKind == "" {
 			pathKind = render.PathD
 			if layer0.Mode == render.Layer0Media {
@@ -176,55 +273,48 @@ func buildEstimateContextWithOptions(
 			}
 		}
 
+		if backdropLoopApplies {
+			layer0.Mode = render.Layer0Media
+			layer0.BGKind = render.BackgroundKindVideo
+			if backdropLoopPath != "" {
+				layer0.BGPath = backdropLoopPath
+			}
+			if cfg.OverlayTitles {
+				pathKind = render.PathB
+			} else {
+				pathKind = render.PathA
+			}
+		}
+
+		if cfg.AnimateLoops {
+			if layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindImage {
+				layer0.BGKind = render.BackgroundKindVideo
+				if cfg.OverlayTitles {
+					pathKind = render.PathB
+				} else {
+					pathKind = render.PathA
+				}
+			}
+			for i := range segInputs {
+				if segInputs[i].LayerMode != render.LayerBackdrop && segInputs[i].MediaKind == render.BackgroundKindImage {
+					segInputs[i].MediaKind = render.BackgroundKindVideo
+				}
+			}
+		}
+
 		var resolvedBG probe.BackgroundMeta
 		if opts.bgMeta != nil {
 			resolvedBG = *opts.bgMeta
-		} else if opts.runner != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo {
+		} else if opts.runner != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo &&
+			strings.TrimSpace(layer0.BGPath) != "" &&
+			((!opts.skipFileCheck && isVideoMediaPath(layer0.BGPath)) || (backdropLoopPath != "" && layer0.BGPath == backdropLoopPath)) {
 			if probed, err := probe.ProbeBackgroundVisual(ctx, layer0.BGPath, opts.runner); err == nil {
 				resolvedBG = probed
 			}
 		}
 
-		var encPtr *render.EncoderInfo
-		encName := strings.TrimSpace(opts.encoderName)
-		if encName == "" {
-			encName = "libx264"
-			var uniformFPS int
-			if len(segs) > 0 {
-				uniformFPS = render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
-					Layer0:   layer0,
-					Segments: segs,
-				})
-			} else {
-				tmpSegs := make([]render.TrackSegmentSpec, len(segInputs))
-				for i, si := range segInputs {
-					tmpSegs[i] = render.TrackSegmentSpec{
-						LayerMode:     si.LayerMode,
-						MediaKind:     si.MediaKind,
-						OverlayTitles: si.OverlayTitles,
-					}
-				}
-				uniformFPS = render.ResolveSegmentedFPS(render.SegmentedRenderOptions{
-					Layer0:   layer0,
-					Segments: tmpSegs,
-				})
-			}
-			if uniformFPS > 10 && opts.runner != nil {
-				if layer0.Mode == render.Layer0Visualizer && layer0.Visualizer.Preset != "black" {
-					enc := render.DetectPathDEncoder(ctx, runtime.GOOS, layer0.Visualizer.Resolution, opts.runner)
-					encPtr = &enc
-					encName = enc.Name
-				} else {
-					enc := render.DetectEncoder(ctx, runtime.GOOS, opts.runner)
-					encPtr = &enc
-					encName = enc.Name
-				}
-			}
-		}
-
-		est := render.EstimateMix(render.EstimateInput{
+		estIn := render.EstimateInput{
 			Path:           pathKind,
-			EncoderName:    encName,
 			MixDurationSec: mixDurSec,
 			TotalAudioSec:  totalAudioSec,
 			TrackCount:     len(tracks),
@@ -233,18 +323,40 @@ func buildEstimateContextWithOptions(
 			OverlayTitles:  cfg.OverlayTitles,
 			Visualizer:     layer0.Visualizer,
 			CPUCores:       runtime.NumCPU(),
-			BG: render.BackgroundEstimateInput{
-				DurationSec: resolvedBG.DurationSec,
-				FPS:         resolvedBG.FPS,
-				Width:       resolvedBG.Width,
-				Height:      resolvedBG.Height,
-				CodecName:   resolvedBG.CodecName,
-				PixFmt:      resolvedBG.PixFmt,
-			},
-			Segmented: true,
-			Layer0:    layer0,
-			Segments:  segInputs,
-		}, cal)
+			Segmented:      true,
+			Layer0:         layer0,
+			Segments:       segInputs,
+		}
+
+		var encPtr *render.EncoderInfo
+		encName := strings.TrimSpace(opts.encoderName)
+		if encName == "" {
+			encName = "libx264"
+			uniformFPS := render.ResolveSegmentedEstimateFPS(estIn)
+			if uniformFPS > 10 && opts.runner != nil {
+				if render.EstimateUsesReactiveVisualizer(estIn) {
+					enc := opts.encoderCache.DetectPathDEncoder(ctx, layer0.Visualizer.Resolution, opts.runner)
+					encPtr = &enc
+					encName = enc.Name
+				} else {
+					enc := opts.encoderCache.DetectEncoder(ctx, opts.runner)
+					encPtr = &enc
+					encName = enc.Name
+				}
+			}
+		}
+
+		estIn.EncoderName = encName
+		estIn.BG = render.BackgroundEstimateInput{
+			DurationSec: resolvedBG.DurationSec,
+			FPS:         resolvedBG.FPS,
+			Width:       resolvedBG.Width,
+			Height:      resolvedBG.Height,
+			CodecName:   resolvedBG.CodecName,
+			PixFmt:      resolvedBG.PixFmt,
+		}
+
+		est := render.EstimateMix(estIn, cal)
 		return estimateContext{
 			est:     est,
 			enc:     encPtr,
@@ -254,7 +366,6 @@ func buildEstimateContextWithOptions(
 		}, nil
 	}
 
-	pathKind := opts.pathOverride
 	if pathKind == "" {
 		var err error
 		pathKind, err = render.SelectPath(cfg.BG, cfg.OverlayTitles)
@@ -262,12 +373,25 @@ func buildEstimateContextWithOptions(
 			pathKind = render.PathD
 		}
 	}
+	if backdropLoopApplies || (cfg.AnimateLoops && pathKind == render.PathC) {
+		if cfg.OverlayTitles {
+			pathKind = render.PathB
+		} else {
+			pathKind = render.PathA
+		}
+	}
+
+	probeBGPath := cfg.BG
+	if backdropLoopApplies && backdropLoopPath != "" {
+		probeBGPath = backdropLoopPath
+	}
 
 	var resolvedBG probe.BackgroundMeta
 	if opts.bgMeta != nil {
 		resolvedBG = *opts.bgMeta
-	} else if opts.runner != nil && strings.TrimSpace(cfg.BG) != "" && (pathKind == render.PathA || pathKind == render.PathB) {
-		if probed, err := probe.ProbeBackgroundVisual(ctx, cfg.BG, opts.runner); err == nil {
+	} else if opts.runner != nil && strings.TrimSpace(probeBGPath) != "" && (pathKind == render.PathA || pathKind == render.PathB) &&
+		((!opts.skipFileCheck && isVideoMediaPath(probeBGPath)) || (backdropLoopPath != "" && probeBGPath == backdropLoopPath)) {
+		if probed, err := probe.ProbeBackgroundVisual(ctx, probeBGPath, opts.runner); err == nil {
 			resolvedBG = probed
 		}
 	}
@@ -279,7 +403,7 @@ func buildEstimateContextWithOptions(
 		switch pathKind {
 		case render.PathB:
 			if opts.runner != nil {
-				enc := render.DetectEncoder(ctx, runtime.GOOS, opts.runner)
+				enc := opts.encoderCache.DetectEncoder(ctx, opts.runner)
 				encPtr = &enc
 				encName = enc.Name
 			}
@@ -289,7 +413,7 @@ func buildEstimateContextWithOptions(
 				preset = render.DefaultVisualizerPreset
 			}
 			if preset != "black" && opts.runner != nil {
-				enc := render.DetectPathDEncoder(ctx, runtime.GOOS, vizCfg.Resolution, opts.runner)
+				enc := opts.encoderCache.DetectPathDEncoder(ctx, vizCfg.Resolution, opts.runner)
 				encPtr = &enc
 				encName = enc.Name
 			}

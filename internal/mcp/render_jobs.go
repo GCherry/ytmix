@@ -134,45 +134,11 @@ type VerifyMixResult struct {
 	Errors            []string             `json:"errors"`
 }
 
-type renderTrackInput struct {
-	Path         string  `json:"path"`
-	FileName     string  `json:"fileName"`
-	DisplayTitle string  `json:"displayTitle"`
-	DurationSec  float64 `json:"durationSec"`
-}
-
 type startRenderArgs struct {
-	AudioDir             string               `json:"audioDir"`
-	Tracks               []renderTrackInput   `json:"tracks"`
-	BG                   string               `json:"bg"`
-	OutDir               string               `json:"outDir"`
-	Out                  string               `json:"out"`
-	Timestamps           string               `json:"timestamps"`
-	Crossfade            float64              `json:"crossfade"`
-	Normalize            bool                 `json:"normalize"`
-	OverlayTitles        bool                 `json:"overlayTitles"`
-	TitleDuration        int                  `json:"titleDuration"`
-	FontName             string               `json:"fontName"`
-	Shuffle              bool                 `json:"shuffle"`
-	Visualizer           string               `json:"visualizer"`
-	VisualizerTheme      string               `json:"visualizerTheme"`
-	VisualizerPrimary    string               `json:"visualizerPrimary"`
-	VisualizerSecondary  string               `json:"visualizerSecondary"`
-	VisualizerBG         string               `json:"visualizerBg"`
-	VisualizerResolution string               `json:"visualizerResolution"`
-	VisualizerPosition   string               `json:"visualizerPosition"`
-	VisualizerSize       string               `json:"visualizerSize"`
-	VisualizerGlow       *bool                `json:"visualizerGlow"`
-	VisualizerBrightness *int                 `json:"visualizerBrightness"`
-	FadeToBlack          string               `json:"fadeToBlack"`
-	DimTitles            bool                 `json:"dimTitles"`
-	TrackMedia           string               `json:"trackMedia"`
-	Manifest             string               `json:"manifest"`
-	TrackMediaLayout     string               `json:"trackMediaLayout"`
-	ArtCardPosition      string               `json:"artCardPosition"`
-	ArtCardSize          string               `json:"artCardSize"`
-	TrackTransition      string               `json:"trackTransition"`
-	TrackOverrides       []trackOverrideInput `json:"trackOverrides"`
+	mixArgs
+	OutDir     string `json:"outDir"`
+	Out        string `json:"out"`
+	Timestamps string `json:"timestamps"`
 }
 
 type jobIDArgs struct {
@@ -274,145 +240,21 @@ func (m *RenderJobManager) Close() {
 }
 
 func startRenderToolDefinition() Tool {
-	props := map[string]any{
-		"audioDir": map[string]any{
-			"type":        "string",
-			"description": "Directory containing input .mp3 Tracks (mutually exclusive with tracks).",
-		},
-		"tracks": map[string]any{
-			"type":        "array",
-			"description": "Explicit ordered list of .mp3 Tracks (mutually exclusive with audioDir). Preserves Track order and Display Title overrides without modifying files on disk.",
-			"minItems":    1,
-			"items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{
-						"type":        "string",
-						"description": "Local path to the .mp3 Track file.",
-					},
-					"fileName": map[string]any{
-						"type":        "string",
-						"description": "Optional filename used for fallback Display Title derivation.",
-					},
-					"displayTitle": map[string]any{
-						"type":        "string",
-						"description": "Optional Display Title override for Chapter Timestamps and burned .ass Title Overlays.",
-					},
-					"durationSec": map[string]any{
-						"type":             "number",
-						"description":      "Optional Track duration in seconds (> 0). Probed via ffprobe when omitted.",
-						"exclusiveMinimum": 0,
-					},
-				},
-				"required":             []string{"path"},
-				"additionalProperties": false,
-			},
-		},
-		"bg": map[string]any{
-			"type":        "string",
-			"description": "Optional Background Visual path (.jpg, .jpeg, .png, .webp, .mp4, .mov, .gif). Omit to use Path D Auto Visualizer.",
-		},
-		"outDir": map[string]any{
-			"type":        "string",
-			"description": "Optional directory where relative out and timestamps paths are written.",
-		},
-		"out": map[string]any{
-			"type":        "string",
-			"description": "Output .mp4 video path (default output.mp4).",
-			"default":     "output.mp4",
-		},
-		"timestamps": map[string]any{
-			"type":        "string",
-			"description": "Output Chapter Timestamps file path (default timestamps.txt).",
-			"default":     "timestamps.txt",
-		},
-		"crossfade": map[string]any{
-			"type":        "number",
-			"description": "Crossfade duration in seconds between Tracks (default 0).",
-			"default":     0,
-			"minimum":     0,
-		},
-		"normalize": map[string]any{
-			"type":        "boolean",
-			"description": "Normalize each Track to -14 LUFS before merging.",
-			"default":     false,
-		},
-		"overlayTitles": map[string]any{
-			"type":        "boolean",
-			"description": "Burn Display Titles into the bottom-left corner via .ass Title Overlays.",
-			"default":     false,
-		},
-		"titleDuration": map[string]any{
-			"type":        "integer",
-			"description": "Seconds to display each Title Overlay (0 = full Track).",
-			"default":     0,
-			"minimum":     0,
-		},
-		"fontName": map[string]any{
-			"type":        "string",
-			"description": "Font family name for .ass Title Overlays (default Arial).",
-			"default":     "Arial",
-		},
-		"shuffle": map[string]any{
-			"type":        "boolean",
-			"description": "Randomize discovered audioDir Track order.",
-			"default":     false,
-		},
-		"visualizer": map[string]any{
-			"type":        "string",
-			"description": "Path D Auto Visualizer preset ID when bg is omitted (default bars).",
-		},
-		"visualizerTheme": map[string]any{
-			"type":        "string",
-			"description": "Path D Color Theme ID (default studio-mint).",
-		},
-		"visualizerPrimary": map[string]any{
-			"type":        "string",
-			"description": "Optional custom Path D primary hex color (e.g. #3EE6B5) overriding visualizerTheme.",
-		},
-		"visualizerSecondary": map[string]any{
-			"type":        "string",
-			"description": "Optional custom Path D secondary hex color (e.g. #E8BE5A) overriding visualizerTheme.",
-		},
-		"visualizerBg": map[string]any{
-			"type":        "string",
-			"description": "Optional custom Path D background hex color (e.g. #0B0C0D) overriding visualizerTheme.",
-		},
-		"visualizerResolution": map[string]any{
-			"type":        "string",
-			"description": "Path D output resolution (1080p, 1440p, 4k; default 1080p).",
-		},
-		"visualizerPosition": map[string]any{
-			"type":        "string",
-			"description": "Path D visualizer placement (center, bottom, top, bottom-left, bottom-right; default center).",
-		},
-		"visualizerSize": map[string]any{
-			"type":        "string",
-			"description": "Path D visualizer size preset (full, large, medium, small, compact-bar) or custom WxH (e.g. 1200x260; default full).",
-		},
-		"visualizerGlow": map[string]any{
-			"type":        "boolean",
-			"description": "Apply subtle glow blur on Path D Auto Visualizer presets (default true).",
-			"default":     true,
-		},
-		"visualizerBrightness": map[string]any{
-			"type":        "integer",
-			"description": "Global Path D visualizer brightness percentage in 10..100 (default 100).",
-			"default":     100,
-			"minimum":     10,
-			"maximum":     100,
-		},
-		"fadeToBlack": map[string]any{
-			"type":        "string",
-			"description": "Go duration string (e.g. \"15m\") to fade Path D video and titles to #000000 black (0 disables).",
-		},
-		"dimTitles": map[string]any{
-			"type":        "boolean",
-			"description": "Use low-luminance translucent warm-gray ASS styling for Title Overlays.",
-			"default":     false,
-		},
+	props := buildMixInputSchemaProperties(true)
+	props["outDir"] = map[string]any{
+		"type":        "string",
+		"description": "Optional directory where relative out and timestamps paths are written.",
 	}
-	addTrackMediaSchemaProperties(props)
+	props["out"] = map[string]any{
+		"type":        "string",
+		"description": "Output .mp4 video path (default output.mp4).",
+		"default":     "output.mp4",
+	}
+	props["timestamps"] = map[string]any{
+		"type":        "string",
+		"description": "Output Chapter Timestamps file path (default timestamps.txt).",
+		"default":     "timestamps.txt",
+	}
 	return Tool{
 		Name:        "start_render",
 		Description: "Pre-flight a Mix configuration (including optional per-Track media, Dual-Layer overrides, or manifest) and start an asynchronous 5-step Mix render in the background, returning a jobId, Rendering Path, MixEstimate, and live MCP resource URIs immediately without blocking on FFmpeg.",
@@ -608,85 +450,6 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func resolveRenderTracks(ctx context.Context, inputs []renderTrackInput, deps RenderDeps, hasFFprobe bool) ([]probe.Track, error) {
-	tracks := make([]probe.Track, len(inputs))
-	type pendingProbe struct {
-		index           int
-		hasCustomTitle  bool
-		customTitle     string
-		namedTrackInput probe.NamedTrackFile
-	}
-	var pending []pendingProbe
-
-	for i, item := range inputs {
-		if math.IsNaN(item.DurationSec) || math.IsInf(item.DurationSec, 0) || item.DurationSec < 0 {
-			return nil, InvalidParamsError(fmt.Sprintf("tracks[%d].durationSec must be a finite number >= 0", i))
-		}
-		trackPath := strings.TrimSpace(item.Path)
-		if trackPath == "" {
-			return nil, InvalidParamsError(fmt.Sprintf("tracks[%d].path is required", i))
-		}
-		if err := probe.ValidateTrackFile(trackPath); err != nil {
-			return nil, fmt.Errorf("tracks[%d]: %w", i, err)
-		}
-
-		fileName := strings.TrimSpace(item.FileName)
-		if fileName == "" {
-			fileName = filepath.Base(trackPath)
-		}
-		displayTitle := strings.TrimSpace(item.DisplayTitle)
-
-		if item.DurationSec == 0 {
-			pending = append(pending, pendingProbe{
-				index:          i,
-				hasCustomTitle: displayTitle != "",
-				customTitle:    displayTitle,
-				namedTrackInput: probe.NamedTrackFile{
-					Path:     trackPath,
-					FileName: fileName,
-				},
-			})
-			continue
-		}
-
-		if displayTitle == "" {
-			displayTitle = probe.ResolveDisplayTitle("", fileName)
-		}
-		tracks[i] = probe.Track{
-			Path:         trackPath,
-			FileName:     fileName,
-			Duration:     item.DurationSec,
-			DisplayTitle: displayTitle,
-		}
-	}
-
-	if len(pending) > 0 {
-		if deps.LookPath != nil && !hasFFprobe {
-			return nil, errors.New(`required binary "ffprobe" not found on PATH`)
-		}
-		if deps.Runner == nil {
-			return nil, errors.New("ffprobe runner is required when explicit tracks omit durationSec")
-		}
-		namedFiles := make([]probe.NamedTrackFile, len(pending))
-		for i, p := range pending {
-			namedFiles[i] = p.namedTrackInput
-		}
-		probed, err := probe.ProbeNamedTrackFiles(ctx, namedFiles, deps.Runner)
-		if err != nil {
-			return nil, err
-		}
-		for i, p := range pending {
-			tr := probed[i]
-			if p.hasCustomTitle {
-				tr.DisplayTitle = p.customTitle
-			}
-			tracks[p.index] = tr
-		}
-	}
-
-	return tracks, nil
-}
-
 func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawMessage) (CallToolResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return CallToolResult{}, ctx.Err()
@@ -697,68 +460,17 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 		return CallToolResult{}, err
 	}
 
-	audioDir := strings.TrimSpace(in.AudioDir)
-	hasAudioDir := audioDir != ""
-	hasTracks := len(in.Tracks) > 0
-	if hasAudioDir && (hasTracks || in.Tracks != nil) {
-		return CallToolResult{}, InvalidParamsError("audioDir and tracks are mutually exclusive; provide only one")
-	}
-	if !hasAudioDir && !hasTracks {
-		if in.Tracks != nil {
-			return CallToolResult{}, InvalidParamsError("tracks must contain at least one Track")
-		}
-		return CallToolResult{}, InvalidParamsError("either audioDir or tracks is required")
-	}
-
-	if math.IsNaN(in.Crossfade) || math.IsInf(in.Crossfade, 0) || in.Crossfade < 0 {
-		return CallToolResult{}, InvalidParamsError("crossfade must be a finite number >= 0")
-	}
-	if in.TitleDuration < 0 {
-		return CallToolResult{}, InvalidParamsError("titleDuration must be >= 0")
-	}
-
-	resolvedOverrides, err := resolveTrackOverrides(in.TrackOverrides, in.VisualizerResolution)
-	if err != nil {
+	if err := validateMixArgs(in.mixArgs); err != nil {
 		return CallToolResult{}, err
 	}
 
 	lookPath := safeLookPathFunc(m.deps.LookPath)
-	plan, err := mixer.BuildPlan(mixer.PlanInput{
-		Config: mixer.Config{
-			AudioDir:             audioDir,
-			BG:                   strings.TrimSpace(in.BG),
-			OutDir:               strings.TrimSpace(in.OutDir),
-			Out:                  strings.TrimSpace(in.Out),
-			Timestamps:           strings.TrimSpace(in.Timestamps),
-			Crossfade:            in.Crossfade,
-			Normalize:            in.Normalize,
-			OverlayTitles:        in.OverlayTitles,
-			TitleDuration:        in.TitleDuration,
-			FontName:             in.FontName,
-			Shuffle:              in.Shuffle,
-			Visualizer:           strings.TrimSpace(in.Visualizer),
-			VisualizerTheme:      in.VisualizerTheme,
-			VisualizerPrimary:    in.VisualizerPrimary,
-			VisualizerSecondary:  in.VisualizerSecondary,
-			VisualizerBG:         in.VisualizerBG,
-			VisualizerResolution: in.VisualizerResolution,
-			VisualizerPosition:   in.VisualizerPosition,
-			VisualizerSize:       in.VisualizerSize,
-			DimTitles:            in.DimTitles,
-			TrackMedia:           in.TrackMedia,
-			TrackMediaLayout:     in.TrackMediaLayout,
-			ArtCardPosition:      strings.TrimSpace(in.ArtCardPosition),
-			ArtCardSize:          strings.TrimSpace(in.ArtCardSize),
-			TrackTransition:      in.TrackTransition,
-			TrackOverrides:       resolvedOverrides,
-		},
-		VisualizerGlow:        in.VisualizerGlow,
-		DefaultVisualizerGlow: true,
-		VisualizerBrightness:  in.VisualizerBrightness,
-		FadeToBlackRaw:        in.FadeToBlack,
-		Manifest:              in.Manifest,
-		LookPath:              lookPath,
-	})
+	planInput, err := buildMixPlanInput(in.mixArgs, in.OutDir, in.Out, in.Timestamps, lookPath, false)
+	if err != nil {
+		return CallToolResult{}, err
+	}
+
+	plan, err := mixer.BuildPlan(planInput)
 	if err != nil {
 		return mapBuildPlanError(err)
 	}
@@ -776,28 +488,22 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	}
 
 	hasFFprobe := lookPathAvailable(lookPath, "ffprobe")
-	var tracks []probe.Track
-	useExplicitTracks := !hasAudioDir
-	if hasAudioDir {
-		info, statErr := os.Stat(audioDir)
-		if statErr != nil {
-			return ErrorToolResult(fmt.Sprintf("cannot access audioDir %q: %v", audioDir, statErr)), nil
-		}
-		if !info.IsDir() {
-			return ErrorToolResult(fmt.Sprintf("audioDir %q is not a directory", audioDir)), nil
-		}
-		tracks, err = probe.ProbeTracks(ctx, audioDir, preparedCfg.Shuffle, nil, m.deps.Runner)
-		if err != nil {
-			return mapToolError(err)
-		}
-	} else {
-		tracks, err = resolveRenderTracks(ctx, in.Tracks, m.deps, hasFFprobe)
-		if err != nil {
-			return mapToolError(err)
-		}
+	useExplicitTracks := strings.TrimSpace(in.AudioDir) == ""
+	tracks, err := resolveMixTracks(ctx, in.mixArgs, resolveMixTracksOptions{
+		RequirePath: true,
+		LookPath:    lookPath,
+		Runner:      m.deps.Runner,
+		HasFFprobe:  hasFFprobe,
+	})
+	if err != nil {
+		return mapToolError(err)
 	}
 
-	est, err := plan.Estimate(ctx, tracks, nil, lookPath, m.deps.Runner)
+	est, err := plan.Estimate(ctx, tracks, mixer.EstimateOptions{
+		SkipFilterValidation: true,
+		LookPath:             lookPath,
+		Runner:               m.deps.Runner,
+	})
 	if err != nil {
 		return mapToolError(err)
 	}

@@ -3,9 +3,14 @@ package mixer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,4 +269,222 @@ func TestEstimateTracksSharedEntrypoint(t *testing.T) {
 	if est.Path != render.PathD || est.EncoderName != "h264_nvenc" || est.PointSec <= 0 {
 		t.Fatalf("unexpected EstimateTracks result: %+v", est)
 	}
+}
+
+func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
+	var probes atomic.Int32
+	runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		probes.Add(1)
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "-q:v 80") {
+			return nil, errors.New("intel mac: -q:v unsupported")
+		}
+		return nil, nil
+	}
+
+	cache := NewEncoderCache(context.Background(), "darwin")
+
+	// Sequential calls across resolutions must each return ADR-0003 resolution-scaled VideoToolbox bitrates.
+	wantBitrates := []struct {
+		res     string
+		bitrate string
+	}{
+		{render.Resolution1080p, "16000k"},
+		{render.Resolution1440p, "24000k"},
+		{render.Resolution4K, "36000k"},
+	}
+	for _, tc := range wantBitrates {
+		info := cache.DetectPathDEncoder(context.Background(), tc.res, runner)
+		if info.Name != "h264_videotoolbox" {
+			t.Fatalf("res=%s: encoder=%q, want h264_videotoolbox", tc.res, info.Name)
+		}
+		if !slices.Contains(info.Args, tc.bitrate) {
+			t.Fatalf("res=%s: args=%v missing bitrate %s", tc.res, info.Args, tc.bitrate)
+		}
+		// Mutating returned Args must not corrupt cached entry.
+		info.Args[0] = "MUTATED"
+		again := cache.DetectPathDEncoder(context.Background(), tc.res, runner)
+		if again.Args[0] == "MUTATED" {
+			t.Fatalf("res=%s: cached Args slice was not cloned", tc.res)
+		}
+	}
+	// Each resolution probes twice (-q:v 80 failure + plain videotoolbox success) = 6 total calls.
+	if got := probes.Load(); got != 6 {
+		t.Fatalf("expected 6 probe calls across 3 resolutions, got %d", got)
+	}
+
+	// Concurrent callers on a fresh cache coalesce per resolution key (1 probe pair per key).
+	probes.Store(0)
+	raceCache := NewEncoderCache(context.Background(), "darwin")
+	var wg sync.WaitGroup
+	for range 8 {
+		for _, tc := range wantBitrates {
+			wg.Add(1)
+			go func(res, bitrate string) {
+				defer wg.Done()
+				info := raceCache.DetectPathDEncoder(context.Background(), res, runner)
+				if !slices.Contains(info.Args, bitrate) {
+					t.Errorf("concurrent res=%s: args=%v missing bitrate %s", res, info.Args, bitrate)
+				}
+			}(tc.res, tc.bitrate)
+		}
+	}
+	wg.Wait()
+	if got := probes.Load(); got != 6 {
+		t.Fatalf("expected coalesced concurrent calls to run 6 probes total, got %d", got)
+	}
+
+	// Cancelled context must not poison cache.
+	probes.Store(0)
+	cancelCache := &EncoderCache{
+		goos:     "darwin",
+		cached:   make(map[string]render.EncoderInfo, 4),
+		inFlight: make(map[string]*encoderProbeCall, 4),
+	}
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gotCancelled := cancelCache.DetectPathDEncoder(cancelledCtx, render.Resolution4K, runner)
+	if gotCancelled.Name != "libx264" {
+		t.Fatalf("expected libx264 on cancelled ctx, got %q", gotCancelled.Name)
+	}
+	gotHealthy := cancelCache.DetectPathDEncoder(context.Background(), render.Resolution4K, runner)
+	if gotHealthy.Name != "h264_videotoolbox" || !slices.Contains(gotHealthy.Args, "36000k") {
+		t.Fatalf("expected cancelled probe not to poison cache, got %+v", gotHealthy)
+	}
+}
+
+func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
+	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+	tmp := t.TempDir()
+	coverPNG := filepath.Join(tmp, "cover.png")
+	loopMP4 := filepath.Join(tmp, "backdrop_loop.mp4")
+	for _, p := range []string{coverPNG, loopMP4} {
+		if err := os.WriteFile(p, []byte("media"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracks := []Track{
+		{Duration: 120, DisplayTitle: "One"},
+		{Duration: 180, DisplayTitle: "Two"},
+	}
+
+	var bgProbed int
+	var hwEncProbed bool
+	runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		joined := strings.Join(args, " ")
+		if name == "ffprobe" {
+			bgProbed++
+			return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
+		}
+		if name == "ffmpeg" && strings.Contains(joined, "h264_") {
+			hwEncProbed = true
+			return nil, errors.New("no hwaccel")
+		}
+		return nil, nil
+	}
+
+	t.Run("Backdrop Seamless Loop upgrades Path C to Path A/B and probes loop mp4", func(t *testing.T) {
+		planC, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, OverlayTitles: false}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if planC.Path != render.PathC {
+			t.Fatalf("want Path C before backdrop loop, got %q", planC.Path)
+		}
+		bgProbed = 0
+		estA, err := planC.Estimate(context.Background(), tracks, EstimateOptions{
+			BackdropLoopPath:   loopMP4,
+			BackdropLoopActive: true,
+			LookPath:           okLookPath,
+			Runner:             runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if estA.Path != render.PathA || bgProbed != 1 || estA.LoopDurationSec != 6.0 || estA.LoopFPS != 30 {
+			t.Fatalf("unexpected Backdrop Loop Path A estimate: est=%+v bgProbed=%d", estA, bgProbed)
+		}
+
+		planCTitles, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, OverlayTitles: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estB, err := planCTitles.Estimate(context.Background(), tracks, EstimateOptions{
+			BackdropLoopPath:   loopMP4,
+			BackdropLoopActive: true,
+			LookPath:           okLookPath,
+			Runner:             runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if estB.Path != render.PathB {
+			t.Fatalf("expected Path B when OverlayTitles + BackdropLoopActive, got %+v", estB)
+		}
+	})
+
+	t.Run("Backdrop Seamless Loop promotes segmented Layer 0 to 30 fps video", func(t *testing.T) {
+		planSeg, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, Segmented: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estStatic, err := planSeg.Estimate(context.Background(), tracks, EstimateOptions{
+			SkipFileCheck: true,
+			LookPath:      okLookPath,
+			Runner:        runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estLoop, err := planSeg.Estimate(context.Background(), tracks, EstimateOptions{
+			BackdropLoopPath:   loopMP4,
+			BackdropLoopActive: true,
+			LookPath:           okLookPath,
+			Runner:             runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if estLoop.Path != render.PathA || estLoop.VideoSec <= estStatic.VideoSec*1.5 {
+			t.Fatalf("expected segmented backdrop loop Path A video estimate (%.2fs) >> static (%.2fs)", estLoop.VideoSec, estStatic.VideoSec)
+		}
+	})
+
+	t.Run("BeatReactive promotes segmented Mix to 30 fps and triggers encoder probe", func(t *testing.T) {
+		hwEncProbed = false
+		planStatic, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, Segmented: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estStatic, err := planStatic.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Runner: runner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		planBeat, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, BeatReactive: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estBeat, err := planBeat.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Runner: runner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !estBeat.Segmented || !hwEncProbed || estBeat.VideoSec <= estStatic.VideoSec*1.5 {
+			t.Fatalf("expected BeatReactive segmented 30fps + encoder probe: estBeat=%+v estStatic=%+v hwEncProbed=%v", estBeat, estStatic, hwEncProbed)
+		}
+	})
+
+	t.Run("AnimateLoops upgrades non-segmented Path C to Path A/B without probing static image", func(t *testing.T) {
+		bgProbed = 0
+		planAnim, err := BuildPlan(PlanInput{Config: Config{BG: coverPNG, AnimateLoops: true}, LookPath: okLookPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estAnim, err := planAnim.Estimate(context.Background(), tracks, EstimateOptions{LookPath: okLookPath, Runner: runner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if estAnim.Path != render.PathA || bgProbed != 0 {
+			t.Fatalf("expected AnimateLoops Path C -> Path A without probing png, got est=%+v bgProbed=%d", estAnim, bgProbed)
+		}
+	})
 }

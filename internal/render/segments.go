@@ -199,54 +199,29 @@ func normalizeLayer0Mode(mode Layer0Mode) Layer0Mode {
 	return norm
 }
 
-type segmentedFPSItem struct {
-	OverlayTitles  bool
-	LayerMode      TrackLayerMode
-	MediaKind      BackgroundKind
-	BeatReactive   bool
-	HasReactiveViz bool
+func isReactiveVisualizerConfig(cfg *VisualizerConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	preset := strings.ToLower(strings.TrimSpace(cfg.Preset))
+	if preset == "" {
+		preset = DefaultVisualizerPreset
+	}
+	return preset != "black"
 }
 
-func resolveUniformSegmentedFPS(layer0 Layer0Spec, l0BGKind BackgroundKind, defaultOverlayTitles bool, items []segmentedFPSItem) int {
-	l0Mode := normalizeLayer0Mode(layer0.Mode)
-	l0VizPreset := strings.ToLower(strings.TrimSpace(layer0.Visualizer.Preset))
-	if l0VizPreset == "" {
-		l0VizPreset = DefaultVisualizerPreset
+// SegmentedUsesReactiveVisualizer reports whether Layer 0 or any segment renders an audio-reactive
+// Auto Visualizer preset (any preset other than "black").
+func SegmentedUsesReactiveVisualizer(layer0 Layer0Spec, segments []TrackSegmentSpec) bool {
+	if normalizeLayer0Mode(layer0.Mode) == Layer0Visualizer && isReactiveVisualizerConfig(&layer0.Visualizer) {
+		return true
 	}
-	l0IsVideo := (l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo) || layer0.BeatReactive
-	l0IsReactiveViz := l0Mode == Layer0Visualizer && l0VizPreset != "black"
-
-	anyTitles := defaultOverlayTitles
-	for _, item := range items {
-		if item.OverlayTitles {
-			anyTitles = true
-		}
-		if item.BeatReactive || item.HasReactiveViz {
-			return 30
-		}
-		layerMode, err := ValidateTrackLayerMode(item.LayerMode)
-		if err != nil {
-			layerMode = LayerBackdrop
-		}
-		switch layerMode {
-		case LayerFullscreen:
-			if item.MediaKind == BackgroundKindVideo {
-				return 30
-			}
-		case LayerArtCard:
-			if item.MediaKind == BackgroundKindVideo || l0IsVideo || l0IsReactiveViz {
-				return 30
-			}
-		case LayerBackdrop:
-			if l0IsVideo || l0IsReactiveViz {
-				return 30
-			}
+	for _, seg := range segments {
+		if isReactiveVisualizerConfig(seg.Visualizer) {
+			return true
 		}
 	}
-	if anyTitles {
-		return 10
-	}
-	return 2
+	return false
 }
 
 // ResolveAutoTrackLayerMode returns the default Layer 1 mode for auto-discovered media:
@@ -265,26 +240,43 @@ func ResolveAutoTrackLayerMode(isEmbeddedID3 bool, width, height int) TrackLayer
 // 30 fps if any segment effectively renders a video loop, beat-reactive motion, or audio-reactive Auto Visualizer,
 // 10 fps if all segments are static/black and any has Title Overlays enabled, or 2 fps otherwise.
 func ResolveSegmentedFPS(opts SegmentedRenderOptions) int {
+	l0Mode := normalizeLayer0Mode(opts.Layer0.Mode)
 	l0BGKind := resolveMediaKind(opts.Layer0.BGPath, opts.Layer0.BGKind)
-	items := make([]segmentedFPSItem, len(opts.Segments))
-	for i, seg := range opts.Segments {
-		hasReactiveViz := false
-		if seg.Visualizer != nil {
-			p := strings.ToLower(strings.TrimSpace(seg.Visualizer.Preset))
-			if p == "" {
-				p = DefaultVisualizerPreset
-			}
-			hasReactiveViz = p != "black"
+	l0IsVideo := (l0Mode == Layer0Media && l0BGKind == BackgroundKindVideo) || opts.Layer0.BeatReactive
+	l0IsReactiveViz := l0Mode == Layer0Visualizer && isReactiveVisualizerConfig(&opts.Layer0.Visualizer)
+
+	anyTitles := false
+	for _, seg := range opts.Segments {
+		if seg.OverlayTitles {
+			anyTitles = true
 		}
-		items[i] = segmentedFPSItem{
-			OverlayTitles:  seg.OverlayTitles,
-			LayerMode:      seg.LayerMode,
-			MediaKind:      resolveMediaKind(seg.MediaPath, seg.MediaKind),
-			BeatReactive:   seg.BeatReactive,
-			HasReactiveViz: hasReactiveViz,
+		if seg.BeatReactive || isReactiveVisualizerConfig(seg.Visualizer) {
+			return 30
+		}
+		layerMode, err := ValidateTrackLayerMode(seg.LayerMode)
+		if err != nil {
+			layerMode = LayerBackdrop
+		}
+		mediaKind := resolveMediaKind(seg.MediaPath, seg.MediaKind)
+		switch layerMode {
+		case LayerFullscreen:
+			if mediaKind == BackgroundKindVideo {
+				return 30
+			}
+		case LayerArtCard:
+			if mediaKind == BackgroundKindVideo || l0IsVideo || l0IsReactiveViz {
+				return 30
+			}
+		case LayerBackdrop:
+			if l0IsVideo || l0IsReactiveViz {
+				return 30
+			}
 		}
 	}
-	return resolveUniformSegmentedFPS(opts.Layer0, l0BGKind, false, items)
+	if anyTitles {
+		return 10
+	}
+	return 2
 }
 
 // ResolveSegmentedDimensions returns the uniform output width and height for a segmented Mix.
@@ -705,21 +697,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	fps := ResolveSegmentedFPS(normOpts)
 	width, height := ResolveSegmentedDimensions(normOpts)
 
-	anyReactiveViz := layer0.Mode == Layer0Visualizer && layer0.Visualizer.Preset != "black"
-	if !anyReactiveViz {
-		for _, seg := range opts.Segments {
-			if seg.Visualizer != nil {
-				p := strings.ToLower(strings.TrimSpace(seg.Visualizer.Preset))
-				if p == "" {
-					p = DefaultVisualizerPreset
-				}
-				if p != "black" {
-					anyReactiveViz = true
-					break
-				}
-			}
-		}
-	}
+	anyReactiveViz := SegmentedUsesReactiveVisualizer(layer0, opts.Segments)
 
 	var encoderArgs []string
 	if opts.Encoder != nil && len(opts.Encoder.Args) > 0 {

@@ -1087,3 +1087,139 @@ func TestPlanMixTrackMedia(t *testing.T) {
 		}
 	})
 }
+
+func TestPlanMixAndStartRenderSchemaParityAndNewFlags(t *testing.T) {
+	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+	allFiltersOutput := []byte("Filters:\n .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n .. showwaves A->V w\n .. scale V->V s\n")
+	stubRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
+			return allFiltersOutput, nil
+		}
+		return nil, errors.New("no hwaccel")
+	}
+	RegisterPlanTools(reg, PlanDeps{LookPath: okLookPath, Runner: stubRunner})
+	mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Runner: stubRunner})
+	defer mgr.Close()
+
+	// 1. Verify exact schema key parity between plan_mix and start_render.
+	listResp := reg.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	var env struct {
+		Result struct {
+			Tools []Tool `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listResp, &env); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	propsByTool := make(map[string]map[string]any, 2)
+	for _, tool := range env.Result.Tools {
+		if tool.Name == "plan_mix" || tool.Name == "start_render" {
+			schema, ok := tool.InputSchema.(map[string]any)
+			if !ok {
+				t.Fatalf("unexpected schema type for %s: %T", tool.Name, tool.InputSchema)
+			}
+			props, ok := schema["properties"].(map[string]any)
+			if !ok {
+				t.Fatalf("unexpected properties type for %s: %T", tool.Name, schema["properties"])
+			}
+			propsByTool[tool.Name] = props
+		}
+	}
+	planProps := propsByTool["plan_mix"]
+	startProps := propsByTool["start_render"]
+	if planProps == nil || startProps == nil {
+		t.Fatalf("expected both plan_mix and start_render in tools/list")
+	}
+	for _, key := range []string{"visualizerPosition", "visualizerSize", "animateLoops", "beatReactive", "motionSubtlety"} {
+		if _, ok := planProps[key]; !ok {
+			t.Fatalf("plan_mix schema missing %q", key)
+		}
+		if _, ok := startProps[key]; !ok {
+			t.Fatalf("start_render schema missing %q", key)
+		}
+	}
+	for k, v := range planProps {
+		sv, ok := startProps[k]
+		if !ok {
+			t.Fatalf("start_render missing shared key %q present on plan_mix", k)
+		}
+		if k == "tracks" {
+			continue
+		}
+		pb, _ := json.Marshal(v)
+		sb, _ := json.Marshal(sv)
+		if string(pb) != string(sb) {
+			t.Fatalf("schema drift for key %q: plan_mix=%s start_render=%s", k, pb, sb)
+		}
+	}
+	allowedStartOnly := map[string]bool{"outDir": true, "out": true, "timestamps": true}
+	for k := range startProps {
+		if _, ok := planProps[k]; !ok && !allowedStartOnly[k] {
+			t.Fatalf("unexpected start_render-only schema key %q", k)
+		}
+	}
+
+	// 2. plan_mix accepts valid visualizerPosition/visualizerSize and rejects invalid ones with -32602.
+	resOK, rpcErr, rawOK := callToolRPC(t, reg, "plan_mix", map[string]any{
+		"tracks":             []map[string]any{{"fileName": "01.mp3", "durationSec": 60}},
+		"visualizer":         "bars",
+		"visualizerPosition": "bottom",
+		"visualizerSize":     "compact-bar",
+	})
+	if rpcErr != nil || resOK.IsError {
+		t.Fatalf("plan_mix valid position/size failed: rpcErr=%v res=%+v raw=%s", rpcErr, resOK, rawOK)
+	}
+	for _, bad := range []map[string]any{
+		{"tracks": []map[string]any{{"fileName": "01.mp3", "durationSec": 60}}, "visualizer": "bars", "visualizerPosition": "nowhere"},
+		{"tracks": []map[string]any{{"fileName": "01.mp3", "durationSec": 60}}, "visualizer": "bars", "visualizerSize": "giant"},
+		{"tracks": []map[string]any{{"fileName": "01.mp3", "durationSec": 60}}, "motionSubtlety": -1},
+		{"tracks": []map[string]any{{"fileName": "01.mp3", "durationSec": 60}}, "motionSubtlety": 101},
+	} {
+		if _, rpcErr, raw := callToolRPC(t, reg, "plan_mix", bad); rpcErr == nil || rpcErr.Code != ErrCodeInvalidParams {
+			t.Fatalf("expected -32602 for %+v, got rpcErr=%v raw=%s", bad, rpcErr, raw)
+		}
+	}
+
+	// 3. plan_mix with beatReactive promotes static image to segmented 30 fps (> static 2 fps);
+	//    animateLoops upgrades Path C to Path A.
+	dir := t.TempDir()
+	coverPNG := filepath.Join(dir, "cover.png")
+	if err := os.WriteFile(coverPNG, []byte("png"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	resStatic, rpcErr, _ := callToolRPC(t, reg, "plan_mix", map[string]any{
+		"tracks": []map[string]any{{"fileName": "01.mp3", "durationSec": 120}},
+		"bg":     coverPNG,
+	})
+	if rpcErr != nil || resStatic.IsError {
+		t.Fatalf("plan_mix static failed: %v %+v", rpcErr, resStatic)
+	}
+	resBeat, rpcErr, rawBeat := callToolRPC(t, reg, "plan_mix", map[string]any{
+		"tracks":         []map[string]any{{"fileName": "01.mp3", "durationSec": 120}},
+		"bg":             coverPNG,
+		"beatReactive":   true,
+		"motionSubtlety": 55,
+	})
+	if rpcErr != nil || resBeat.IsError {
+		t.Fatalf("plan_mix beatReactive failed: rpcErr=%v res=%+v raw=%s", rpcErr, resBeat, rawBeat)
+	}
+	resAnim, rpcErr, rawAnim := callToolRPC(t, reg, "plan_mix", map[string]any{
+		"tracks":       []map[string]any{{"fileName": "01.mp3", "durationSec": 120}},
+		"bg":           coverPNG,
+		"animateLoops": true,
+	})
+	if rpcErr != nil || resAnim.IsError {
+		t.Fatalf("plan_mix animateLoops failed: rpcErr=%v res=%+v raw=%s", rpcErr, resAnim, rawAnim)
+	}
+	var gotStatic, gotBeat, gotAnim PlanMixResult
+	_ = json.Unmarshal([]byte(resStatic.Content[0].Text), &gotStatic)
+	_ = json.Unmarshal([]byte(resBeat.Content[0].Text), &gotBeat)
+	_ = json.Unmarshal([]byte(resAnim.Content[0].Text), &gotAnim)
+	if !gotBeat.Segmented || gotBeat.Estimate.VideoSec <= gotStatic.Estimate.VideoSec*1.5 {
+		t.Fatalf("expected beatReactive segmented 30fps (%+v) >> static (%+v)", gotBeat, gotStatic)
+	}
+	if gotAnim.RenderingPath != "Path A" || gotAnim.Estimate.Path != "Path A" {
+		t.Fatalf("expected animateLoops Path C -> Path A, got %+v", gotAnim)
+	}
+}

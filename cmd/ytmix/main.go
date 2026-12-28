@@ -363,7 +363,12 @@ func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath 
 	if err != nil {
 		return err
 	}
-	est, err := built.Estimate(ctx, tracks, nil, lookPath, runner)
+	est, err := built.Estimate(ctx, tracks, mixer.EstimateOptions{
+		ArtProbed:            built.Segmented,
+		SkipFilterValidation: true,
+		LookPath:             lookPath,
+		Runner:               runner,
+	})
 	if err != nil {
 		return err
 	}

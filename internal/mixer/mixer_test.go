@@ -2012,7 +2012,7 @@ func TestCanonicalOverrideManifestAndSinglePassMixPlan(t *testing.T) {
 			t.Fatalf("expected per-Track overlay/beat-reactive overrides applied, got %+v", seg)
 		}
 		okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
-		if _, err := plan.Estimate(context.Background(), tracks, nil, okLookPath, nil); err != nil {
+		if _, err := plan.Estimate(context.Background(), tracks, EstimateOptions{LookPath: okLookPath}); err != nil {
 			t.Fatalf("plan.Estimate failed after manifest deletion: %v", err)
 		}
 	})
