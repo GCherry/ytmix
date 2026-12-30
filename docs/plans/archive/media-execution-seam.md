@@ -12,11 +12,11 @@ status; write **Phase Summary**; record **Verification Plan** results. When all
 phases are done, fill **Final Recap** and **Deployment Plan**, then archive this
 file to `docs/plans/archive/` per the `real-work` skill (Section 3).
 
-**Repo:** `GCherry/ytmix` (`/home/antigravity/GCherry/ytmix`) — read [AGENTS.md](../../AGENTS.md) before building or testing.
+**Repo:** `GCherry/ytmix` (`/home/antigravity/GCherry/ytmix`) — read [AGENTS.md](../../../AGENTS.md) before building or testing.
 
 **Branch:** `refactor/media-execution-seam` off `main`.
 
-**Domain docs:** [GLOSSARY.md](../../GLOSSARY.md), [ADR 0001](../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md), [ADR 0004](../adr/0004-per-track-media-segment-concat.md).
+**Domain docs:** [GLOSSARY.md](../../../GLOSSARY.md), [ADR 0001](../../adr/0001-ffmpeg-rendering-paths-and-ass-subtitles.md), [ADR 0003](../../adr/0003-path-d-ffmpeg-auto-visualizer.md), [ADR 0004](../../adr/0004-per-track-media-segment-concat.md).
 
 **Related skills:** `architect` / `codebase-design` (seam shape), `tdd` (red-green verification), `code-review` (Standards + Spec), `real-work` (write-back & archival).
 
@@ -30,19 +30,19 @@ file to `docs/plans/archive/` per the `real-work` skill (Section 3).
 
 - **Open Question #1 (Toolchain Availability):** Resolved Dec 30, 2026 — Installed `ffmpeg` (`7:6.1.1-3ubuntu5` via `apt-get`, providing `ffmpeg` and `ffprobe`) and rebuilt `golangci-lint` `v2.15.0` with `GOTOOLCHAIN=go1.27.4` so `golangci-lint run` and real-FFmpeg `TestE2E` suites executed locally in Phase 1D.
 - **Q1 (Full Clean Cutover):** Resolved Dec 30, 2026 05:32:27 AM PST — User confirmed full clean cutover to `MediaExecutor` across `internal/render`, `internal/mixer`, `internal/mixjob`, `internal/ui`, `internal/mcp`, and `cmd/ytmix` (delete loose `Runner`/`StreamRunner`/`FramePipeRunner`/`PCMExtractor` fields and redundant `Exec*` wrappers).
-- **Q2 (Legacy FFmpeg Fallbacks):** Resolved Dec 30, 2026 05:32:27 AM PST — User confirmed retaining legacy FFmpeg Path D filtergraph and `zoompan` fallbacks strictly behind an explicit `LegacyFFmpegFallback: true` opt-in flag plus `LegacyPresetAvailable(presetID, available)` per [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md).
+- **Q2 (Legacy FFmpeg Fallbacks):** Resolved Dec 30, 2026 05:32:27 AM PST — User confirmed retaining legacy FFmpeg Path D filtergraph and `zoompan` fallbacks strictly behind an explicit `LegacyFFmpegFallback: true` opt-in flag plus `LegacyPresetAvailable(presetID, available)` per [ADR 0003](../../adr/0003-path-d-ffmpeg-auto-visualizer.md).
 - **Q3 (`VisualizerSpec.Filter` Metadata):** Resolved Dec 30, 2026 05:32:27 AM PST — User confirmed updating the 13 Pure-Go **Auto Visualizer** entries' `Filter` display string to `"pure-go"` (keeping `"black"` as `"color=c=black"`) across CLI, Studio UI, and MCP.
 
 ## Decisions (confirmed)
 
 | Topic | Decision |
 |-------|----------|
-| Unified seam location | Define `MediaExecutor` (`Run`, `Stream`, `PipeFrames`, `ExtractPCM`), production `OSMediaExecutor` (`DefaultMediaExecutor`), and mutex-safe `FakeMediaExecutor` (with `RecordedCall`, bounded default synthetic PCM, and `SynthesizeBeatPCM`) inside zero-internal-import leaf package `internal/render` (`executor.go`, `executor_fake.go`). Alias `type MediaExecutor = render.MediaExecutor` in `internal/mixer`. Keep leaf packages `internal/probe` and `internal/audio` on plain function signatures (`exec.Run` / `exec.Stream`) so acyclic package boundaries in [AGENTS.md](../../AGENTS.md) remain intact. |
+| Unified seam location | Define `MediaExecutor` (`Run`, `Stream`, `PipeFrames`, `ExtractPCM`), production `OSMediaExecutor` (`DefaultMediaExecutor`), and mutex-safe `FakeMediaExecutor` (with `RecordedCall`, bounded default synthetic PCM, and `SynthesizeBeatPCM`) inside zero-internal-import leaf package `internal/render` (`executor.go`, `executor_fake.go`). Alias `type MediaExecutor = render.MediaExecutor` in `internal/mixer`. Keep leaf packages `internal/probe` and `internal/audio` on plain function signatures (`exec.Run` / `exec.Stream`) so acyclic package boundaries in [AGENTS.md](../../../AGENTS.md) remain intact. |
 | Full clean cutover | Cut over `internal/render`, `internal/mixer`, `internal/mixjob`, `internal/ui`, `internal/mcp`, and `cmd/ytmix` directly to `MediaExecutor`. Delete `isExecRunners`, every `reflect.ValueOf(...).Pointer()` check (`internal/mixer/runner.go:79-87`, `internal/mcp/plan.go:621`), loose `Runner`/`StreamRunner`/`FramePipeRunner`/`PCMExtractor` struct fields, and redundant `Exec*` / `defaultCommandRunner` wrappers. |
 | Explicit legacy FFmpeg fallbacks | Pure-Go frame piping (`PipeFrames` + `ExtractPCM` / `RenderVisualizerPreviewPNG` / `GenerateLocalBeatMotionLoop`) executes unconditionally by default for both `OSMediaExecutor` and `FakeMediaExecutor`. Retain legacy FFmpeg Path D filtergraph (`BuildPathDArgs`, `BuildPathDPreviewArgs`, segmented legacy filtergraph) and local `zoompan` (`BuildLocalAnimateLoopArgs`) fallbacks strictly behind `LegacyFFmpegFallback: true` plus `LegacyPresetAvailable(presetID, available)`. |
 | Auto Visualizer availability & `Filter` metadata | In `internal/render/visualizer.go`, set `Filter: "pure-go"`, `Required: nil`, and `LegacyRequired: [...]` on all 13 audio-reactive **Auto Visualizer** entries; keep `"black"` on `Filter: "color=c=black"`, `Required: []string{"color"}`. Update `PresetAvailable` / `ValidateVisualizerFilters` so the 13 Pure-Go entries report available whenever `ffmpeg` is present (even without `a3dscope`/`showcqt`), while `"black"` still requires `"color"`. Update offline fallback entries in `internal/ui/assets/app.js` (lines 27–40) to `filter: "pure-go"`. |
 | Triage & issue hygiene | Move [Issue #96](https://github.com/GCherry/ytmix/issues/96) from `needs-triage` to `ready-for-agent`, assign `@me`, apply `work-started`, and post the kickoff comment linking this plan and `refactor/media-execution-seam`. |
-| Docs & ADR sync | Update [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md), [ytmix_technical_specification.md](../specs/ytmix_technical_specification.md), and [AGENTS.md](../../AGENTS.md) (if runner/seam descriptions change) to match the `MediaExecutor` seam and `PresetAvailable` semantics. |
+| Docs & ADR sync | Update [ADR 0003](../../adr/0003-path-d-ffmpeg-auto-visualizer.md), [ytmix_technical_specification.md](../../specs/ytmix_technical_specification.md), and [AGENTS.md](../../../AGENTS.md) (if runner/seam descriptions change) to match the `MediaExecutor` seam and `PresetAvailable` semantics. |
 
 ## Grill
 
@@ -79,7 +79,7 @@ Issue #96 (Unified MediaExecutor Seam & Auto Visualizer Availability)
 | G2 | Critical | Pass `MediaExecutor` to `render.DetectTrackBPM` at every call site (`internal/mixer/segments.go:207,521`, `internal/mixer/loop.go:119`, `internal/ui/handlers_loop.go:143`) and remove the `reflect.ValueOf(deps.Runner).Pointer()` branch in `internal/mcp/plan.go:621` (defaulting `preview_visualizer_frame` to `RenderVisualizerPreviewPNG` with explicit `LegacyFFmpegFallback` opt-in). | Decisions / Phase 1B / Phase 1C |
 | G3 | Low-risk | Because `MediaExecutor.Stream` is always implemented on both `OSMediaExecutor` and `FakeMediaExecutor`, `runFFmpegRender` consistently passes `-progress pipe:1` through `exec.Stream` (matching production), and `FakeMediaExecutor` guards recorded calls and handlers with a mutex for `-race` safety under parallel `errgroup` goroutines (`probe`, `audio`, `render.RenderSegmented`). | Phase 1A / Phase 1B |
 | G4 | Low-risk | Keep `PresetAvailable("black", avail)` enforcing `"color"` (failing cleanly when `"color"` is absent or `avail == nil`), while the 13 Pure-Go entries (`Required: nil`) return `true, ""` whenever `avail != nil` (even an empty map from an FFmpeg build lacking `a3dscope`/`showcqt`). Skip redundant `ffmpeg -filters` spawning in `ValidateVisualizerFilters` for Pure-Go non-`black` calls unless legacy validation (`ValidateLegacyVisualizerFilters`) is requested. | Decisions / Phase 1A / Phase 1B |
-| G5 | Low-risk | Update offline fallback `filter` strings in `internal/ui/assets/app.js` (lines 27–40) alongside `internal/render/visualizer.go` and sync [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md) + [ytmix_technical_specification.md](../specs/ytmix_technical_specification.md) so Studio UI, CLI, MCP, and specs agree completely. | Decisions / Phase 1C / Phase 1D |
+| G5 | Low-risk | Update offline fallback `filter` strings in `internal/ui/assets/app.js` (lines 27–40) alongside `internal/render/visualizer.go` and sync [ADR 0003](../../adr/0003-path-d-ffmpeg-auto-visualizer.md) + [ytmix_technical_specification.md](../../specs/ytmix_technical_specification.md) so Studio UI, CLI, MCP, and specs agree completely. | Decisions / Phase 1C / Phase 1D |
 
 ### Remaining (Other → Open Questions)
 
@@ -187,8 +187,8 @@ Completed the cutover across `cmd/ytmix`, `internal/ui` (including `internal/ui/
 Status: Complete <!-- Not Started | In Progress | Complete | Abandoned -->
 **Triggered by:** Engineering — Dec 30, 2026
 
-- [x] Update [docs/adr/0003-path-d-ffmpeg-auto-visualizer.md](../adr/0003-path-d-ffmpeg-auto-visualizer.md) (seam amendment recording `MediaExecutor`, `LegacyFFmpegFallback`, `LegacyPresetAvailable`, and `"pure-go"` `Filter` metadata).
-- [x] Update [docs/specs/ytmix_technical_specification.md](../specs/ytmix_technical_specification.md) and [AGENTS.md](../../AGENTS.md) if runner/seam descriptions changed.
+- [x] Update [docs/adr/0003-path-d-ffmpeg-auto-visualizer.md](../../adr/0003-path-d-ffmpeg-auto-visualizer.md) (seam amendment recording `MediaExecutor`, `LegacyFFmpegFallback`, `LegacyPresetAvailable`, and `"pure-go"` `Filter` metadata).
+- [x] Update [docs/specs/ytmix_technical_specification.md](../../specs/ytmix_technical_specification.md) and [AGENTS.md](../../../AGENTS.md) if runner/seam descriptions changed.
 - [x] Resolve Open Question #1 (verify `ffmpeg`, `ffprobe`, and `golangci-lint` availability; installed locally and executed full checks).
 - [x] Run full repository verification (`gofmt -l .`, `go vet ./...`, `golangci-lint run`, `go test -race ./...`, and `internal/mixer/e2e_test.go` covering Paths A/B/C/D, Dual-Layer segmented, and **Seamless Loop**).
 - [x] Verify zero `isExecRunners` / `reflect.ValueOf(...).Pointer()` hits across the repo (`rg -n "isExecRunners|reflect\.ValueOf" cmd internal`).
@@ -203,7 +203,7 @@ Status: Complete <!-- Not Started | In Progress | Complete | Abandoned -->
 
 #### Phase Summary
 
-Updated [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md) (Issue #96 amendment), [ytmix_technical_specification.md](../specs/ytmix_technical_specification.md) (Sections 2, 4, and 6), and [AGENTS.md](../../AGENTS.md) (`Directory Boundaries` for `internal/mixer` and `internal/render`). Installed `ffmpeg` (`7:6.1.1-3ubuntu5`) and rebuilt `golangci-lint` `v2.15.0` with `GOTOOLCHAIN=go1.27.4` (resolving Open Question #1). Exact verification results:
+Updated [ADR 0003](../../adr/0003-path-d-ffmpeg-auto-visualizer.md) (Issue #96 amendment), [ytmix_technical_specification.md](../../specs/ytmix_technical_specification.md) (Sections 2, 4, and 6), and [AGENTS.md](../../../AGENTS.md) (`Directory Boundaries` for `internal/mixer` and `internal/render`). Installed `ffmpeg` (`7:6.1.1-3ubuntu5`) and rebuilt `golangci-lint` `v2.15.0` with `GOTOOLCHAIN=go1.27.4` (resolving Open Question #1). Exact verification results:
 - `gofmt -l .` — exit `0`, empty output
 - `go vet ./...` — exit `0`
 - `golangci-lint run` (`v2.15.0`, built with `go1.27.4`) — exit `0`, `0 issues.`
