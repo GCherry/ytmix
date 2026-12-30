@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/mixjob"
@@ -48,6 +49,10 @@ type trackOverrideDTO struct {
 	BeatReactive    *bool                          `json:"beatReactive,omitempty"`
 	TrackBPM        float64                        `json:"trackBpm,omitempty"`
 	MotionSubtlety  int                            `json:"motionSubtlety,omitempty"`
+	IsLoop          bool                           `json:"isLoop,omitempty"`
+	LoopProvider    string                         `json:"loopProvider,omitempty"`
+	LoopModel       string                         `json:"loopModel,omitempty"`
+	MediaName       string                         `json:"mediaName,omitempty"`
 }
 
 type trackMediaUpdateRequest struct {
@@ -89,9 +94,14 @@ type bgMetaDTO struct {
 }
 
 type estimateRequest struct {
+	PreviewOnly          bool               `json:"previewOnly"`
 	SessionID            string             `json:"sessionId"`
 	TrackIDs             []string           `json:"trackIds"`
 	TrackDurations       []float64          `json:"trackDurations"`
+	AudioDir             string             `json:"audioDir"`
+	OutDir               string             `json:"outDir"`
+	Out                  string             `json:"out"`
+	Timestamps           string             `json:"timestamps"`
 	BGMode               string             `json:"bgMode"`
 	Layer0Mode           string             `json:"layer0Mode"`
 	BGPath               string             `json:"bgPath"`
@@ -100,6 +110,9 @@ type estimateRequest struct {
 	Crossfade            float64            `json:"crossfade"`
 	Normalize            bool               `json:"normalize"`
 	OverlayTitles        bool               `json:"overlayTitles"`
+	TitleDuration        int                `json:"titleDuration"`
+	FontName             string             `json:"fontName"`
+	Shuffle              bool               `json:"shuffle"`
 	Visualizer           string             `json:"visualizer"`
 	VisualizerTheme      string             `json:"visualizerTheme"`
 	VisualizerPrimary    string             `json:"visualizerPrimary"`
@@ -109,6 +122,9 @@ type estimateRequest struct {
 	VisualizerPosition   string             `json:"visualizerPosition"`
 	VisualizerSize       string             `json:"visualizerSize"`
 	VisualizerGlow       *bool              `json:"visualizerGlow"`
+	VisualizerBrightness *int               `json:"visualizerBrightness"`
+	FadeToBlackMinutes   float64            `json:"fadeToBlackMinutes"`
+	DimTitles            bool               `json:"dimTitles"`
 	Segmented            *bool              `json:"segmented"`
 	TrackTransition      string             `json:"trackTransition"`
 	TrackMediaLayout     string             `json:"trackMediaLayout"`
@@ -116,8 +132,23 @@ type estimateRequest struct {
 	ArtCardSize          string             `json:"artCardSize"`
 	TrackOverrides       []trackOverrideDTO `json:"trackOverrides"`
 	UseBackdropLoop      bool               `json:"useBackdropLoop"`
+	AnimateLoops         bool               `json:"animateLoops"`
 	BeatReactive         bool               `json:"beatReactive"`
 	MotionSubtlety       int                `json:"motionSubtlety"`
+	LoopProvider         string             `json:"loopProvider"`
+	LoopModel            string             `json:"loopModel"`
+	LoopDuration         float64            `json:"loopDuration"`
+	LoopPrompt           string             `json:"loopPrompt"`
+	LoopMaxCost          float64            `json:"loopMaxCost"`
+	Sound                string             `json:"sound"`
+}
+
+type estimateResponse struct {
+	render.MixEstimate
+	CLICommand string                    `json:"cliCommand"`
+	CLIArgs    []string                  `json:"cliArgs"`
+	Manifest   *mixer.TrackMediaManifest `json:"manifest,omitempty"`
+	Stage      mixer.StagePreview        `json:"stage"`
 }
 
 func (s *Server) handleSessionTrackAudio(w http.ResponseWriter, r *http.Request) {
@@ -558,6 +589,8 @@ func (s *Server) handleSessionTrackMediaUpload(w http.ResponseWriter, r *http.Re
 		next.mediaHeight = 0
 		next.isLoop = false
 		next.effectStyle = ""
+		next.loopProvider = ""
+		next.loopModel = ""
 		if kind == render.BackgroundKindVideo && s.cfg.Runner != nil {
 			if meta, err := probe.ProbeBackgroundVisual(r.Context(), safePath, s.cfg.Runner); err == nil {
 				next.mediaFPS = meta.FPS
@@ -750,6 +783,8 @@ func (s *Server) handleSessionTrackMediaMultipart(w http.ResponseWriter, r *http
 	next.mediaHeight = 0
 	next.isLoop = false
 	next.effectStyle = ""
+	next.loopProvider = ""
+	next.loopModel = ""
 	if uploadedKind == render.BackgroundKindVideo && s.cfg.Runner != nil {
 		if meta, probeErr := probe.ProbeBackgroundVisual(r.Context(), uploadedPath, s.cfg.Runner); probeErr == nil {
 			next.mediaFPS = meta.FPS
@@ -929,6 +964,8 @@ func resetTrackMediaToDefault(tm sessionTrackMedia, overrideLayerMode render.Tra
 	next.originalSourceName = ""
 	next.isLoop = false
 	next.effectStyle = ""
+	next.loopProvider = ""
+	next.loopModel = ""
 	next.explicitEmpty = false
 	next.source = tm.defaultMediaSource
 	if next.source == "" {
@@ -1059,13 +1096,19 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, sessMedia, tempDir, err := s.resolveEstimateTracks(req)
+	bgMode, err := mixer.ResolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	bgMode, err := mixer.ResolveEffectiveBGMode(req.BGMode, req.Layer0Mode)
+	localAllowed := s.localPathsAllowed(r)
+	if req.PreviewOnly {
+		s.handleEstimatePreviewOnly(w, req, bgMode, localAllowed)
+		return
+	}
+
+	tracks, sessMedia, tempDir, err := s.resolveEstimateTracks(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1082,6 +1125,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		effectiveBG        string
 		backdropLoopPath   string
 		backdropLoopActive bool
+		backdropMeta       backdropLoopMeta
 		useClientBGMeta    bool
 	)
 	skipFileCheck := bgMode == "black" || isVisualizerMode
@@ -1102,20 +1146,21 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.TrimSpace(req.SessionID) != "" {
-			loopPath, sessTempDir, lpErr := s.store.getSessionBackdropLoop(req.SessionID)
+			var lpErr error
+			backdropMeta, lpErr = s.store.getSessionBackdropLoopMeta(req.SessionID)
 			if lpErr != nil {
 				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", lpErr))
 				return
 			}
-			f, openErr := openFileInDir(sessTempDir, loopPath)
+			f, openErr := openFileInDir(backdropMeta.tempDir, backdropMeta.path)
 			if openErr != nil {
 				writeError(w, http.StatusBadRequest, fmt.Sprintf("backdrop loop unavailable: %v", openErr))
 				return
 			}
 			_ = f.Close()
-			backdropLoopPath = loopPath
+			backdropLoopPath = backdropMeta.path
 			backdropLoopActive = true
-			effectiveBG = loopPath
+			effectiveBG = backdropMeta.path
 			skipFileCheck = false
 		} else if bgMode == "upload" {
 			backdropLoopActive = true
@@ -1139,7 +1184,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		skipFileCheck = true
 		useClientBGMeta = true
 	default:
-		if !s.localPathsAllowed(r) {
+		if !localAllowed {
 			writeError(w, http.StatusForbidden, "local Background Visual paths are disabled on non-loopback or --host 0.0.0.0 sessions")
 			return
 		}
@@ -1170,7 +1215,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			sessMedia,
 			tempDir,
 			req.TrackOverrides,
-			s.localPathsAllowed(r),
+			localAllowed,
 			false,
 		)
 		if err != nil {
@@ -1179,12 +1224,28 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	outDir := ""
+	if localAllowed {
+		outDir = strings.TrimSpace(req.OutDir)
+	}
+	fadeMin := req.FadeToBlackMinutes
+	if bgMode == "black" || strings.EqualFold(rawViz, "black") {
+		fadeMin = 0
+	}
+
 	plan, err := mixer.BuildPlan(mixer.PlanInput{
 		Config: mixer.Config{
+			AudioDir:             strings.TrimSpace(req.AudioDir),
 			BG:                   effectiveBG,
+			OutDir:               outDir,
+			Out:                  req.Out,
+			Timestamps:           req.Timestamps,
 			Crossfade:            req.Crossfade,
 			Normalize:            req.Normalize,
 			OverlayTitles:        req.OverlayTitles,
+			TitleDuration:        req.TitleDuration,
+			FontName:             req.FontName,
+			Shuffle:              req.Shuffle,
 			Visualizer:           rawViz,
 			VisualizerTheme:      req.VisualizerTheme,
 			VisualizerPrimary:    req.VisualizerPrimary,
@@ -1193,19 +1254,28 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 			VisualizerResolution: req.VisualizerResolution,
 			VisualizerPosition:   req.VisualizerPosition,
 			VisualizerSize:       req.VisualizerSize,
+			DimTitles:            req.DimTitles,
 			TrackMediaLayout:     req.TrackMediaLayout,
 			ArtCardPosition:      strings.TrimSpace(req.ArtCardPosition),
 			ArtCardSize:          strings.TrimSpace(req.ArtCardSize),
 			TrackTransition:      req.TrackTransition,
 			TrackOverrides:       trackOverrides,
 			Segmented:            isSegmented,
+			AnimateLoops:         req.AnimateLoops,
 			BeatReactive:         req.BeatReactive,
 			MotionSubtlety:       req.MotionSubtlety,
+			LoopProvider:         req.LoopProvider,
+			LoopModel:            req.LoopModel,
+			LoopDuration:         req.LoopDuration,
+			LoopPrompt:           req.LoopPrompt,
+			LoopMaxCostUSD:       req.LoopMaxCost,
 		},
 		BGMode:                bgMode,
 		Layer0Mode:            req.Layer0Mode,
 		VisualizerGlow:        req.VisualizerGlow,
 		DefaultVisualizerGlow: true,
+		VisualizerBrightness:  req.VisualizerBrightness,
+		FadeToBlackMinutes:    &fadeMin,
 		Segmented:             &isSegmented,
 		SkipBinaryCheck:       true,
 		SkipFileCheck:         skipFileCheck,
@@ -1244,7 +1314,440 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, estErr.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, est)
+
+	cliCmd, cliArgs, manifest, stage := s.buildEstimatePreviewArtifacts(
+		req,
+		bgMode,
+		localAllowed,
+		isSegmented,
+		tracks,
+		sessMedia,
+		backdropMeta,
+		plan.Config,
+		est.Path,
+	)
+	writeJSON(w, http.StatusOK, estimateResponse{
+		MixEstimate: est,
+		CLICommand:  cliCmd,
+		CLIArgs:     cliArgs,
+		Manifest:    manifest,
+		Stage:       stage,
+	})
+}
+
+func (s *Server) handleEstimatePreviewOnly(w http.ResponseWriter, req estimateRequest, bgMode string, localAllowed bool) {
+	var (
+		tracks       []mixer.Track
+		sessMedia    []sessionTrackMedia
+		backdropMeta backdropLoopMeta
+	)
+	if strings.TrimSpace(req.SessionID) != "" {
+		var err error
+		tracks, sessMedia, _, _, err = s.store.resolveTracksWithMedia(req.SessionID, req.TrackIDs)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if req.UseBackdropLoop {
+			if meta, mErr := s.store.getSessionBackdropLoopMeta(req.SessionID); mErr == nil {
+				backdropMeta = meta
+			}
+		}
+	} else if len(req.TrackDurations) > 0 {
+		tracks = make([]mixer.Track, len(req.TrackDurations))
+		for i, dur := range req.TrackDurations {
+			if !math.IsNaN(dur) && !math.IsInf(dur, 0) && dur > 0 {
+				tracks[i] = mixer.Track{
+					Duration:     dur,
+					DisplayTitle: fmt.Sprintf("Track %d", i+1),
+				}
+			}
+		}
+	}
+
+	rawViz := strings.TrimSpace(req.Visualizer)
+	if bgMode == "black" {
+		rawViz = "black"
+	}
+	glow := true
+	if req.VisualizerGlow != nil {
+		glow = *req.VisualizerGlow
+	}
+	brightness := render.DefaultVisualizerBrightness
+	if req.VisualizerBrightness != nil && *req.VisualizerBrightness > 0 {
+		brightness = *req.VisualizerBrightness
+	}
+	var fadeDur time.Duration
+	if bgMode != "black" && !strings.EqualFold(rawViz, "black") && req.FadeToBlackMinutes > 0 &&
+		!math.IsNaN(req.FadeToBlackMinutes) && !math.IsInf(req.FadeToBlackMinutes, 0) {
+		if d, err := mixer.ParseFadeToBlackMinutes(req.FadeToBlackMinutes); err == nil {
+			fadeDur = d
+		}
+	}
+	outDir := ""
+	if localAllowed {
+		outDir = strings.TrimSpace(req.OutDir)
+	}
+	perTrack := resolveIsSegmented(req.Segmented, req.TrackOverrides, sessMedia)
+
+	cfg := mixer.Config{
+		AudioDir:             strings.TrimSpace(req.AudioDir),
+		OutDir:               outDir,
+		Out:                  req.Out,
+		Timestamps:           req.Timestamps,
+		Crossfade:            req.Crossfade,
+		Normalize:            req.Normalize,
+		OverlayTitles:        req.OverlayTitles,
+		TitleDuration:        req.TitleDuration,
+		FontName:             req.FontName,
+		Shuffle:              req.Shuffle,
+		Visualizer:           rawViz,
+		VisualizerTheme:      req.VisualizerTheme,
+		VisualizerPrimary:    req.VisualizerPrimary,
+		VisualizerSecondary:  req.VisualizerSecondary,
+		VisualizerBG:         req.VisualizerBG,
+		VisualizerResolution: req.VisualizerResolution,
+		VisualizerPosition:   req.VisualizerPosition,
+		VisualizerSize:       req.VisualizerSize,
+		VisualizerGlow:       glow,
+		VisualizerBrightness: brightness,
+		FadeToBlack:          fadeDur,
+		DimTitles:            req.DimTitles,
+		TrackMediaLayout:     req.TrackMediaLayout,
+		ArtCardPosition:      strings.TrimSpace(req.ArtCardPosition),
+		ArtCardSize:          strings.TrimSpace(req.ArtCardSize),
+		TrackTransition:      req.TrackTransition,
+		Segmented:            perTrack,
+		AnimateLoops:         req.AnimateLoops,
+		BeatReactive:         req.BeatReactive,
+		MotionSubtlety:       req.MotionSubtlety,
+		LoopProvider:         req.LoopProvider,
+		LoopModel:            req.LoopModel,
+		LoopDuration:         req.LoopDuration,
+		LoopPrompt:           req.LoopPrompt,
+		LoopMaxCostUSD:       req.LoopMaxCost,
+	}
+
+	cliCmd, cliArgs, manifest, stage := s.buildEstimatePreviewArtifacts(
+		req,
+		bgMode,
+		localAllowed,
+		perTrack,
+		tracks,
+		sessMedia,
+		backdropMeta,
+		cfg,
+		"",
+	)
+	writeJSON(w, http.StatusOK, estimateResponse{
+		CLICommand: cliCmd,
+		CLIArgs:    cliArgs,
+		Manifest:   manifest,
+		Stage:      stage,
+	})
+}
+
+func computeHasCustomTrackOverrides(sessMedia []sessionTrackMedia, overrides []trackOverrideDTO) bool {
+	for _, tm := range sessMedia {
+		if tm.source == "upload" || tm.source == "local" || tm.isLoop || tm.explicitEmpty || tm.layerPinned {
+			return true
+		}
+	}
+	for _, ov := range overrides {
+		src := strings.ToLower(strings.TrimSpace(ov.Source))
+		if src == "visualizer" || src == "backdrop" || src == "upload" || src == "local" ||
+			strings.TrimSpace(ov.LayerMode) != "" ||
+			strings.TrimSpace(ov.ArtCardPosition) != "" ||
+			strings.TrimSpace(ov.ArtCardSize) != "" ||
+			ov.Visualizer != nil ||
+			ov.OverlayTitles != nil ||
+			ov.DimTitles != nil ||
+			strings.TrimSpace(ov.FontName) != "" ||
+			ov.TitleDuration != nil ||
+			strings.TrimSpace(ov.Transition) != "" ||
+			(ov.BeatReactive != nil && *ov.BeatReactive) ||
+			ov.TrackBPM > 0 ||
+			ov.MotionSubtlety > 0 ||
+			ov.IsLoop ||
+			strings.TrimSpace(ov.LoopProvider) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeBGDisplayPath(bgMode, rawBGPath, rawBGName string, localAllowed, useBackdropLoop bool, backdropOrigName string) string {
+	switch bgMode {
+	case "black", "visualizer":
+		return ""
+	case "upload":
+		if rawBGName != "" {
+			return sanitizeBaseName(rawBGName, "<background-visual>")
+		}
+		if useBackdropLoop && backdropOrigName != "" {
+			return sanitizeBaseName(backdropOrigName, "<background-visual>")
+		}
+		return "<background-visual>"
+	default:
+		if localAllowed && rawBGPath != "" {
+			return rawBGPath
+		}
+		return "<background-visual>"
+	}
+}
+
+func (s *Server) buildEstimatePreviewArtifacts(
+	req estimateRequest,
+	bgMode string,
+	localAllowed bool,
+	perTrackEnabled bool,
+	tracks []mixer.Track,
+	sessMedia []sessionTrackMedia,
+	backdropMeta backdropLoopMeta,
+	baseCfg mixer.Config,
+	estPath render.Path,
+) (cliCmd string, cliArgs []string, manifest *mixer.TrackMediaManifest, stage mixer.StagePreview) {
+	effBGMode := bgMode
+	if effBGMode == "" {
+		if strings.TrimSpace(req.BGName) != "" {
+			effBGMode = "upload"
+		} else if strings.TrimSpace(req.BGPath) != "" {
+			effBGMode = "local"
+		} else if strings.TrimSpace(req.Visualizer) != "" {
+			effBGMode = "visualizer"
+		} else {
+			effBGMode = "upload"
+		}
+	}
+
+	bgDisplay := sanitizeBGDisplayPath(
+		effBGMode,
+		strings.TrimSpace(req.BGPath),
+		strings.TrimSpace(req.BGName),
+		localAllowed,
+		req.UseBackdropLoop,
+		backdropMeta.origName,
+	)
+
+	// Index track overrides without rejecting partial preview drafts.
+	ovByID := make(map[string]trackOverrideDTO, len(req.TrackOverrides))
+	for _, ov := range req.TrackOverrides {
+		if tid := strings.TrimSpace(ov.TrackID); tid != "" {
+			ovByID[tid] = ov
+		}
+	}
+
+	hasCustom := computeHasCustomTrackOverrides(sessMedia, req.TrackOverrides)
+	animateLoops := req.AnimateLoops || (req.UseBackdropLoop && backdropMeta.path != "")
+	beatReactive := req.BeatReactive
+	motionSubtlety := req.MotionSubtlety
+	loopProvider := strings.ToLower(strings.TrimSpace(req.LoopProvider))
+	loopModel := strings.TrimSpace(req.LoopModel)
+
+	if req.UseBackdropLoop && backdropMeta.provider != "" && (loopProvider == "" || loopProvider == "local") {
+		loopProvider = strings.ToLower(strings.TrimSpace(backdropMeta.provider))
+		if loopModel == "" {
+			loopModel = strings.TrimSpace(backdropMeta.model)
+		}
+	}
+
+	// Build portable TrackMediaOverride slice containing only safe display names (no server temp paths).
+	portableOverrides := make([]mixer.TrackMediaOverride, 0, len(tracks))
+	for i, tr := range tracks {
+		var tid string
+		if i < len(req.TrackIDs) {
+			tid = req.TrackIDs[i]
+		}
+		var tm sessionTrackMedia
+		if i < len(sessMedia) {
+			tm = sessMedia[i]
+		}
+		ov, hasOv := ovByID[tid]
+		effSource := tm.source
+		if effSource == "" {
+			effSource = "inherit"
+		}
+		if hasOv && strings.TrimSpace(ov.Source) != "" {
+			effSource = strings.ToLower(strings.TrimSpace(ov.Source))
+		}
+		var effLayer render.TrackLayerMode
+		if tm.layerPinned {
+			effLayer = tm.layerMode
+		}
+		if hasOv && strings.TrimSpace(ov.LayerMode) != "" {
+			effLayer = render.TrackLayerMode(strings.ToLower(strings.TrimSpace(ov.LayerMode)))
+		}
+		isTrackLoop := tm.isLoop || (hasOv && ov.IsLoop)
+		if isTrackLoop {
+			animateLoops = true
+		}
+		if tm.beatReactive || (hasOv && ov.BeatReactive != nil && *ov.BeatReactive) {
+			beatReactive = true
+		}
+		if motionSubtlety <= 0 {
+			if hasOv && ov.MotionSubtlety > 0 {
+				motionSubtlety = ov.MotionSubtlety
+			} else if tm.motionSubtlety > 0 {
+				motionSubtlety = tm.motionSubtlety
+			}
+		}
+		if loopProvider == "" || loopProvider == "local" {
+			candProv := ""
+			candModel := ""
+			if hasOv && strings.TrimSpace(ov.LoopProvider) != "" {
+				candProv = ov.LoopProvider
+				candModel = ov.LoopModel
+			} else if tm.loopProvider != "" {
+				candProv = tm.loopProvider
+				candModel = tm.loopModel
+			}
+			if candProv != "" && !strings.EqualFold(strings.TrimSpace(candProv), "local") {
+				loopProvider = strings.ToLower(strings.TrimSpace(candProv))
+				if loopModel == "" {
+					loopModel = strings.TrimSpace(candModel)
+				}
+			}
+		}
+
+		isExplicitEmpty := effSource != "visualizer" && (effLayer == render.LayerBackdrop ||
+			effSource == "backdrop" ||
+			(tm.explicitEmpty && (!hasOv || (strings.TrimSpace(ov.Source) == "" && strings.TrimSpace(ov.LayerMode) == ""))))
+
+		pOv := mixer.TrackMediaOverride{
+			TrackIndex:      i,
+			TrackFile:       tr.FileName,
+			LayerMode:       effLayer,
+			ArtCardPosition: strings.TrimSpace(ov.ArtCardPosition),
+			ArtCardSize:     strings.TrimSpace(ov.ArtCardSize),
+			ExplicitEmpty:   isExplicitEmpty,
+			OverlayTitles:   ov.OverlayTitles,
+			DimTitles:       ov.DimTitles,
+			FontName:        strings.TrimSpace(ov.FontName),
+			TitleDuration:   ov.TitleDuration,
+			Transition:      render.TrackTransition(strings.TrimSpace(ov.Transition)),
+			BeatReactive:    ov.BeatReactive,
+			TrackBPM:        ov.TrackBPM,
+			MotionSubtlety:  ov.MotionSubtlety,
+		}
+		if pOv.TrackFile == "" && tr.Path != "" {
+			pOv.TrackFile = filepath.Base(tr.Path)
+		}
+		if pOv.BeatReactive == nil && tm.beatReactive {
+			b := true
+			pOv.BeatReactive = &b
+		}
+		if pOv.TrackBPM == 0 && tm.trackBPM > 0 {
+			pOv.TrackBPM = tm.trackBPM
+		}
+		if pOv.MotionSubtlety == 0 && tm.motionSubtlety > 0 {
+			pOv.MotionSubtlety = tm.motionSubtlety
+		}
+		if effSource == "visualizer" && hasOv && ov.Visualizer != nil {
+			if vizCfg, err := ov.Visualizer.ToVisualizerConfig(baseCfg.VisualizerResolution); err == nil {
+				pOv.Visualizer = vizCfg
+			} else {
+				rawViz := render.VisualizerConfig{
+					Preset:         strings.TrimSpace(ov.Visualizer.Preset),
+					Theme:          strings.TrimSpace(ov.Visualizer.Theme),
+					PrimaryColor:   strings.TrimSpace(ov.Visualizer.PrimaryColor),
+					SecondaryColor: strings.TrimSpace(ov.Visualizer.SecondaryColor),
+					BGColor:        strings.TrimSpace(ov.Visualizer.BGColor),
+					Resolution:     baseCfg.VisualizerResolution,
+					Position:       strings.TrimSpace(ov.Visualizer.Position),
+					Size:           strings.TrimSpace(ov.Visualizer.Size),
+					Glow:           ov.Visualizer.Glow == nil || *ov.Visualizer.Glow,
+					Brightness:     render.DefaultVisualizerBrightness,
+				}
+				if ov.Visualizer.Brightness != nil && *ov.Visualizer.Brightness > 0 {
+					rawViz.Brightness = *ov.Visualizer.Brightness
+				}
+				pOv.Visualizer = &rawViz
+			}
+			pOv.LayerMode = render.LayerBackdrop
+			pOv.ExplicitEmpty = false
+		} else if isExplicitEmpty {
+			pOv.LayerMode = render.LayerBackdrop
+		} else {
+			if pOv.LayerMode == "" {
+				if baseCfg.TrackMediaLayout == string(mixer.TrackMediaLayoutFullscreen) || baseCfg.TrackMediaLayout == string(mixer.TrackMediaLayoutCard) {
+					pOv.LayerMode = render.TrackLayerMode(baseCfg.TrackMediaLayout)
+				} else if tm.layerMode != "" {
+					pOv.LayerMode = tm.layerMode
+				} else if tm.defaultLayerMode != "" {
+					pOv.LayerMode = tm.defaultLayerMode
+				}
+			}
+			if pOv.LayerMode != render.LayerBackdrop {
+				if animateLoops && tm.originalSourceName != "" && (effSource == "upload" || effSource == "local") {
+					pOv.MediaPath = tm.originalSourceName
+				} else if (effSource == "upload" || effSource == "local") && tm.mediaName != "" {
+					pOv.MediaPath = tm.mediaName
+				} else if effSource == "sidecar" && tm.sidecarName != "" {
+					pOv.MediaPath = tm.sidecarName
+				} else if (effSource == "inherit" || effSource == "") && tm.defaultMediaSource == "sidecar" && tm.sidecarName != "" {
+					pOv.MediaPath = tm.sidecarName
+				} else if hasOv && strings.TrimSpace(ov.MediaName) != "" {
+					pOv.MediaPath = sanitizeBaseName(ov.MediaName, "")
+				}
+			}
+		}
+		portableOverrides = append(portableOverrides, pOv)
+	}
+
+	previewCfg := baseCfg
+	previewCfg.BG = bgDisplay
+	previewCfg.AudioDir = strings.TrimSpace(req.AudioDir)
+	if !localAllowed {
+		previewCfg.OutDir = ""
+	}
+	previewCfg.TrackOverrides = portableOverrides
+	previewCfg.AnimateLoops = animateLoops
+	previewCfg.BeatReactive = beatReactive
+	previewCfg.MotionSubtlety = motionSubtlety
+	previewCfg.LoopProvider = loopProvider
+	previewCfg.LoopModel = loopModel
+	if strings.TrimSpace(previewCfg.TrackMediaLayout) == "" {
+		previewCfg.TrackMediaLayout = string(mixer.TrackMediaLayoutAuto)
+	}
+	if strings.TrimSpace(previewCfg.TrackTransition) == "" {
+		previewCfg.TrackTransition = string(render.TransitionCut)
+	}
+
+	switch effBGMode {
+	case "black":
+		previewCfg.BG = ""
+		previewCfg.Visualizer = "black"
+	case "visualizer":
+		previewCfg.BG = ""
+		if strings.TrimSpace(previewCfg.Visualizer) == "" {
+			previewCfg.Visualizer = render.DefaultVisualizerPreset
+		}
+	default:
+		previewCfg.Visualizer = ""
+	}
+
+	// Synthesize canonical equivalent CLI invocation.
+	cliArgs = mixer.BuildCLIArgs(previewCfg, mixer.CLISynthesisOptions{
+		BGMode:                  effBGMode,
+		BGDisplayPath:           bgDisplay,
+		PerTrackEnabled:         perTrackEnabled,
+		HasCustomTrackOverrides: &hasCustom,
+		Sound:                   req.Sound,
+		OmitOutDir:              !localAllowed,
+	})
+	cliCmd = mixer.FormatCLICommand(cliArgs)
+
+	// Build portable TrackMediaManifest with auto: true (matching Studio export behavior).
+	manifestCfg := previewCfg
+	manifestCfg.TrackMedia = string(mixer.TrackMediaAuto)
+	builtManifest := mixer.BuildTrackMediaManifest(manifestCfg, tracks)
+	manifest = &builtManifest
+
+	stage = mixer.BuildStagePreview(previewCfg, effBGMode, len(tracks))
+	if estPath != "" {
+		stage.RenderingPath = estPath
+	}
+	return cliCmd, cliArgs, manifest, stage
 }
 
 func (s *Server) resolveEstimateTracks(req estimateRequest) ([]mixer.Track, []sessionTrackMedia, string, error) {

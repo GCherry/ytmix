@@ -3,7 +3,6 @@ package render
 import (
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 )
 
@@ -168,39 +167,6 @@ func isCornerArtCardPosition(pos string) bool {
 	}
 }
 
-// parsePixelOrPercentToken parses a single pixel integer (e.g. "600") or percentage token
-// (e.g. "35%" or "33.5%") against canvasDim. When allowZero is false, percentages must be in (0, 100];
-// when allowZero is true, percentages must be in [0, 100].
-func parsePixelOrPercentToken(raw string, canvasDim int, allowZero bool) (px int, isPct bool, normTok string, err error) {
-	tok := strings.TrimSpace(raw)
-	if tok == "" {
-		return 0, false, "", fmt.Errorf("empty value")
-	}
-	if strings.HasSuffix(tok, "%") {
-		numStr := strings.TrimSpace(strings.TrimSuffix(tok, "%"))
-		pct, err := strconv.ParseFloat(numStr, 64)
-		if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) {
-			return 0, true, "", fmt.Errorf("invalid percentage %q", raw)
-		}
-		if allowZero {
-			if pct < 0 || pct > 100 {
-				return 0, true, "", fmt.Errorf("percentage %q out of bounds (must be 0%%..100%%)", raw)
-			}
-		} else {
-			if pct <= 0 || pct > 100 {
-				return 0, true, "", fmt.Errorf("percentage %q out of bounds (must be >0%%..100%%)", raw)
-			}
-		}
-		pxVal := int(math.Round(float64(canvasDim) * pct / 100.0))
-		return pxVal, true, strconv.FormatFloat(pct, 'f', -1, 64) + "%", nil
-	}
-	v, err := strconv.Atoi(tok)
-	if err != nil {
-		return 0, false, "", fmt.Errorf("invalid pixel integer %q", raw)
-	}
-	return v, false, strconv.Itoa(v), nil
-}
-
 // ParseArtCardPosition parses a named Art Card layout preset (center, left-half, right-half,
 // top-left, top-right, bottom-left, bottom-right) or custom X,Y coordinates in pixels ("120,80")
 // or percentages ("10%,15%") against a canvas of maxW × maxH.
@@ -216,36 +182,25 @@ func ParseArtCardPosition(pos string, maxW, maxH int) (x, y int, isCustom bool, 
 		return 0, 0, false, spec.ID, nil
 	}
 
-	parts := strings.Split(key, ",")
-	if len(parts) != 2 {
+	ex, ey, norm, errKind := parseCustomBoxCoords(key, maxW, maxH)
+	switch errKind {
+	case boxErrNotPair:
 		return 0, 0, false, "", fmt.Errorf(
 			"unknown --art-card-position %q (supported presets: %s; or custom X,Y in pixels or percentages e.g. 120,80 or 10%%,15%%)",
 			pos, validArtCardPositionIDs(),
 		)
-	}
-	rawX, isPctX, normX, errX := parsePixelOrPercentToken(parts[0], maxW, true)
-	rawY, isPctY, normY, errY := parsePixelOrPercentToken(parts[1], maxH, true)
-	if errX != nil || errY != nil {
+	case boxErrInvalidToken:
 		return 0, 0, false, "", fmt.Errorf(
 			"invalid custom --art-card-position %q (expected X,Y integers in 0..%d,0..%d or 0%%..100%%)",
 			pos, maxW, maxH,
 		)
-	}
-	if rawX < 0 || rawY < 0 || rawX > maxW || rawY > maxH {
+	case boxErrOutOfBounds:
 		return 0, 0, false, "", fmt.Errorf(
 			"--art-card-position %q out of bounds (must be within 0..%d, 0..%d)",
 			pos, maxW, maxH,
 		)
 	}
-	ex := (rawX / 2) * 2
-	ey := (rawY / 2) * 2
-	if !isPctX {
-		normX = strconv.Itoa(ex)
-	}
-	if !isPctY {
-		normY = strconv.Itoa(ey)
-	}
-	return ex, ey, true, normX + "," + normY, nil
+	return ex, ey, true, norm, nil
 }
 
 // ParseArtCardSize parses a named Art Card size preset (auto, large, medium, small) or custom
@@ -279,50 +234,25 @@ func ParseArtCardSize(size, position string, maxW, maxH int) (w, h int, isCustom
 		return side, side, false, spec.ID, nil
 	}
 
-	// Accept custom WxH or W%xH% (ASCII 'x' or Unicode '×').
-	clean := strings.ReplaceAll(key, "×", "x")
-	parts := strings.Split(clean, "x")
-	if len(parts) != 2 {
+	ew, eh, norm, errKind := parseCustomBoxSize(key, maxW, maxH, MinArtCardDim, MinArtCardDim)
+	switch errKind {
+	case boxErrNotPair:
 		return 0, 0, false, "", fmt.Errorf(
 			"unknown --art-card-size %q (supported presets: %s; or custom WxH / W%%xH%% in %dx%d..%dx%d)",
 			size, validArtCardSizeIDs(), MinArtCardDim, MinArtCardDim, maxW, maxH,
 		)
-	}
-	rawW, isPctW, normW, errW := parsePixelOrPercentToken(parts[0], maxW, false)
-	rawH, isPctH, normH, errH := parsePixelOrPercentToken(parts[1], maxH, false)
-	if errW != nil || errH != nil {
+	case boxErrInvalidToken:
 		return 0, 0, false, "", fmt.Errorf(
 			"invalid custom --art-card-size %q (expected WxH integers or W%%xH%% percentages in %dx%d..%dx%d)",
 			size, MinArtCardDim, MinArtCardDim, maxW, maxH,
 		)
-	}
-	if rawW < MinArtCardDim || rawH < MinArtCardDim || rawW > maxW || rawH > maxH {
+	case boxErrOutOfBounds:
 		return 0, 0, false, "", fmt.Errorf(
 			"--art-card-size %q out of bounds (must be between %dx%d and %dx%d)",
 			size, MinArtCardDim, MinArtCardDim, maxW, maxH,
 		)
 	}
-	ew := evenDim(rawW)
-	eh := evenDim(rawH)
-	if ew < MinArtCardDim {
-		ew = MinArtCardDim
-	}
-	if eh < MinArtCardDim {
-		eh = MinArtCardDim
-	}
-	if ew > evenDim(maxW) {
-		ew = evenDim(maxW)
-	}
-	if eh > evenDim(maxH) {
-		eh = evenDim(maxH)
-	}
-	if !isPctW {
-		normW = strconv.Itoa(ew)
-	}
-	if !isPctH {
-		normH = strconv.Itoa(eh)
-	}
-	return ew, eh, true, normW + "x" + normH, nil
+	return ew, eh, true, norm, nil
 }
 
 // ArtCardUsesTopTitleOverlay reports whether burned-in .ass Title Overlays should relocate
@@ -356,66 +286,10 @@ func ResolveArtCardRect(canvasW, canvasH int, position, size string) ArtCardRect
 	borderTotal := ArtCardBorderPx * 2
 	maxInnerW := evenDim(w - borderTotal)
 	maxInnerH := evenDim(h - borderTotal)
-	if boxW > maxInnerW {
-		boxW = maxInnerW
-	}
-	if boxH > maxInnerH {
-		boxH = maxInnerH
-	}
-	if boxW < MinArtCardDim {
-		boxW = MinArtCardDim
-	}
-	if boxH < MinArtCardDim {
-		boxH = MinArtCardDim
-	}
+	boxW = min(max(boxW, MinArtCardDim), maxInnerW)
+	boxH = min(max(boxH, MinArtCardDim), maxInnerH)
 
-	outerW := boxW + borderTotal
-	outerH := boxH + borderTotal
-
-	marginX := evenDim(int(math.Round(float64(w) * 0.05)))
-	marginY := evenDim(int(math.Round(float64(h) * 0.05)))
-
-	x := (w - outerW) / 2
-	y := (h - outerH) / 2
-	if isCustomPos {
-		x = posX
-		y = posY
-	} else {
-		switch normPos {
-		case "left-half":
-			x = (w/2 - outerW) / 2
-		case "right-half":
-			x = w/2 + (w/2-outerW)/2
-		case "top-left":
-			x = marginX
-			y = marginY
-		case "top-right":
-			x = w - outerW - marginX
-			y = marginY
-		case "bottom-left":
-			x = marginX
-			y = h - outerH - marginY
-		case "bottom-right":
-			x = w - outerW - marginX
-			y = h - outerH - marginY
-		}
-	}
-
-	if x < 0 {
-		x = 0
-	}
-	if x > w-outerW {
-		x = w - outerW
-	}
-	if y < 0 {
-		y = 0
-	}
-	if y > h-outerH {
-		y = h - outerH
-	}
-	x = (x / 2) * 2
-	y = (y / 2) * 2
-
+	x, y := placeBoxOnCanvas(w, h, boxW+borderTotal, boxH+borderTotal, normPos, posX, posY, isCustomPos)
 	return ArtCardRect{
 		X:      x,
 		Y:      y,

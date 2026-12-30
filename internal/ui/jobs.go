@@ -40,6 +40,8 @@ type sessionTrackMedia struct {
 	motionSubtlety     int
 	effectStyle        string
 	isLoop             bool
+	loopProvider       string
+	loopModel          string
 
 	sidecarPath        string
 	sidecarName        string
@@ -52,16 +54,19 @@ type sessionTrackMedia struct {
 }
 
 type sessionState struct {
-	id               string
-	source           string
-	tempDir          string
-	backdropLoopPath string
-	tracks           map[string]mixer.Track
-	trackMedia       map[string]sessionTrackMedia
-	order            []string
-	nextTrackSeq     int
-	nextFileSeq      int
-	uploadedBytes    int64
+	id                   string
+	source               string
+	tempDir              string
+	backdropLoopPath     string
+	backdropLoopProvider string
+	backdropLoopModel    string
+	backdropLoopOrigName string
+	tracks               map[string]mixer.Track
+	trackMedia           map[string]sessionTrackMedia
+	order                []string
+	nextTrackSeq         int
+	nextFileSeq          int
+	uploadedBytes        int64
 }
 
 type sseEvent struct {
@@ -606,7 +611,19 @@ func (st *jobStore) getJob(id string) (*renderJob, bool) {
 	return j, ok
 }
 
+type backdropLoopMeta struct {
+	path     string
+	tempDir  string
+	provider string
+	model    string
+	origName string
+}
+
 func (st *jobStore) setSessionBackdropLoop(sessionID, loopPath string) error {
+	return st.setSessionBackdropLoopWithMeta(sessionID, loopPath, "", "", "")
+}
+
+func (st *jobStore) setSessionBackdropLoopWithMeta(sessionID, loopPath, provider, model, origName string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	sess, ok := st.sessions[sessionID]
@@ -614,20 +631,38 @@ func (st *jobStore) setSessionBackdropLoop(sessionID, loopPath string) error {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 	sess.backdropLoopPath = loopPath
+	sess.backdropLoopProvider = provider
+	sess.backdropLoopModel = model
+	sess.backdropLoopOrigName = origName
 	return nil
 }
 
 func (st *jobStore) getSessionBackdropLoop(sessionID string) (string, string, error) {
+	meta, err := st.getSessionBackdropLoopMeta(sessionID)
+	if err != nil {
+		return "", meta.tempDir, err
+	}
+	return meta.path, meta.tempDir, nil
+}
+
+func (st *jobStore) getSessionBackdropLoopMeta(sessionID string) (backdropLoopMeta, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	sess, ok := st.sessions[sessionID]
 	if !ok {
-		return "", "", fmt.Errorf("session %q not found", sessionID)
+		return backdropLoopMeta{}, fmt.Errorf("session %q not found", sessionID)
+	}
+	meta := backdropLoopMeta{
+		path:     sess.backdropLoopPath,
+		tempDir:  sess.tempDir,
+		provider: sess.backdropLoopProvider,
+		model:    sess.backdropLoopModel,
+		origName: sess.backdropLoopOrigName,
 	}
 	if sess.backdropLoopPath == "" {
-		return "", sess.tempDir, errors.New("backdrop loop not generated for session")
+		return meta, errors.New("backdrop loop not generated for session")
 	}
-	return sess.backdropLoopPath, sess.tempDir, nil
+	return meta, nil
 }
 
 func (st *jobStore) addLoopJob(job *renderJob) {
