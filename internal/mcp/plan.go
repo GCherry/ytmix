@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 
@@ -21,10 +20,11 @@ import (
 
 const defaultPreviewOffsetSec = 5.0
 
-// PlanDeps supplies host binary lookup and command execution for dry-run planning and preview tools.
+// PlanDeps supplies host binary lookup and media execution for dry-run planning and preview tools.
 type PlanDeps struct {
-	LookPath func(string) (string, error)
-	Runner   CommandRunner
+	LookPath             func(string) (string, error)
+	Executor             mixer.MediaExecutor
+	LegacyFFmpegFallback bool
 }
 
 type planMixArgs = mixArgs
@@ -291,6 +291,7 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 	if err != nil {
 		return mapBuildPlanError(err)
 	}
+	plan.LegacyFFmpegFallback = deps.LegacyFFmpegFallback
 	preparedCfg := plan.Config
 	pathKind := plan.Path
 	normVizCfg := plan.Visualizer
@@ -305,7 +306,7 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 	tracks, err := resolveMixTracks(ctx, in, resolveMixTracksOptions{
 		RequirePath: false,
 		LookPath:    deps.LookPath,
-		Runner:      deps.Runner,
+		Executor:    deps.Executor,
 		HasFFprobe:  hasFFprobe,
 	})
 	if err != nil {
@@ -313,22 +314,22 @@ func handlePlanMix(ctx context.Context, args json.RawMessage, deps PlanDeps) (Ca
 	}
 
 	var bgMetaPtr *probe.BackgroundMeta
-	if (pathKind == render.PathA || pathKind == render.PathB) && deps.Runner != nil && (deps.LookPath == nil || hasFFprobe) {
-		if probed, probeErr := probe.ProbeBackgroundVisual(ctx, preparedCfg.BG, deps.Runner); probeErr == nil {
+	if (pathKind == render.PathA || pathKind == render.PathB) && deps.Executor != nil && (deps.LookPath == nil || hasFFprobe) {
+		if probed, probeErr := probe.ProbeBackgroundVisual(ctx, preparedCfg.BG, render.CommandFunc(deps.Executor)); probeErr == nil {
 			bgMetaPtr = &probed
 		} else if errors.Is(probeErr, context.Canceled) || errors.Is(probeErr, context.DeadlineExceeded) {
 			return CallToolResult{}, probeErr
 		}
 	}
 
-	var estRunner mixer.CommandRunner
-	if hasFFmpeg && deps.Runner != nil {
-		estRunner = deps.Runner
+	var estExecutor mixer.MediaExecutor
+	if hasFFmpeg && deps.Executor != nil {
+		estExecutor = deps.Executor
 	}
 	est, err := plan.Estimate(ctx, tracks, mixer.EstimateOptions{
 		BGMeta:   bgMetaPtr,
 		LookPath: okLookPath,
-		Runner:   estRunner,
+		Executor: estExecutor,
 	})
 	if err != nil {
 		return mapToolError(err)
@@ -550,16 +551,26 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 	if !lookPathAvailable(deps.LookPath, "ffmpeg") {
 		return ErrorToolResult(`required binary "ffmpeg" not found on PATH`), nil
 	}
-	if deps.Runner == nil {
-		return ErrorToolResult("command runner is required for preview_visualizer_frame"), nil
+	if deps.Executor == nil {
+		return ErrorToolResult("media executor is required for preview_visualizer_frame"), nil
 	}
 
-	filters, err := render.DetectFilters(ctx, deps.Runner)
-	if err != nil {
-		return mapToolError(err)
-	}
-	if ok, missing := render.PresetAvailable(normCfg.Preset, filters); !ok {
-		return ErrorToolResult(fmt.Sprintf("auto visualizer %q requires FFmpeg filter %q which is not available in this ffmpeg build", normCfg.Preset, missing)), nil
+	if deps.LegacyFFmpegFallback {
+		filters, err := render.DetectFilters(ctx, deps.Executor)
+		if err != nil {
+			return mapToolError(err)
+		}
+		if ok, missing := render.LegacyPresetAvailable(normCfg.Preset, filters); !ok {
+			return ErrorToolResult(fmt.Sprintf("auto visualizer %q requires FFmpeg filter %q which is not available in this ffmpeg build", normCfg.Preset, missing)), nil
+		}
+	} else if spec, _ := render.LookupVisualizer(normCfg.Preset); len(spec.Required) > 0 {
+		filters, err := render.DetectFilters(ctx, deps.Executor)
+		if err != nil {
+			return mapToolError(err)
+		}
+		if ok, missing := render.PresetAvailable(normCfg.Preset, filters); !ok {
+			return ErrorToolResult(fmt.Sprintf("auto visualizer %q requires FFmpeg filter %q which is not available in this ffmpeg build", normCfg.Preset, missing)), nil
+		}
 	}
 
 	tempDir, err := os.MkdirTemp("", "ytmix-mcp-preview-*")
@@ -607,30 +618,31 @@ func handlePreviewVisualizerFrame(ctx context.Context, args json.RawMessage, dep
 
 	outPNGPath := filepath.Join(tempDir, "preview.png")
 	previewOpts := render.PreviewOptions{
-		AudioInput:    audioInput,
-		IsLavfi:       isLavfi,
-		ASSPath:       assPath,
-		FontsDir:      fontsDir,
-		OutPNGPath:    outPNGPath,
-		OverlayTitles: in.OverlayTitles,
-		OffsetSec:     offsetSec,
-		TotalDuration: totalDuration,
-		Config:        normCfg,
+		AudioInput:           audioInput,
+		IsLavfi:              isLavfi,
+		ASSPath:              assPath,
+		FontsDir:             fontsDir,
+		OutPNGPath:           outPNGPath,
+		OverlayTitles:        in.OverlayTitles,
+		OffsetSec:            offsetSec,
+		TotalDuration:        totalDuration,
+		Config:               normCfg,
+		LegacyFFmpegFallback: deps.LegacyFFmpegFallback,
 	}
 
-	if deps.Runner != nil && reflect.ValueOf(deps.Runner).Pointer() == reflect.ValueOf(mixer.ExecCommandRunner).Pointer() {
-		if err := render.RenderVisualizerPreviewPNG(ctx, previewOpts, deps.Runner, nil); err != nil {
+	if deps.LegacyFFmpegFallback {
+		ffmpegArgs, err := render.BuildPathDPreviewArgs(previewOpts)
+		if err != nil {
+			return ErrorToolResult(err.Error()), nil
+		}
+		if _, err := deps.Executor.Run(ctx, "ffmpeg", ffmpegArgs...); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return CallToolResult{}, err
 			}
 			return ErrorToolResult(fmt.Sprintf("render preview frame: %v", err)), nil
 		}
 	} else {
-		ffmpegArgs, err := render.BuildPathDPreviewArgs(previewOpts)
-		if err != nil {
-			return ErrorToolResult(err.Error()), nil
-		}
-		if _, err := deps.Runner(ctx, "ffmpeg", ffmpegArgs...); err != nil {
+		if err := render.RenderVisualizerPreviewPNG(ctx, previewOpts, deps.Executor); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return CallToolResult{}, err
 			}

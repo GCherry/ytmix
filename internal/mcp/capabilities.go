@@ -12,10 +12,10 @@ import (
 	"github.com/GCherry/ytmix/internal/render"
 )
 
-// CapabilitiesDeps supplies host binary lookup, command execution, and OS metadata for get_capabilities.
+// CapabilitiesDeps supplies host binary lookup, media execution, and OS metadata for get_capabilities.
 type CapabilitiesDeps struct {
 	LookPath func(string) (string, error)
-	Runner   CommandRunner
+	Executor mixer.MediaExecutor
 	GOOS     string
 }
 
@@ -76,7 +76,7 @@ type capabilitiesProbeCache struct {
 	filtersProbed bool
 }
 
-func (c *capabilitiesProbeCache) probeFFmpeg(ctx context.Context, goos string, runner CommandRunner) (EncoderCapability, EncoderCapability, map[string]bool, bool) {
+func (c *capabilitiesProbeCache) probeFFmpeg(ctx context.Context, goos string, ex mixer.MediaExecutor) (EncoderCapability, EncoderCapability, map[string]bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -84,7 +84,7 @@ func (c *capabilitiesProbeCache) probeFFmpeg(ctx context.Context, goos string, r
 		return cloneEncoderCapability(c.encoder), cloneEncoderCapability(c.pathDEncoder), cloneFilterMap(c.availFilters), c.filtersProbed
 	}
 
-	enc, pathDEnc, availFilters, filtersProbed := probeFFmpegDetails(ctx, goos, runner)
+	enc, pathDEnc, availFilters, filtersProbed := probeFFmpegDetails(ctx, goos, ex)
 	if ctx.Err() == nil {
 		c.encoder = cloneEncoderCapability(enc)
 		c.pathDEncoder = cloneEncoderCapability(pathDEnc)
@@ -111,14 +111,14 @@ func cloneFilterMap(in map[string]bool) map[string]bool {
 	return out
 }
 
-func probeFFmpegDetails(ctx context.Context, goos string, runner CommandRunner) (EncoderCapability, EncoderCapability, map[string]bool, bool) {
-	detectedEnc := render.DetectEncoder(ctx, goos, runner)
+func probeFFmpegDetails(ctx context.Context, goos string, ex mixer.MediaExecutor) (EncoderCapability, EncoderCapability, map[string]bool, bool) {
+	detectedEnc := render.DetectEncoder(ctx, goos, ex)
 	enc := EncoderCapability{
 		Name: detectedEnc.Name,
 		Args: append([]string(nil), detectedEnc.Args...),
 	}
 
-	detectedPathDEnc := render.DetectPathDEncoder(ctx, goos, render.DefaultVisualizerResolution, runner)
+	detectedPathDEnc := render.DetectPathDEncoder(ctx, goos, render.DefaultVisualizerResolution, ex)
 	pathDEnc := EncoderCapability{
 		Name: detectedPathDEnc.Name,
 		Args: append([]string(nil), detectedPathDEnc.Args...),
@@ -126,7 +126,7 @@ func probeFFmpegDetails(ctx context.Context, goos string, runner CommandRunner) 
 
 	var availFilters map[string]bool
 	var filtersProbed bool
-	if filters, err := render.DetectFilters(ctx, runner); err == nil {
+	if filters, err := render.DetectFilters(ctx, ex); err == nil {
 		availFilters = filters
 		filtersProbed = true
 	}
@@ -198,11 +198,11 @@ func buildCapabilitiesWithCache(ctx context.Context, deps CapabilitiesDeps, cach
 	var availFilters map[string]bool
 	var filtersProbed bool
 
-	if hasFFmpeg && deps.Runner != nil {
+	if hasFFmpeg && deps.Executor != nil {
 		if cache != nil {
-			enc, pathDEnc, availFilters, filtersProbed = cache.probeFFmpeg(ctx, goos, deps.Runner)
+			enc, pathDEnc, availFilters, filtersProbed = cache.probeFFmpeg(ctx, goos, deps.Executor)
 		} else {
-			enc, pathDEnc, availFilters, filtersProbed = probeFFmpegDetails(ctx, goos, deps.Runner)
+			enc, pathDEnc, availFilters, filtersProbed = probeFFmpegDetails(ctx, goos, deps.Executor)
 		}
 	}
 

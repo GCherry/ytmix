@@ -107,11 +107,16 @@ type MixPlan struct {
 	OutPath                  string
 	TimestampsPath           string
 	OutputsPrepared          bool
+	LegacyFFmpegFallback     bool
 }
 
 // ValidateVisualizerFilters verifies that all FFmpeg filters required for this plan's Path D preset exist.
-func (p MixPlan) ValidateVisualizerFilters(ctx context.Context, runner CommandRunner, cachedFilters map[string]bool) error {
-	return ValidateVisualizerFilters(ctx, p.Config, runner, cachedFilters)
+// When LegacyFFmpegFallback is true, it checks legacy FFmpeg audio-visualization filters instead.
+func (p MixPlan) ValidateVisualizerFilters(ctx context.Context, ex MediaExecutor, cachedFilters map[string]bool) error {
+	if p.LegacyFFmpegFallback {
+		return ValidateLegacyVisualizerFilters(ctx, p.Config, ex, cachedFilters)
+	}
+	return ValidateVisualizerFilters(ctx, p.Config, ex, cachedFilters)
 }
 
 // Estimate computes a pre-render wall-time estimate for this MixPlan without mutating files.
@@ -507,23 +512,51 @@ func ValidateBackgroundFile(bgPath string) error {
 }
 
 // ValidateVisualizerFilters verifies that all FFmpeg filters required for cfg's Path D preset exist.
-// When cachedFilters is nil, it probes `ffmpeg -hide_banner -filters` via runner.
-func ValidateVisualizerFilters(ctx context.Context, cfg Config, runner CommandRunner, cachedFilters map[string]bool) error {
+// Pure-Go audio-reactive presets require no optional FFmpeg audio filters and return nil immediately;
+// "black" checks the "color" filter using cachedFilters or `ffmpeg -hide_banner -filters` via ex.
+func ValidateVisualizerFilters(ctx context.Context, cfg Config, ex MediaExecutor, cachedFilters map[string]bool) error {
+	vizCfg, err := render.ValidateVisualizerConfig(cfg.VisualizerConfig())
+	if err != nil {
+		return err
+	}
+	spec, _ := render.LookupVisualizer(vizCfg.Preset)
+	if len(spec.Required) == 0 {
+		return nil
+	}
+	filters := cachedFilters
+	if filters == nil {
+		if ex == nil {
+			return errors.New("media executor is required to probe FFmpeg visualizer filters")
+		}
+		filters, err = render.DetectFilters(ctx, ex)
+		if err != nil {
+			return err
+		}
+	}
+	if ok, missing := render.PresetAvailable(vizCfg.Preset, filters); !ok {
+		return fmt.Errorf("auto visualizer %q requires FFmpeg filter %q which is not available in this ffmpeg build (run --list-visualizers to inspect available presets)", vizCfg.Preset, missing)
+	}
+	return nil
+}
+
+// ValidateLegacyVisualizerFilters verifies that all legacy FFmpeg filtergraph filters required for
+// cfg's Path D preset exist (used only when LegacyFFmpegFallback is opted in).
+func ValidateLegacyVisualizerFilters(ctx context.Context, cfg Config, ex MediaExecutor, cachedFilters map[string]bool) error {
 	vizCfg, err := render.ValidateVisualizerConfig(cfg.VisualizerConfig())
 	if err != nil {
 		return err
 	}
 	filters := cachedFilters
 	if filters == nil {
-		if runner == nil {
-			return errors.New("command runner is required to probe FFmpeg visualizer filters")
+		if ex == nil {
+			return errors.New("media executor is required to probe FFmpeg visualizer filters")
 		}
-		filters, err = render.DetectFilters(ctx, runner)
+		filters, err = render.DetectFilters(ctx, ex)
 		if err != nil {
 			return err
 		}
 	}
-	if ok, missing := render.PresetAvailable(vizCfg.Preset, filters); !ok {
+	if ok, missing := render.LegacyPresetAvailable(vizCfg.Preset, filters); !ok {
 		return fmt.Errorf("auto visualizer %q requires FFmpeg filter %q which is not available in this ffmpeg build (run --list-visualizers to inspect available presets)", vizCfg.Preset, missing)
 	}
 	return nil

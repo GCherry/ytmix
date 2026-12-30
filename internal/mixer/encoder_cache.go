@@ -54,28 +54,28 @@ func normalizePathDEncoderKey(resolution string) (key, normRes string) {
 
 // DetectEncoder returns the cached general hardware encoder probe result (Path B / video segments),
 // or probes directly when c is nil.
-func (c *EncoderCache) DetectEncoder(ctx context.Context, runner CommandRunner) render.EncoderInfo {
+func (c *EncoderCache) DetectEncoder(ctx context.Context, ex MediaExecutor) render.EncoderInfo {
 	if c == nil {
-		return render.DetectEncoder(ctx, runtime.GOOS, runner)
+		return render.DetectEncoder(ctx, runtime.GOOS, ex)
 	}
-	return c.getOrProbe("default", ctx, runner, func(probeCtx context.Context) render.EncoderInfo {
-		return render.DetectEncoder(probeCtx, c.goos, runner)
+	return c.getOrProbe("default", ctx, ex, func(probeCtx context.Context) render.EncoderInfo {
+		return render.DetectEncoder(probeCtx, c.goos, ex)
 	})
 }
 
 // DetectPathDEncoder returns the cached Path D Auto Visualizer encoder probe result keyed by
 // canonical resolution ("1080p", "1440p", "4k"), or probes directly when c is nil.
-func (c *EncoderCache) DetectPathDEncoder(ctx context.Context, resolution string, runner CommandRunner) render.EncoderInfo {
+func (c *EncoderCache) DetectPathDEncoder(ctx context.Context, resolution string, ex MediaExecutor) render.EncoderInfo {
 	key, normRes := normalizePathDEncoderKey(resolution)
 	if c == nil {
-		return render.DetectPathDEncoder(ctx, runtime.GOOS, normRes, runner)
+		return render.DetectPathDEncoder(ctx, runtime.GOOS, normRes, ex)
 	}
-	return c.getOrProbe(key, ctx, runner, func(probeCtx context.Context) render.EncoderInfo {
-		return render.DetectPathDEncoder(probeCtx, c.goos, normRes, runner)
+	return c.getOrProbe(key, ctx, ex, func(probeCtx context.Context) render.EncoderInfo {
+		return render.DetectPathDEncoder(probeCtx, c.goos, normRes, ex)
 	})
 }
 
-func (c *EncoderCache) getOrProbe(key string, ctx context.Context, runner CommandRunner, probeFn func(context.Context) render.EncoderInfo) render.EncoderInfo {
+func (c *EncoderCache) getOrProbe(key string, ctx context.Context, ex MediaExecutor, probeFn func(context.Context) render.EncoderInfo) render.EncoderInfo {
 	probeCtx := c.baseCtx
 	if probeCtx == nil {
 		probeCtx = ctx
@@ -89,7 +89,7 @@ func (c *EncoderCache) getOrProbe(key string, ctx context.Context, runner Comman
 		c.mu.Unlock()
 		return cloneEncoderInfo(info)
 	}
-	if runner == nil || probeCtx.Err() != nil {
+	if ex == nil || probeCtx.Err() != nil {
 		c.mu.Unlock()
 		return cloneEncoderInfo(probeFn(probeCtx))
 	}

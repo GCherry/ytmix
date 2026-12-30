@@ -35,10 +35,10 @@ const (
 )
 
 // RunFunc executes the full Mix pipeline from plan.Config.AudioDir.
-type RunFunc func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+type RunFunc func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, lookPath func(string) (string, error), ex mixer.MediaExecutor) error
 
 // RunWithTracksFunc executes the full Mix pipeline using an explicit ordered Track slice.
-type RunWithTracksFunc func(ctx context.Context, plan mixer.MixPlan, tracks []mixer.Track, sink mixer.TelemetrySink, lookPath func(string) (string, error), runner mixer.CommandRunner, streamRunner mixer.StreamRunner) error
+type RunWithTracksFunc func(ctx context.Context, plan mixer.MixPlan, tracks []mixer.Track, sink mixer.TelemetrySink, lookPath func(string) (string, error), ex mixer.MediaExecutor) error
 
 // NewOpaqueID generates a cryptographically random opaque identifier with the given prefix.
 func NewOpaqueID(prefix string) (string, error) {
@@ -319,8 +319,7 @@ func (j *Job) finish(err error, now time.Time) Snapshot {
 type ManagerConfig struct {
 	MaxJobs         int
 	LookPath        func(string) (string, error)
-	Runner          mixer.CommandRunner
-	StreamRunner    mixer.StreamRunner
+	Executor        mixer.MediaExecutor
 	RunFn           RunFunc
 	RunWithTracksFn RunWithTracksFunc
 	OnEvict         func(jobID string)
@@ -354,8 +353,7 @@ type StartSpec struct {
 type Manager struct {
 	maxJobs         int
 	lookPath        func(string) (string, error)
-	runner          mixer.CommandRunner
-	streamRunner    mixer.StreamRunner
+	executor        mixer.MediaExecutor
 	runFn           RunFunc
 	runWithTracksFn RunWithTracksFunc
 	onEvict         func(jobID string)
@@ -401,8 +399,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	return &Manager{
 		maxJobs:         maxJobs,
 		lookPath:        lookPath,
-		runner:          cfg.Runner,
-		streamRunner:    cfg.StreamRunner,
+		executor:        cfg.Executor,
 		runFn:           runFn,
 		runWithTracksFn: runWithTracksFn,
 		onEvict:         cfg.OnEvict,
@@ -592,9 +589,9 @@ func (m *Manager) runJob(ctx context.Context, job *Job, spec StartSpec) {
 
 	var err error
 	if spec.UseExplicitTracks {
-		err = m.runWithTracksFn(ctx, spec.Plan, spec.Tracks, sink, m.lookPath, m.runner, m.streamRunner)
+		err = m.runWithTracksFn(ctx, spec.Plan, spec.Tracks, sink, m.lookPath, m.executor)
 	} else {
-		err = m.runFn(ctx, spec.Plan, sink, m.lookPath, m.runner, m.streamRunner)
+		err = m.runFn(ctx, spec.Plan, sink, m.lookPath, m.executor)
 	}
 
 	snap := job.finish(err, m.now())

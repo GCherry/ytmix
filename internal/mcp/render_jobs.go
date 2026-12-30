@@ -31,14 +31,14 @@ type RunFunc = mixjob.RunFunc
 // RunWithTracksFunc executes the full Mix pipeline using an explicit ordered Track slice.
 type RunWithTracksFunc = mixjob.RunWithTracksFunc
 
-// RenderDeps supplies host binary lookup, command runners, optional pipeline hooks, and job retention limits.
+// RenderDeps supplies host binary lookup, media execution, optional pipeline hooks, and job retention limits.
 type RenderDeps struct {
-	LookPath        func(string) (string, error)
-	Runner          CommandRunner
-	StreamRunner    mixer.StreamRunner
-	RunFn           RunFunc
-	RunWithTracksFn RunWithTracksFunc
-	MaxJobs         int
+	LookPath             func(string) (string, error)
+	Executor             mixer.MediaExecutor
+	LegacyFFmpegFallback bool
+	RunFn                RunFunc
+	RunWithTracksFn      RunWithTracksFunc
+	MaxJobs              int
 }
 
 // RenderJobStatus identifies the lifecycle state of an async MCP Mix render job.
@@ -202,8 +202,7 @@ func RegisterRenderTools(r *Registry, deps RenderDeps) *RenderJobManager {
 	mgr.jobs = mixjob.NewManager(mixjob.ManagerConfig{
 		MaxJobs:         maxJobs,
 		LookPath:        safeLookPathFunc(deps.LookPath),
-		Runner:          deps.Runner,
-		StreamRunner:    deps.StreamRunner,
+		Executor:        deps.Executor,
 		RunFn:           deps.RunFn,
 		RunWithTracksFn: deps.RunWithTracksFn,
 		OnEvict: func(jobID string) {
@@ -474,6 +473,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	if err != nil {
 		return mapBuildPlanError(err)
 	}
+	plan.LegacyFFmpegFallback = m.deps.LegacyFFmpegFallback
 	preparedCfg := plan.Config
 	pathKind := plan.Path
 
@@ -482,7 +482,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	}
 
 	if pathKind == render.PathD {
-		if err := plan.ValidateVisualizerFilters(ctx, m.deps.Runner, nil); err != nil {
+		if err := plan.ValidateVisualizerFilters(ctx, m.deps.Executor, nil); err != nil {
 			return mapToolError(err)
 		}
 	}
@@ -492,7 +492,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	tracks, err := resolveMixTracks(ctx, in.mixArgs, resolveMixTracksOptions{
 		RequirePath: true,
 		LookPath:    lookPath,
-		Runner:      m.deps.Runner,
+		Executor:    m.deps.Executor,
 		HasFFprobe:  hasFFprobe,
 	})
 	if err != nil {
@@ -502,7 +502,7 @@ func (m *RenderJobManager) handleStartRender(ctx context.Context, args json.RawM
 	est, err := plan.Estimate(ctx, tracks, mixer.EstimateOptions{
 		SkipFilterValidation: true,
 		LookPath:             lookPath,
-		Runner:               m.deps.Runner,
+		Executor:             m.deps.Executor,
 	})
 	if err != nil {
 		return mapToolError(err)
@@ -642,11 +642,11 @@ func (m *RenderJobManager) handleVerifyMix(ctx context.Context, args json.RawMes
 	if !lookPathAvailable(m.deps.LookPath, "ffprobe") {
 		return ErrorToolResult(`required binary "ffprobe" not found on PATH`), nil
 	}
-	if m.deps.Runner == nil {
-		return ErrorToolResult("ffprobe runner is required for verify_mix"), nil
+	if m.deps.Executor == nil {
+		return ErrorToolResult("ffprobe media executor is required for verify_mix"), nil
 	}
 
-	raw, err := m.deps.Runner(
+	raw, err := m.deps.Executor.Run(
 		ctx,
 		"ffprobe",
 		"-v", "error",

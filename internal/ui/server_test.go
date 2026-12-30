@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -71,24 +72,25 @@ func okLookPath(name string) (string, error) {
 	return "/usr/bin/" + name, nil
 }
 
-func stubPipelineRunner(t *testing.T, probeDurations map[string]string) func(context.Context, string, ...string) ([]byte, error) {
+func stubPipelineRunner(t *testing.T, probeDurations map[string]string) *render.FakeMediaExecutor {
 	t.Helper()
-	return func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffprobe" {
-			target := args[len(args)-1]
-			dur := "5.000000"
-			for substr, val := range probeDurations {
-				if strings.Contains(target, substr) {
-					dur = val
-					break
+	return &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" {
+				target := args[len(args)-1]
+				dur := "5.000000"
+				for substr, val := range probeDurations {
+					if strings.Contains(target, substr) {
+						dur = val
+						break
+					}
 				}
+				return []byte(`{"format":{"duration":"` + dur + `","tags":{}}}`), nil
 			}
-			return []byte(`{"format":{"duration":"` + dur + `","tags":{}}}`), nil
-		}
-		if name == "ffmpeg" {
-			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "-filters") {
-				return []byte(`Filters:
+			if name == "ffmpeg" {
+				joined := strings.Join(args, " ")
+				if strings.Contains(joined, "-filters") {
+					return []byte(`Filters:
  .. color |->V Color
  .. showwaves A->V Wave
  TS gblur V->V Blur
@@ -107,19 +109,36 @@ func stubPipelineRunner(t *testing.T, probeDurations map[string]string) func(con
  TS colorchannelmixer V->V Mixer
  TS fade V->V Fade
 `), nil
+				}
+				// Write dummy output file for final render commands so /output download succeeds.
+				if len(args) > 0 {
+					last := args[len(args)-1]
+					if strings.HasSuffix(strings.ToLower(last), ".mp4") {
+						if err := os.WriteFile(last, []byte("FAKE_MP4_DATA"), 0600); err != nil {
+							return nil, err
+						}
+					}
+				}
+				return nil, nil
 			}
-			// Write dummy output file for final render commands so /output download succeeds.
+			return nil, errors.New("unexpected binary: " + name)
+		},
+		PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+			if writeFrames != nil {
+				if err := writeFrames(ctx, io.Discard); err != nil {
+					return err
+				}
+			}
 			if len(args) > 0 {
 				last := args[len(args)-1]
 				if strings.HasSuffix(strings.ToLower(last), ".mp4") {
 					if err := os.WriteFile(last, []byte("FAKE_MP4_DATA"), 0600); err != nil {
-						return nil, err
+						return err
 					}
 				}
 			}
-			return nil, nil
-		}
-		return nil, errors.New("unexpected binary: " + name)
+			return nil
+		},
 	}
 }
 
@@ -151,7 +170,7 @@ func TestStaticAssetsAndHealth(t *testing.T) {
 		Port:     8080,
 		AudioDir: "./tracks",
 		LookPath: okLookPath,
-		Runner:   stubPipelineRunner(t, nil),
+		Executor: stubPipelineRunner(t, nil),
 		GOOS:     "linux",
 	})
 	if err != nil {
@@ -227,15 +246,17 @@ func TestHealthCachesEncoderProbe(t *testing.T) {
 		Port:     8080,
 		LookPath: okLookPath,
 		GOOS:     "linux",
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffmpeg" {
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					filterProbes.Add(1)
-					return []byte(" .. color |->V c\n .. showfreqs A->V f\n"), nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffmpeg" {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						filterProbes.Add(1)
+						return []byte(" .. color |->V c\n .. showfreqs A->V f\n"), nil
+					}
+					encoderProbes.Add(1)
 				}
-				encoderProbes.Add(1)
-			}
-			return nil, nil
+				return nil, nil
+			},
 		},
 	})
 	if err != nil {
@@ -288,11 +309,13 @@ func TestHealthDegradedAndLANRestriction(t *testing.T) {
 			}
 			return "/usr/bin/" + name, nil
 		},
-		Runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "ffmpeg" {
-				probeCalls.Add(1)
-			}
-			return nil, nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				if name == "ffmpeg" {
+					probeCalls.Add(1)
+				}
+				return nil, nil
+			},
 		},
 		GOOS: "linux",
 	})
@@ -332,7 +355,7 @@ func TestProbeUploadValidationAndOpaqueTokens(t *testing.T) {
 		Host:           "127.0.0.1",
 		Port:           8080,
 		LookPath:       okLookPath,
-		Runner:         stubPipelineRunner(t, map[string]string{"Beta": "12.0", "Alpha": "8.0"}),
+		Executor:       stubPipelineRunner(t, map[string]string{"Beta": "12.0", "Alpha": "8.0"}),
 		MaxUploadBytes: 1024 * 1024,
 	})
 	if err != nil {
@@ -378,10 +401,10 @@ func TestProbeUploadValidationAndOpaqueTokens(t *testing.T) {
 
 func TestRenderUploadFlowSSEAndDownloads(t *testing.T) {
 	outDir := t.TempDir()
-	baseRunner := stubPipelineRunner(t, map[string]string{"track_0002": "10.0", "track_0001": "6.0"})
+	baseExec := stubPipelineRunner(t, map[string]string{"track_0002": "10.0", "track_0001": "6.0"})
 	sseReady := make(chan struct{})
 	streamRunner := func(ctx context.Context, onLine func(string), name string, args ...string) error {
-		if _, err := baseRunner(ctx, name, args...); err != nil {
+		if _, err := baseExec.Run(ctx, name, args...); err != nil {
 			return err
 		}
 		select {
@@ -404,12 +427,15 @@ func TestRenderUploadFlowSSEAndDownloads(t *testing.T) {
 		return nil
 	}
 	srv, err := NewServer(Config{
-		Host:           "127.0.0.1",
-		Port:           8080,
-		WorkspaceDir:   outDir,
-		LookPath:       okLookPath,
-		Runner:         baseRunner,
-		StreamRunner:   streamRunner,
+		Host:         "127.0.0.1",
+		Port:         8080,
+		WorkspaceDir: outDir,
+		LookPath:     okLookPath,
+		Executor: &render.FakeMediaExecutor{
+			RunFunc:        baseExec.RunFunc,
+			StreamFunc:     streamRunner,
+			PipeFramesFunc: baseExec.PipeFramesFunc,
+		},
 		GOOS:           "linux",
 		MaxUploadBytes: 10 * 1024 * 1024,
 	})
@@ -604,7 +630,7 @@ func TestRenderRejectsConcurrentAndInvalidInputs(t *testing.T) {
 		Port:         8080,
 		WorkspaceDir: workDir,
 		LookPath:     okLookPath,
-		Runner:       blockingRunner,
+		Executor:     &render.FakeMediaExecutor{RunFunc: blockingRunner},
 		GOOS:         "linux",
 	})
 	if err != nil {
@@ -679,7 +705,7 @@ func TestUploadLimitAndCleanup(t *testing.T) {
 		Host:           "127.0.0.1",
 		Port:           8080,
 		LookPath:       okLookPath,
-		Runner:         stubPipelineRunner(t, nil),
+		Executor:       stubPipelineRunner(t, nil),
 		MaxUploadBytes: 64,
 	})
 	if err != nil {
@@ -698,7 +724,7 @@ func TestUploadLimitAndCleanup(t *testing.T) {
 		Host:     "127.0.0.1",
 		Port:     8080,
 		LookPath: okLookPath,
-		Runner:   stubPipelineRunner(t, nil),
+		Executor: stubPipelineRunner(t, nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -736,7 +762,7 @@ func TestLocalBackgroundPreviewGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, WorkspaceDir: dir, LookPath: okLookPath, Runner: stubPipelineRunner(t, nil)})
+	srv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, WorkspaceDir: dir, LookPath: okLookPath, Executor: stubPipelineRunner(t, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +797,7 @@ func TestLocalBackgroundPreviewGuard(t *testing.T) {
 }
 
 func TestCSRFSameOriginAndContentTypeGuards(t *testing.T) {
-	srv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, LookPath: okLookPath, Runner: stubPipelineRunner(t, nil)})
+	srv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, LookPath: okLookPath, Executor: stubPipelineRunner(t, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +846,7 @@ func TestCSRFSameOriginAndContentTypeGuards(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "01_A.mp3"), []byte("a"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		localSrv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, WorkspaceDir: dir, LookPath: okLookPath, Runner: stubPipelineRunner(t, nil)})
+		localSrv, err := NewServer(Config{Host: "127.0.0.1", Port: 8080, WorkspaceDir: dir, LookPath: okLookPath, Executor: stubPipelineRunner(t, nil)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -876,7 +902,7 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 			Out:          "my_mix.mp4",
 			Timestamps:   "my_chapters.txt",
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -950,7 +976,7 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 			OutDir:       exportDir,
 			AllowDirs:    []string{mediaDir},
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, map[string]string{"Track": "6.0"}),
+			Executor:     stubPipelineRunner(t, map[string]string{"Track": "6.0"}),
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -1071,7 +1097,7 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1161,7 +1187,7 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1214,7 +1240,7 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 			WorkspaceDir:    ws,
 			IncludeHomeRoot: true,
 			LookPath:        okLookPath,
-			Runner:          stubPipelineRunner(t, nil),
+			Executor:        stubPipelineRunner(t, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1241,13 +1267,16 @@ func TestAllowedRootsAndOutputLocationAPIs(t *testing.T) {
 }
 
 func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
-	t.Run("health reports unavailable preset when required filter missing and rejects it before claiming job", func(t *testing.T) {
-		baseRunner := stubPipelineRunner(t, nil)
-		runnerNo3D := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte(" .. color |->V Color\n .. showfreqs A->V Freqs\n"), nil
-			}
-			return baseRunner(ctx, name, args...)
+	t.Run("health reports Pure-Go presets available without a3dscope, black unavailable without color, and rejects black before claiming job", func(t *testing.T) {
+		baseExec := stubPipelineRunner(t, nil)
+		execNo3DOrColor := &render.FakeMediaExecutor{
+			RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return baseExec.Run(ctx, name, args...)
+			},
+			PipeFramesFunc: baseExec.PipeFramesFunc,
 		}
 		ws := t.TempDir()
 		srv, err := NewServer(Config{
@@ -1255,7 +1284,7 @@ func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       runnerNo3D,
+			Executor:     execNo3DOrColor,
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -1271,20 +1300,22 @@ func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
 		if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
 			t.Fatal(err)
 		}
-		var barsOK, scopeOK *bool
+		var barsDTO, scopeDTO, blackDTO *visualizerDTO
 		for i := range health.Visualizers {
 			v := &health.Visualizers[i]
 			switch v.ID {
 			case "bars":
-				val := v.Available
-				barsOK = &val
+				barsDTO = v
 			case "3dscope":
-				val := v.Available
-				scopeOK = &val
+				scopeDTO = v
+			case "black":
+				blackDTO = v
 			}
 		}
-		if barsOK == nil || !*barsOK || scopeOK == nil || *scopeOK {
-			t.Fatalf("expected bars available=true and 3dscope available=false, got bars=%v 3dscope=%v", barsOK, scopeOK)
+		if barsDTO == nil || !barsDTO.Available || barsDTO.Filter != "pure-go" ||
+			scopeDTO == nil || !scopeDTO.Available || scopeDTO.Filter != "pure-go" ||
+			blackDTO == nil || blackDTO.Available || blackDTO.Filter != "color=c=black" {
+			t.Fatalf("unexpected visualizer availability/filter: bars=%+v 3dscope=%+v black=%+v", barsDTO, scopeDTO, blackDTO)
 		}
 
 		// Probe one uploaded MP3 so we can test /api/render + /audio.
@@ -1299,13 +1330,13 @@ func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Unavailable 3dscope fails synchronously with 400 before creating OutDir on disk.
+		// Unavailable black fails synchronously with 400 mentioning color before creating OutDir on disk.
 		uncreatedOutDir := filepath.Join(ws, "should-not-exist")
 		badBody, _ := json.Marshal(map[string]any{
 			"sessionId":  probed.SessionID,
 			"trackIds":   []string{probed.Tracks[0].ID},
 			"bgMode":     "visualizer",
-			"visualizer": "3dscope",
+			"visualizer": "black",
 			"outDir":     uncreatedOutDir,
 		})
 		badReq := httptest.NewRequest(http.MethodPost, "/api/render", bytes.NewReader(badBody))
@@ -1313,11 +1344,37 @@ func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
 		badReq.RemoteAddr = "127.0.0.1:50000"
 		badRec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(badRec, badReq)
-		if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "a3dscope") {
-			t.Fatalf("expected 400 mentioning a3dscope, got %d: %s", badRec.Code, badRec.Body.String())
+		if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "color") {
+			t.Fatalf("expected 400 mentioning color, got %d: %s", badRec.Code, badRec.Body.String())
 		}
 		if _, statErr := os.Stat(uncreatedOutDir); !os.IsNotExist(statErr) {
 			t.Fatalf("expected rejected visualizer filter not to create %q, statErr=%v", uncreatedOutDir, statErr)
+		}
+
+		// Pure-Go 3dscope starts and completes even without a3dscope in ffmpeg -filters.
+		ok3DBody, _ := json.Marshal(map[string]any{
+			"sessionId":  probed.SessionID,
+			"trackIds":   []string{probed.Tracks[0].ID},
+			"bgMode":     "visualizer",
+			"visualizer": "3dscope",
+			"outDir":     filepath.Join(ws, "ok-3dscope"),
+		})
+		ok3DReq := httptest.NewRequest(http.MethodPost, "/api/render", bytes.NewReader(ok3DBody))
+		ok3DReq.Header.Set("Content-Type", "application/json")
+		ok3DReq.RemoteAddr = "127.0.0.1:50000"
+		ok3DRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(ok3DRec, ok3DReq)
+		if ok3DRec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for Pure-Go 3dscope without a3dscope, got %d: %s", ok3DRec.Code, ok3DRec.Body.String())
+		}
+		var started3D renderStartResponse
+		if err := json.Unmarshal(ok3DRec.Body.Bytes(), &started3D); err != nil {
+			t.Fatal(err)
+		}
+		sse3D := newSSERecorder()
+		srv.Handler().ServeHTTP(sse3D, httptest.NewRequest(http.MethodGet, started3D.EventsURL, nil))
+		if !strings.Contains(sse3D.String(), "event: complete") {
+			t.Fatalf("expected complete SSE event for Pure-Go 3dscope render, got:\n%s", sse3D.String())
 		}
 
 		// Invalid brightness (explicit 0 and 9 and 101), negative fade, mutual exclusion all fail with 400.
@@ -1378,7 +1435,7 @@ func TestPathDServerHealthRenderLANAndTrackAudio(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: t.TempDir(),
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -1476,7 +1533,7 @@ func TestNativePickerEndpointAndSessionRoots(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, map[string]string{"Outside": "5.0"}),
+			Executor:     stubPipelineRunner(t, map[string]string{"Outside": "5.0"}),
 			PickPath: func(_ context.Context, kind, _ string) (string, error) {
 				if nextPick == "" {
 					return "", ErrPickerCancelled
@@ -1628,7 +1685,7 @@ func TestNativePickerEndpointAndSessionRoots(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 			PickPath: func(_ context.Context, _ string, _ string) (string, error) {
 				switch mode {
 				case "unavailable":
@@ -1764,16 +1821,19 @@ func TestEstimateEndpointAndSecurityGuards(t *testing.T) {
 	}
 
 	var bgProbes atomic.Int32
-	baseRunner := stubPipelineRunner(t, map[string]string{"01_Track": "120.0", "02_Track": "180.0"})
-	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffprobe" && len(args) > 0 {
-			target := args[len(args)-1]
-			if strings.Contains(target, "loop.mp4") {
-				bgProbes.Add(1)
-				return []byte(`{"format":{"duration":"12.000000"},"streams":[{"codec_name":"h264","width":1920,"height":1080,"r_frame_rate":"30/1","avg_frame_rate":"30/1","nb_frames":"360","pix_fmt":"yuv420p"}]}`), nil
+	baseExec := stubPipelineRunner(t, map[string]string{"01_Track": "120.0", "02_Track": "180.0"})
+	runner := &render.FakeMediaExecutor{
+		RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" && len(args) > 0 {
+				target := args[len(args)-1]
+				if strings.Contains(target, "loop.mp4") {
+					bgProbes.Add(1)
+					return []byte(`{"format":{"duration":"12.000000"},"streams":[{"codec_name":"h264","width":1920,"height":1080,"r_frame_rate":"30/1","avg_frame_rate":"30/1","nb_frames":"360","pix_fmt":"yuv420p"}]}`), nil
+				}
 			}
-		}
-		return baseRunner(ctx, name, args...)
+			return baseExec.Run(ctx, name, args...)
+		},
+		PipeFramesFunc: baseExec.PipeFramesFunc,
 	}
 
 	srv, err := NewServer(Config{
@@ -1781,7 +1841,7 @@ func TestEstimateEndpointAndSecurityGuards(t *testing.T) {
 		Port:         8080,
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       runner,
+		Executor:     runner,
 		GOOS:         "linux",
 	})
 	if err != nil {
@@ -1991,7 +2051,7 @@ func TestEstimateEndpointAndSecurityGuards(t *testing.T) {
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       runner,
+			Executor:     runner,
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -2029,18 +2089,21 @@ func TestEstimateEndpointAndSecurityGuards(t *testing.T) {
 	})
 
 	t.Run("local bgMode returns 200 with fallback default loop assumptions when ffprobe BG probe fails", func(t *testing.T) {
-		failingBGProbeRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" && len(args) > 0 && strings.Contains(args[len(args)-1], "loop.mp4") {
-				return nil, errors.New("ffprobe failed on corrupt loop header")
-			}
-			return baseRunner(ctx, name, args...)
+		failingBGProbeExec := &render.FakeMediaExecutor{
+			RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" && len(args) > 0 && strings.Contains(args[len(args)-1], "loop.mp4") {
+					return nil, errors.New("ffprobe failed on corrupt loop header")
+				}
+				return baseExec.Run(ctx, name, args...)
+			},
+			PipeFramesFunc: baseExec.PipeFramesFunc,
 		}
 		fallbackSrv, err := NewServer(Config{
 			Host:         "127.0.0.1",
 			Port:         8080,
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       failingBGProbeRunner,
+			Executor:     failingBGProbeExec,
 			GOOS:         "linux",
 		})
 		if err != nil {
@@ -2090,7 +2153,7 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 	}
 
 	sseReady := make(chan struct{})
-	baseRunner := stubPipelineRunner(t, map[string]string{"01_A": "30.0", "02_B": "40.0"})
+	baseExec := stubPipelineRunner(t, map[string]string{"01_A": "30.0", "02_B": "40.0"})
 	gatedRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "ffmpeg" {
 			select {
@@ -2099,7 +2162,7 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}
-		return baseRunner(ctx, name, args...)
+		return baseExec.Run(ctx, name, args...)
 	}
 	streamRunner := func(ctx context.Context, onLine func(string), name string, args ...string) error {
 		if _, err := gatedRunner(ctx, name, args...); err != nil {
@@ -2121,9 +2184,12 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 		Port:         8080,
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       gatedRunner,
-		StreamRunner: streamRunner,
-		GOOS:         "linux",
+		Executor: &render.FakeMediaExecutor{
+			RunFunc:        gatedRunner,
+			StreamFunc:     streamRunner,
+			PipeFramesFunc: baseExec.PipeFramesFunc,
+		},
+		GOOS: "linux",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2246,24 +2312,27 @@ func TestSessionTrackMediaEndpointsAndSecurity(t *testing.T) {
 	}
 
 	var id3Extractions atomic.Int32
-	baseRunner := stubPipelineRunner(t, nil)
-	mediaRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffprobe" {
-			target := args[len(args)-1]
-			if strings.Contains(target, "02_Embedded") || strings.Contains(target, "track_0001") {
-				return []byte(`{"format":{"duration":"12.0","tags":{"title":"Embedded Track"}},"streams":[{"index":1,"codec_type":"video","codec_name":"png","width":500,"height":500,"disposition":{"attached_pic":1}}]}`), nil
+	baseExec := stubPipelineRunner(t, nil)
+	mediaExec := &render.FakeMediaExecutor{
+		RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffprobe" {
+				target := args[len(args)-1]
+				if strings.Contains(target, "02_Embedded") || strings.Contains(target, "track_0001") {
+					return []byte(`{"format":{"duration":"12.0","tags":{"title":"Embedded Track"}},"streams":[{"index":1,"codec_type":"video","codec_name":"png","width":500,"height":500,"disposition":{"attached_pic":1}}]}`), nil
+				}
+				return []byte(`{"format":{"duration":"10.0","tags":{"title":"Sidecar Track"}},"streams":[]}`), nil
 			}
-			return []byte(`{"format":{"duration":"10.0","tags":{"title":"Sidecar Track"}},"streams":[]}`), nil
-		}
-		if name == "ffmpeg" && len(args) > 0 && strings.Contains(strings.Join(args, " "), "-frames:v 1") {
-			id3Extractions.Add(1)
-			outPath := args[len(args)-1]
-			if err := os.WriteFile(outPath, squarePNG, 0600); err != nil {
-				return nil, err
+			if name == "ffmpeg" && len(args) > 0 && strings.Contains(strings.Join(args, " "), "-frames:v 1") {
+				id3Extractions.Add(1)
+				outPath := args[len(args)-1]
+				if err := os.WriteFile(outPath, squarePNG, 0600); err != nil {
+					return nil, err
+				}
+				return nil, nil
 			}
-			return nil, nil
-		}
-		return baseRunner(ctx, name, args...)
+			return baseExec.Run(ctx, name, args...)
+		},
+		PipeFramesFunc: baseExec.PipeFramesFunc,
 	}
 
 	srv, err := NewServer(Config{
@@ -2271,7 +2340,7 @@ func TestSessionTrackMediaEndpointsAndSecurity(t *testing.T) {
 		Port:           8080,
 		WorkspaceDir:   ws,
 		LookPath:       okLookPath,
-		Runner:         mediaRunner,
+		Executor:       mediaExec,
 		MaxUploadBytes: 1024 * 1024,
 	})
 	if err != nil {
@@ -2442,7 +2511,7 @@ func TestSessionTrackMediaEndpointsAndSecurity(t *testing.T) {
 		Port:           8080,
 		WorkspaceDir:   ws,
 		LookPath:       okLookPath,
-		Runner:         mediaRunner,
+		Executor:       mediaExec,
 		MaxUploadBytes: 1024 * 1024,
 	})
 	if err != nil {
@@ -2522,7 +2591,7 @@ func TestSessionTracksAppend(t *testing.T) {
 		Port:           8080,
 		WorkspaceDir:   ws,
 		LookPath:       okLookPath,
-		Runner:         stubPipelineRunner(t, nil),
+		Executor:       stubPipelineRunner(t, nil),
 		GOOS:           "linux",
 		MaxUploadBytes: 1024,
 	})

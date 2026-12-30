@@ -131,7 +131,7 @@ type ResolveSegmentsOptions struct {
 	ArtProbed            bool
 	SkipFileCheck        bool
 	DisableAutoDiscovery bool
-	Runner               CommandRunner
+	Executor             MediaExecutor
 }
 
 // ResolvedTrackSegments holds resolved Layer 0, per-Track render segments, estimator inputs, and transition.
@@ -151,10 +151,10 @@ func (p MixPlan) ResolveSegments(ctx context.Context, tracks []Track, opts Resol
 // ResolveTrackSegments resolves Layer 0 and per-Track visual segments according to precedence:
 // (1) explicit TrackOverrides / manifest entry, (2) sidecar media when auto-discovery is active,
 // (3) embedded ID3 attached_pic (extracted into tempDir when non-empty), and (4) LayerBackdrop (L0 Only).
-func ResolveTrackSegments(ctx context.Context, cfg Config, tracks []Track, tempDir string, runner CommandRunner) (render.Layer0Spec, []render.TrackSegmentSpec, error) {
+func ResolveTrackSegments(ctx context.Context, cfg Config, tracks []Track, tempDir string, ex MediaExecutor) (render.Layer0Spec, []render.TrackSegmentSpec, error) {
 	res, err := (MixPlan{Config: cfg}).ResolveSegments(ctx, tracks, ResolveSegmentsOptions{
-		TempDir: tempDir,
-		Runner:  runner,
+		TempDir:  tempDir,
+		Executor: ex,
 	})
 	return res.Layer0, res.Segments, err
 }
@@ -178,7 +178,8 @@ func resolveTrackSegmentsWithPlan(
 	cfg := plan.Config
 	tempDir := opts.TempDir
 	artProbed := opts.ArtProbed
-	runner := opts.Runner
+	ex := opts.Executor
+	cmdFn := render.CommandFunc(ex)
 
 	var manifest TrackMediaManifest
 	if plan.Manifest != nil {
@@ -204,8 +205,8 @@ func resolveTrackSegmentsWithPlan(
 	}
 	layer0.BeatReactive = cfg.BeatReactive
 	layer0.MotionSubtlety = cfg.MotionSubtlety
-	if cfg.BeatReactive && tempDir != "" && len(tracks) > 0 && isExecRunners(runner, nil) {
-		if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tracks[0].Path, nil); bpmErr == nil && bpmRes.HighConfidence {
+	if cfg.BeatReactive && tempDir != "" && len(tracks) > 0 && ex != nil {
+		if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tracks[0].Path, ex); bpmErr == nil && bpmRes.HighConfidence {
 			layer0.TrackBPM = bpmRes.BPM
 		}
 	}
@@ -214,7 +215,7 @@ func resolveTrackSegmentsWithPlan(
 		if len(tracks) > 0 {
 			audioForL0 = tracks[0].Path
 		}
-		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, runner)
+		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, ex)
 		if animErr != nil {
 			return ResolvedTrackSegments{}, fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
 		}
@@ -337,7 +338,7 @@ func resolveTrackSegmentsWithPlan(
 					}
 				} else if tempDir != "" {
 					artOut := filepath.Join(tempDir, fmt.Sprintf("art_%d.jpg", i))
-					if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, runner); err != nil {
+					if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, cmdFn); err != nil {
 						return ResolvedTrackSegments{}, err
 					}
 					mediaPath = artOut
@@ -382,8 +383,8 @@ func resolveTrackSegmentsWithPlan(
 				hasArt := tr.HasEmbeddedArt
 				artW := tr.EmbeddedArtWidth
 				artH := tr.EmbeddedArtHeight
-				if !hasArt && !artProbed && runner != nil {
-					art, err := probe.ProbeEmbeddedArt(ctx, tr.Path, runner)
+				if !hasArt && !artProbed && cmdFn != nil {
+					art, err := probe.ProbeEmbeddedArt(ctx, tr.Path, cmdFn)
 					if err != nil {
 						return ResolvedTrackSegments{}, err
 					}
@@ -398,7 +399,7 @@ func resolveTrackSegmentsWithPlan(
 					mediaH = artH
 					if tempDir != "" {
 						artOut := filepath.Join(tempDir, fmt.Sprintf("art_%d.jpg", i))
-						if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, runner); err != nil {
+						if err := probe.ExtractEmbeddedArt(ctx, tr.Path, artOut, cmdFn); err != nil {
 							return ResolvedTrackSegments{}, err
 						}
 						mediaPath = artOut
@@ -418,8 +419,8 @@ func resolveTrackSegmentsWithPlan(
 			} else {
 				needsProbe := (mediaKind == render.BackgroundKindVideo && (mediaFPS <= 0 || mediaW <= 0 || mediaH <= 0)) ||
 					(overrideMode == "" && layout == TrackMediaLayoutAuto && !isEmbeddedID3 && (mediaW <= 0 || mediaH <= 0))
-				if mediaPath != "" && runner != nil && needsProbe {
-					if meta, err := probe.ProbeBackgroundVisual(ctx, mediaPath, runner); err == nil {
+				if mediaPath != "" && cmdFn != nil && needsProbe {
+					if meta, err := probe.ProbeBackgroundVisual(ctx, mediaPath, cmdFn); err == nil {
 						if meta.Width > 0 {
 							mediaW = meta.Width
 						}
@@ -518,13 +519,13 @@ func resolveTrackSegmentsWithPlan(
 				motionSubtlety = ov.MotionSubtlety
 			}
 		}
-		if (beatReactive || cfg.AnimateLoops) && trackBPM <= 0 && tempDir != "" && isExecRunners(runner, nil) {
-			if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tr.Path, nil); bpmErr == nil && bpmRes.HighConfidence {
+		if (beatReactive || cfg.AnimateLoops) && trackBPM <= 0 && tempDir != "" && ex != nil {
+			if bpmRes, bpmErr := render.DetectTrackBPM(ctx, tr.Path, ex); bpmErr == nil && bpmRes.HighConfidence {
 				trackBPM = bpmRes.BPM
 			}
 		}
 		if cfg.AnimateLoops && tempDir != "" && layerMode != render.LayerBackdrop && mediaPath != "" && mediaKind == render.BackgroundKindImage {
-			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, runner)
+			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, ex)
 			if animErr != nil {
 				return ResolvedTrackSegments{}, fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
 			}
@@ -593,7 +594,7 @@ func animateStaticVisualForConfig(
 	imagePath, audioPath string,
 	trackBPM float64,
 	layerMode, workDir string,
-	runner CommandRunner,
+	ex MediaExecutor,
 ) (LoopResult, error) {
 	absPath, err := filepath.Abs(imagePath)
 	if err != nil {
@@ -607,10 +608,6 @@ func animateStaticVisualForConfig(
 	imgBytes, err := root.ReadFile(filepath.Base(absPath))
 	if err != nil {
 		return LoopResult{}, err
-	}
-	var pipeRunner render.FramePipeRunner
-	if runner == nil || isExecRunners(runner, nil) {
-		pipeRunner = render.ExecFramePipeRunner
 	}
 	followBeat := cfg.BeatReactive || trackBPM > 0
 	return GenerateLoop(ctx, LoopRequest{
@@ -631,7 +628,6 @@ func animateStaticVisualForConfig(
 		CacheDir:            cfg.LoopCacheDir,
 		ProvidersConfigPath: cfg.ProvidersConfigPath,
 		GOOS:                runtime.GOOS,
-		Runner:              runner,
-		FramePipeRunner:     pipeRunner,
+		Executor:            ex,
 	}, nil)
 }

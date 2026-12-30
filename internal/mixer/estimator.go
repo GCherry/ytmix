@@ -28,7 +28,7 @@ type EstimateOptions struct {
 	SkipFilterValidation bool
 	DisableAutoDiscovery bool
 	LookPath             func(string) (string, error)
-	Runner               CommandRunner
+	Executor             MediaExecutor
 }
 
 // EstimateRequest configures shared Mix duration estimation across CLI, UI, MCP, and mixer.Run.
@@ -50,7 +50,7 @@ type EstimateRequest struct {
 	SkipFilterValidation bool
 	DisableAutoDiscovery bool
 	LookPath             func(string) (string, error)
-	Runner               CommandRunner
+	Executor             MediaExecutor
 }
 
 // EstimateTracks computes a pre-render wall-time estimate using the shared Mix Estimator model
@@ -88,7 +88,7 @@ func EstimateTracks(ctx context.Context, req EstimateRequest) (render.MixEstimat
 		skipFilterValidation: req.SkipFilterValidation,
 		disableAutoDiscovery: req.DisableAutoDiscovery,
 		lookPath:             req.LookPath,
-		runner:               req.Runner,
+		executor:             req.Executor,
 		validatePlan:         !req.SkipFileValidation,
 	})
 	if err != nil {
@@ -104,12 +104,12 @@ func EstimateConfig(
 	tracks []Track,
 	bgMeta *probe.BackgroundMeta,
 	lookPath func(string) (string, error),
-	runner CommandRunner,
+	ex MediaExecutor,
 ) (render.MixEstimate, error) {
 	return plan.Estimate(ctx, tracks, EstimateOptions{
 		BGMeta:   bgMeta,
 		LookPath: lookPath,
-		Runner:   runner,
+		Executor: ex,
 	})
 }
 
@@ -134,7 +134,7 @@ func estimateWithPlan(ctx context.Context, plan MixPlan, tracks []Track, opts Es
 		skipFilterValidation: opts.SkipFilterValidation,
 		disableAutoDiscovery: opts.DisableAutoDiscovery,
 		lookPath:             opts.LookPath,
-		runner:               opts.Runner,
+		executor:             opts.Executor,
 		validatePlan:         !opts.SkipFileCheck && plan.Path == "",
 	})
 }
@@ -155,7 +155,7 @@ type estimateContextOpts struct {
 	skipFilterValidation bool
 	disableAutoDiscovery bool
 	lookPath             func(string) (string, error)
-	runner               CommandRunner
+	executor             MediaExecutor
 	validatePlan         bool
 }
 
@@ -208,6 +208,7 @@ func buildEstimateContextWithOptions(
 		if err != nil {
 			return estimateContext{}, err
 		}
+		built.LegacyFFmpegFallback = plan.LegacyFFmpegFallback
 		plan = built
 		cfg = built.Config
 		manifest = built.Manifest
@@ -220,9 +221,8 @@ func buildEstimateContextWithOptions(
 	backdropLoopPath := strings.TrimSpace(opts.backdropLoopPath)
 	backdropLoopApplies := backdropLoopAppliesToPlan(cfg, plan.Layer0.Mode, backdropLoopPath, opts.backdropLoopActive)
 
-	if !opts.skipFileCheck && !opts.skipFilterValidation && !backdropLoopApplies && pathKind == render.PathD && opts.runner != nil &&
-		(!isExecRunners(opts.runner, nil) || strings.EqualFold(strings.TrimSpace(cfg.Visualizer), "black")) {
-		if err := (MixPlan{Config: cfg}).ValidateVisualizerFilters(ctx, opts.runner, nil); err != nil {
+	if !opts.skipFileCheck && !opts.skipFilterValidation && !backdropLoopApplies && pathKind == render.PathD && opts.executor != nil {
+		if err := (MixPlan{Config: cfg, LegacyFFmpegFallback: plan.LegacyFFmpegFallback}).ValidateVisualizerFilters(ctx, opts.executor, nil); err != nil {
 			return estimateContext{}, err
 		}
 	}
@@ -255,7 +255,7 @@ func buildEstimateContextWithOptions(
 				ArtProbed:            opts.artProbed,
 				SkipFileCheck:        opts.skipFileCheck,
 				DisableAutoDiscovery: opts.disableAutoDiscovery,
-				Runner:               opts.runner,
+				Executor:             opts.executor,
 			})
 			if err != nil {
 				return estimateContext{}, err
@@ -305,10 +305,10 @@ func buildEstimateContextWithOptions(
 		var resolvedBG probe.BackgroundMeta
 		if opts.bgMeta != nil {
 			resolvedBG = *opts.bgMeta
-		} else if opts.runner != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo &&
+		} else if opts.executor != nil && layer0.Mode == render.Layer0Media && layer0.BGKind == render.BackgroundKindVideo &&
 			strings.TrimSpace(layer0.BGPath) != "" &&
 			(isVideoMediaPath(layer0.BGPath) || (backdropLoopPath != "" && layer0.BGPath == backdropLoopPath)) {
-			if probed, err := probe.ProbeBackgroundVisual(ctx, layer0.BGPath, opts.runner); err == nil {
+			if probed, err := probe.ProbeBackgroundVisual(ctx, layer0.BGPath, render.CommandFunc(opts.executor)); err == nil {
 				resolvedBG = probed
 			}
 		}
@@ -333,13 +333,13 @@ func buildEstimateContextWithOptions(
 		if encName == "" {
 			encName = "libx264"
 			uniformFPS := render.ResolveSegmentedEstimateFPS(estIn)
-			if uniformFPS > 10 && opts.runner != nil {
+			if uniformFPS > 10 && opts.executor != nil {
 				if render.EstimateUsesReactiveVisualizer(estIn) {
-					enc := opts.encoderCache.DetectPathDEncoder(ctx, layer0.Visualizer.Resolution, opts.runner)
+					enc := opts.encoderCache.DetectPathDEncoder(ctx, layer0.Visualizer.Resolution, opts.executor)
 					encPtr = &enc
 					encName = enc.Name
 				} else {
-					enc := opts.encoderCache.DetectEncoder(ctx, opts.runner)
+					enc := opts.encoderCache.DetectEncoder(ctx, opts.executor)
 					encPtr = &enc
 					encName = enc.Name
 				}
@@ -389,9 +389,9 @@ func buildEstimateContextWithOptions(
 	var resolvedBG probe.BackgroundMeta
 	if opts.bgMeta != nil {
 		resolvedBG = *opts.bgMeta
-	} else if opts.runner != nil && strings.TrimSpace(probeBGPath) != "" && (pathKind == render.PathA || pathKind == render.PathB) &&
+	} else if opts.executor != nil && strings.TrimSpace(probeBGPath) != "" && (pathKind == render.PathA || pathKind == render.PathB) &&
 		(isVideoMediaPath(probeBGPath) || (backdropLoopPath != "" && probeBGPath == backdropLoopPath)) {
-		if probed, err := probe.ProbeBackgroundVisual(ctx, probeBGPath, opts.runner); err == nil {
+		if probed, err := probe.ProbeBackgroundVisual(ctx, probeBGPath, render.CommandFunc(opts.executor)); err == nil {
 			resolvedBG = probed
 		}
 	}
@@ -402,8 +402,8 @@ func buildEstimateContextWithOptions(
 		encName = "libx264"
 		switch pathKind {
 		case render.PathB:
-			if opts.runner != nil {
-				enc := opts.encoderCache.DetectEncoder(ctx, opts.runner)
+			if opts.executor != nil {
+				enc := opts.encoderCache.DetectEncoder(ctx, opts.executor)
 				encPtr = &enc
 				encName = enc.Name
 			}
@@ -412,8 +412,8 @@ func buildEstimateContextWithOptions(
 			if preset == "" {
 				preset = render.DefaultVisualizerPreset
 			}
-			if preset != "black" && opts.runner != nil {
-				enc := opts.encoderCache.DetectPathDEncoder(ctx, vizCfg.Resolution, opts.runner)
+			if preset != "black" && opts.executor != nil {
+				enc := opts.encoderCache.DetectPathDEncoder(ctx, vizCfg.Resolution, opts.executor)
 				encPtr = &enc
 				encName = enc.Name
 			}

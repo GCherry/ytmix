@@ -35,7 +35,7 @@ func TestManagerConcurrentStartConflictAndRelease(t *testing.T) {
 	started := make(chan struct{}, 1)
 
 	mgr := NewManager(ManagerConfig{
-		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			select {
 			case started <- struct{}{}:
 			default:
@@ -107,7 +107,7 @@ func TestManagerPrepareFailureRollsBackActiveSlot(t *testing.T) {
 	mgr := NewManager(ManagerConfig{
 		MaxJobs: 2,
 		OnEvict: func(id string) { evicted = append(evicted, id) },
-		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 			return nil
 		},
 	})
@@ -154,7 +154,7 @@ func TestManagerPrepareFailureRollsBackActiveSlot(t *testing.T) {
 func TestManagerCancelRunningAndAlreadyFinished(t *testing.T) {
 	started := make(chan struct{})
 	mgr := NewManager(ManagerConfig{
-		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
@@ -205,7 +205,7 @@ func TestManagerRingEvictionAndOnEvict(t *testing.T) {
 			evicted = append(evicted, id)
 			mu.Unlock()
 		},
-		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 			return nil
 		},
 	})
@@ -244,7 +244,7 @@ func TestManagerCloseDrainsAndRejectsNewJobs(t *testing.T) {
 	var finished atomic.Bool
 
 	mgr := NewManager(ManagerConfig{
-		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			close(started)
 			<-ctx.Done()
 			time.Sleep(15 * time.Millisecond)
@@ -293,7 +293,7 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 
 	mgr := NewManager(ManagerConfig{
 		Now: nowFn,
-		RunWithTracksFn: func(_ context.Context, _ mixer.MixPlan, _ []mixer.Track, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunWithTracksFn: func(_ context.Context, _ mixer.MixPlan, _ []mixer.Track, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			est := &render.MixEstimate{MixDurationSec: 120, PointSec: 40}
 			sink(mixer.TelemetryEvent{
 				Kind:              mixer.EventStep,
@@ -396,7 +396,7 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 func TestManagerFailedRenderTransitionsToFailed(t *testing.T) {
 	boom := errors.New("ffmpeg exited 1")
 	mgr := NewManager(ManagerConfig{
-		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 			return boom
 		},
 	})

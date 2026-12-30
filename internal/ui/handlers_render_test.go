@@ -78,25 +78,27 @@ func TestConsecutiveLocalRendersPreservePriorJobArtifacts(t *testing.T) {
 
 	var mu sync.Mutex
 	payloadLabel := "MP4_JOB_1"
-	baseRunner := stubPipelineRunner(t, map[string]string{"01_Alpha": "10.0", "01_Beta": "12.0"})
-	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffmpeg" && len(args) > 0 && strings.HasSuffix(strings.ToLower(args[len(args)-1]), ".mp4") {
-			mu.Lock()
-			data := payloadLabel
-			mu.Unlock()
-			if err := os.WriteFile(args[len(args)-1], []byte(data), 0600); err != nil {
-				return nil, err
+	baseExec := stubPipelineRunner(t, map[string]string{"01_Alpha": "10.0", "01_Beta": "12.0"})
+	exec := &render.FakeMediaExecutor{
+		RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffmpeg" && len(args) > 0 && strings.HasSuffix(strings.ToLower(args[len(args)-1]), ".mp4") {
+				mu.Lock()
+				data := payloadLabel
+				mu.Unlock()
+				if err := os.WriteFile(args[len(args)-1], []byte(data), 0600); err != nil {
+					return nil, err
+				}
+				return nil, nil
 			}
-			return nil, nil
-		}
-		return baseRunner(ctx, name, args...)
+			return baseExec.Run(ctx, name, args...)
+		},
 	}
 
 	srv, err := NewServer(Config{
 		Host:         "127.0.0.1",
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       runner,
+		Executor:     exec,
 		GOOS:         "linux",
 	})
 	if err != nil {
@@ -195,7 +197,7 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 		Host:         "127.0.0.1",
 		WorkspaceDir: t.TempDir(),
 		LookPath:     okLookPath,
-		Runner:       stubPipelineRunner(t, nil),
+		Executor:     stubPipelineRunner(t, nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +313,7 @@ func TestAppJSIncludesHoursInTrackTableWhenMixAtLeastOneHour(t *testing.T) {
 		Host:         "127.0.0.1",
 		WorkspaceDir: t.TempDir(),
 		LookPath:     okLookPath,
-		Runner:       stubPipelineRunner(t, nil),
+		Executor:     stubPipelineRunner(t, nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -339,33 +341,40 @@ func TestEstimateAndRenderSegmentedAndBlackModes(t *testing.T) {
 		mu         sync.Mutex
 		ffmpegArgs [][]string
 	)
-	baseRunner := stubPipelineRunner(t, map[string]string{"track_0001": "10.0", "track_0002": "12.0"})
-	segRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffmpeg" {
-			mu.Lock()
-			ffmpegArgs = append(ffmpegArgs, append([]string(nil), args...))
-			mu.Unlock()
-		}
-		return baseRunner(ctx, name, args...)
-	}
-	segStreamRunner := func(ctx context.Context, onLine func(string), name string, args ...string) error {
-		if _, err := segRunner(ctx, name, args...); err != nil {
-			return err
-		}
-		if onLine != nil {
-			onLine("out_time_us=10000000")
-			onLine("speed=10.0x")
-			onLine("progress=end")
-		}
-		return nil
+	baseExec := stubPipelineRunner(t, map[string]string{"track_0001": "10.0", "track_0002": "12.0"})
+	segExec := &render.FakeMediaExecutor{
+		RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffmpeg" {
+				mu.Lock()
+				ffmpegArgs = append(ffmpegArgs, append([]string(nil), args...))
+				mu.Unlock()
+			}
+			return baseExec.Run(ctx, name, args...)
+		},
+		StreamFunc: func(ctx context.Context, onLine func(string), name string, args ...string) error {
+			if name == "ffmpeg" {
+				mu.Lock()
+				ffmpegArgs = append(ffmpegArgs, append([]string(nil), args...))
+				mu.Unlock()
+			}
+			if _, err := baseExec.Run(ctx, name, args...); err != nil {
+				return err
+			}
+			if onLine != nil {
+				onLine("out_time_us=10000000")
+				onLine("speed=10.0x")
+				onLine("progress=end")
+			}
+			return nil
+		},
+		PipeFramesFunc: baseExec.PipeFramesFunc,
 	}
 
 	srv, err := NewServer(Config{
 		Host:           "127.0.0.1",
 		WorkspaceDir:   ws,
 		LookPath:       okLookPath,
-		Runner:         segRunner,
-		StreamRunner:   segStreamRunner,
+		Executor:       segExec,
 		GOOS:           "linux",
 		MaxUploadBytes: 5 * 1024 * 1024,
 	})
@@ -610,8 +619,7 @@ func TestEstimateAndRenderSegmentedAndBlackModes(t *testing.T) {
 		Host:         "0.0.0.0",
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       segRunner,
-		StreamRunner: segStreamRunner,
+		Executor:     segExec,
 		GOOS:         "linux",
 	})
 	if err != nil {
@@ -720,11 +728,13 @@ func TestHandleEstimateForwardsSegmentVideoMetadataAndMultipartReset(t *testing.
 		Host:         "127.0.0.1",
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" && len(args) > 0 && strings.HasSuffix(args[len(args)-1], ".mp4") {
-				return []byte(probeMeta), nil
-			}
-			return []byte(`{"format":{"duration":"180.0","tags":{}},"streams":[]}`), nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" && len(args) > 0 && strings.HasSuffix(args[len(args)-1], ".mp4") {
+					return []byte(probeMeta), nil
+				}
+				return []byte(`{"format":{"duration":"180.0","tags":{}},"streams":[]}`), nil
+			},
 		},
 		GOOS:           "linux",
 		MaxUploadBytes: 5 * 1024 * 1024,
@@ -849,7 +859,7 @@ func TestHealthAndRenderVisualizerPositionSize(t *testing.T) {
 		Host:         "127.0.0.1",
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       stubPipelineRunner(t, map[string]string{"01_Track": "10.0"}),
+		Executor:     stubPipelineRunner(t, map[string]string{"01_Track": "10.0"}),
 		GOOS:         "linux",
 	})
 	if err != nil {
@@ -1020,7 +1030,7 @@ func TestPerTrackVisualizerAndOverlayOverridesUI(t *testing.T) {
 	srv2, err := NewServer(Config{
 		Host:           "127.0.0.1",
 		LookPath:       okLookPath,
-		Runner:         stubPipelineRunner(t, map[string]string{"track_0001": "20.0"}),
+		Executor:       stubPipelineRunner(t, map[string]string{"track_0001": "20.0"}),
 		MaxUploadBytes: 5 * 1024 * 1024,
 	})
 	if err != nil {
@@ -1101,7 +1111,7 @@ func TestServerDetectPathDEncoderResolutionKeyed(t *testing.T) {
 		Host:     "127.0.0.1",
 		GOOS:     "darwin",
 		LookPath: okLookPath,
-		Runner:   runner,
+		Executor: &render.FakeMediaExecutor{RunFunc: runner},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1146,19 +1156,21 @@ func TestHandleEstimateBackdropLoopBeatReactiveAndGeometry(t *testing.T) {
 	srv, err := NewServer(Config{
 		Host:     "0.0.0.0",
 		LookPath: okLookPath,
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			joined := strings.Join(args, " ")
-			if name == "ffprobe" {
-				if strings.Contains(joined, "backdrop_loop.mp4") {
-					bgProbes.Add(1)
-					return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				joined := strings.Join(args, " ")
+				if name == "ffprobe" {
+					if strings.Contains(joined, "backdrop_loop.mp4") {
+						bgProbes.Add(1)
+						return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
+					}
+					if strings.Contains(joined, "format_tags=title") {
+						return []byte(`{"format":{"duration":"120.0","tags":{"title":"Track One"}}}`), nil
+					}
+					return []byte(`{"streams":[]}`), nil
 				}
-				if strings.Contains(joined, "format_tags=title") {
-					return []byte(`{"format":{"duration":"120.0","tags":{"title":"Track One"}}}`), nil
-				}
-				return []byte(`{"streams":[]}`), nil
-			}
-			return nil, errors.New("no hwaccel")
+				return nil, errors.New("no hwaccel")
+			},
 		},
 		MaxUploadBytes: 5 * 1024 * 1024,
 	})

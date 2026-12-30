@@ -292,7 +292,7 @@ func (s *Server) handleProbeMultipart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
+	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, render.CommandFunc(s.cfg.Executor))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -404,7 +404,7 @@ func (s *Server) handleSessionTracksAppend(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, s.cfg.Runner)
+	tracks, err := probe.ProbeNamedTrackFilesWithArt(r.Context(), uploaded, render.CommandFunc(s.cfg.Executor))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -444,7 +444,7 @@ func (s *Server) handleProbeLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := probe.ProbeTracksWithArt(r.Context(), safeDir, req.Shuffle, nil, s.cfg.Runner)
+	tracks, err := probe.ProbeTracksWithArt(r.Context(), safeDir, req.Shuffle, nil, render.CommandFunc(s.cfg.Executor))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -558,8 +558,8 @@ func (s *Server) handleSessionTrackMediaUpload(w http.ResponseWriter, r *http.Re
 		next.mediaHeight = 0
 		next.isLoop = false
 		next.effectStyle = ""
-		if kind == render.BackgroundKindVideo && s.cfg.Runner != nil {
-			if meta, err := probe.ProbeBackgroundVisual(r.Context(), safePath, s.cfg.Runner); err == nil {
+		if kind == render.BackgroundKindVideo && s.cfg.Executor != nil {
+			if meta, err := probe.ProbeBackgroundVisual(r.Context(), safePath, render.CommandFunc(s.cfg.Executor)); err == nil {
 				next.mediaFPS = meta.FPS
 				next.mediaWidth = meta.Width
 				next.mediaHeight = meta.Height
@@ -750,8 +750,8 @@ func (s *Server) handleSessionTrackMediaMultipart(w http.ResponseWriter, r *http
 	next.mediaHeight = 0
 	next.isLoop = false
 	next.effectStyle = ""
-	if uploadedKind == render.BackgroundKindVideo && s.cfg.Runner != nil {
-		if meta, probeErr := probe.ProbeBackgroundVisual(r.Context(), uploadedPath, s.cfg.Runner); probeErr == nil {
+	if uploadedKind == render.BackgroundKindVideo && s.cfg.Executor != nil {
+		if meta, probeErr := probe.ProbeBackgroundVisual(r.Context(), uploadedPath, render.CommandFunc(s.cfg.Executor)); probeErr == nil {
 			next.mediaFPS = meta.FPS
 			next.mediaWidth = meta.Width
 			next.mediaHeight = meta.Height
@@ -1003,7 +1003,7 @@ func (s *Server) ensureSessionTrackExtractedArt(ctx context.Context, sessionID, 
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if err := probe.ExtractEmbeddedArt(ctx, tr.Path, tmpPath, s.cfg.Runner); err != nil {
+	if err := probe.ExtractEmbeddedArt(ctx, tr.Path, tmpPath, render.CommandFunc(s.cfg.Executor)); err != nil {
 		return "", "", err
 	}
 	if err := os.Rename(tmpPath, artPath); err != nil {
@@ -1238,7 +1238,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		SkipFileCheck:        skipFileCheck,
 		SkipFilterValidation: true,
 		DisableAutoDiscovery: true,
-		Runner:               s.cfg.Runner,
+		Executor:             s.cfg.Executor,
 	})
 	if estErr != nil {
 		writeError(w, http.StatusBadRequest, estErr.Error())

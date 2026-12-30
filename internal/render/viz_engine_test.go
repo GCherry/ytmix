@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"image/png"
 	"io"
 	"math"
@@ -284,25 +283,22 @@ func TestStreamVisualizerFramesOrderAndCancel(t *testing.T) {
 func TestRenderWithOptionsAndSegmentedPipeDispatch(t *testing.T) {
 	l, r := makeSinePCM(440, 1600*2)
 	pcm := encodeStereoF32PCM(l, r)
-	mockExtractor := func(_ context.Context, _ string, _, _ float64) (io.ReadCloser, func() error, error) {
-		return io.NopCloser(bytes.NewReader(pcm)), func() error { return nil }, nil
-	}
 
-	t.Run("RenderWithOptions dispatches Path D via PipeRunner", func(t *testing.T) {
-		var gotArgs []string
-		var pipedBytes int
-		pipeRunner := func(ctx context.Context, onStdout func(string), writeFrames func(context.Context, io.Writer) error, name string, args ...string) error {
-			gotArgs = args
-			var buf bytes.Buffer
-			if err := writeFrames(ctx, &buf); err != nil {
-				return err
-			}
-			pipedBytes = buf.Len()
-			if onStdout != nil {
-				onStdout("out_time_us=1000000")
-				onStdout("progress=end")
-			}
-			return nil
+	t.Run("RenderWithOptions dispatches Path D via PipeFrames", func(t *testing.T) {
+		execFake := &FakeMediaExecutor{
+			PipeFramesFunc: func(ctx context.Context, onStdout func(string), writeFrames func(context.Context, io.Writer) error, _ string, _ ...string) error {
+				if err := writeFrames(ctx, io.Discard); err != nil {
+					return err
+				}
+				if onStdout != nil {
+					onStdout("out_time_us=1000000")
+					onStdout("progress=end")
+				}
+				return nil
+			},
+			ExtractPCMFunc: func(_ context.Context, _ string, _, _ float64) (io.ReadCloser, func() error, error) {
+				return io.NopCloser(bytes.NewReader(pcm)), func() error { return nil }, nil
+			},
 		}
 		tmp := t.TempDir()
 		pathKind, err := RenderWithOptions(context.Background(), RenderOptions{
@@ -313,8 +309,7 @@ func TestRenderWithOptionsAndSegmentedPipeDispatch(t *testing.T) {
 			GOOS:            "linux",
 			Visualizer:      VisualizerConfig{Preset: "bars", Theme: "studio-mint", Resolution: Resolution1080p, Glow: true, Brightness: 100},
 			Encoder:         &EncoderInfo{Name: "libx264", Args: []string{"-c:v", "libx264", "-crf", "18"}},
-			PipeRunner:      pipeRunner,
-			PCMExtractor:    mockExtractor,
+			Executor:        execFake,
 		})
 		if err != nil {
 			t.Fatalf("RenderWithOptions failed: %v", err)
@@ -322,29 +317,26 @@ func TestRenderWithOptionsAndSegmentedPipeDispatch(t *testing.T) {
 		if pathKind != PathD {
 			t.Fatalf("pathKind = %q, want PathD", pathKind)
 		}
-		if !strings.Contains(strings.Join(gotArgs, " "), "-f rawvideo") {
-			t.Fatalf("expected rawvideo pipe args, got %v", gotArgs)
+		pipeCalls := execFake.CallsFor("PipeFrames")
+		if len(pipeCalls) != 1 {
+			t.Fatalf("expected 1 PipeFrames call, got %d", len(pipeCalls))
 		}
-		if pipedBytes != 2*1920*1080*4 {
-			t.Fatalf("pipedBytes = %d, want %d", pipedBytes, 2*1920*1080*4)
+		if !strings.Contains(strings.Join(pipeCalls[0].Args, " "), "-f rawvideo") {
+			t.Fatalf("expected rawvideo pipe args, got %v", pipeCalls[0].Args)
+		}
+		if pipeCalls[0].FrameBytes != 2*1920*1080*4 {
+			t.Fatalf("pipedBytes = %d, want %d", pipeCalls[0].FrameBytes, 2*1920*1080*4)
+		}
+		if len(execFake.CallsFor("ExtractPCM")) != 1 {
+			t.Fatalf("expected 1 ExtractPCM call, got %d", len(execFake.CallsFor("ExtractPCM")))
 		}
 	})
 
-	t.Run("RenderSegmented dispatches Layer0Visualizer via PipeRunner", func(t *testing.T) {
-		pipeCalls := 0
-		concatCalls := 0
-		pipeRunner := func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
-			pipeCalls++
-			if !strings.Contains(strings.Join(args, " "), "-f rawvideo") {
-				return errors.New("missing -f rawvideo")
-			}
-			return writeFrames(ctx, io.Discard)
-		}
-		cmdRunner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			if strings.Contains(strings.Join(args, " "), "-f concat") {
-				concatCalls++
-			}
-			return nil, nil
+	t.Run("RenderSegmented dispatches Layer0Visualizer via PipeFrames", func(t *testing.T) {
+		execFake := &FakeMediaExecutor{
+			ExtractPCMFunc: func(_ context.Context, _ string, _, _ float64) (io.ReadCloser, func() error, error) {
+				return io.NopCloser(bytes.NewReader(pcm)), func() error { return nil }, nil
+			},
 		}
 		tmp := t.TempDir()
 		err := RenderSegmented(context.Background(), SegmentedRenderOptions{
@@ -361,15 +353,24 @@ func TestRenderWithOptionsAndSegmentedPipeDispatch(t *testing.T) {
 			TotalDuration:   0.06,
 			GOOS:            "linux",
 			Encoder:         &EncoderInfo{Name: "libx264", Args: []string{"-c:v", "libx264", "-crf", "18"}},
-			Runner:          cmdRunner,
-			PipeRunner:      pipeRunner,
-			PCMExtractor:    mockExtractor,
+			Executor:        execFake,
 		})
 		if err != nil {
 			t.Fatalf("RenderSegmented failed: %v", err)
 		}
-		if pipeCalls != 1 || concatCalls != 1 {
-			t.Fatalf("pipeCalls=%d concatCalls=%d, want 1 and 1", pipeCalls, concatCalls)
+		pipeCalls := execFake.CallsFor("PipeFrames")
+		streamCalls := execFake.CallsFor("Stream")
+		if len(pipeCalls) != 1 || !strings.Contains(strings.Join(pipeCalls[0].Args, " "), "-f rawvideo") {
+			t.Fatalf("expected 1 rawvideo PipeFrames call, got %+v", pipeCalls)
+		}
+		concatCalls := 0
+		for _, c := range streamCalls {
+			if strings.Contains(strings.Join(c.Args, " "), "-f concat") {
+				concatCalls++
+			}
+		}
+		if concatCalls != 1 {
+			t.Fatalf("concatCalls=%d, want 1 (stream calls=%+v)", concatCalls, streamCalls)
 		}
 	})
 }
@@ -389,7 +390,7 @@ func TestRenderVisualizerPreviewPNG(t *testing.T) {
 			Glow:       true,
 			Brightness: 100,
 		},
-	}, nil, nil)
+	}, nil)
 	if err != nil {
 		t.Fatalf("RenderVisualizerPreviewPNG failed: %v", err)
 	}

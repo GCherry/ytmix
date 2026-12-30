@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GCherry/ytmix/internal/render"
 )
 
 func callToolRPC(t *testing.T, reg *Registry, name string, args any) (CallToolResult, *RPCError, string) {
@@ -79,15 +81,17 @@ func TestInspectTracks(t *testing.T) {
 
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterInspectTools(reg, InspectDeps{
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name != "ffprobe" {
-					return nil, errors.New("unexpected binary: " + name)
-				}
-				target := args[len(args)-1]
-				if strings.HasSuffix(target, "01_Beta.MP3") {
-					return []byte(`{"format":{"duration":"120.0","tags":{"title":"  Beta Waves  "}}}`), nil
-				}
-				return []byte(`{"format":{"duration":"180.0","tags":{"title":"Alpha Horizon"}}}`), nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name != "ffprobe" {
+						return nil, errors.New("unexpected binary: " + name)
+					}
+					target := args[len(args)-1]
+					if strings.HasSuffix(target, "01_Beta.MP3") {
+						return []byte(`{"format":{"duration":"120.0","tags":{"title":"  Beta Waves  "}}}`), nil
+					}
+					return []byte(`{"format":{"duration":"180.0","tags":{"title":"Alpha Horizon"}}}`), nil
+				},
 			},
 		})
 
@@ -139,21 +143,23 @@ func TestInspectTracks(t *testing.T) {
 
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterInspectTools(reg, InspectDeps{
-			Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				target := filepath.Base(args[len(args)-1])
-				switch target {
-				case "01_midnight_final_v2.mp3":
-					// <= crossfade (5s)
-					return []byte(`{"format":{"duration":"4.5","tags":{}}}`), nil
-				case "02 - Meditation.mp3":
-					// > crossfade (5s) and <= 2*crossfade (10s), contains "edit" inside "Meditation" (should NOT trigger draft marker)
-					return []byte(`{"format":{"duration":"9.0","tags":{}}}`), nil
-				case "Clean Song.mp3":
-					return []byte(`{"format":{"duration":"60.0","tags":{}}}`), nil
-				default:
-					// Has ID3 title, so messy filename warnings should not fire.
-					return []byte(`{"format":{"duration":"60.0","tags":{"title":"Tagged Clean"}}}`), nil
-				}
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					target := filepath.Base(args[len(args)-1])
+					switch target {
+					case "01_midnight_final_v2.mp3":
+						// <= crossfade (5s)
+						return []byte(`{"format":{"duration":"4.5","tags":{}}}`), nil
+					case "02 - Meditation.mp3":
+						// > crossfade (5s) and <= 2*crossfade (10s), contains "edit" inside "Meditation" (should NOT trigger draft marker)
+						return []byte(`{"format":{"duration":"9.0","tags":{}}}`), nil
+					case "Clean Song.mp3":
+						return []byte(`{"format":{"duration":"60.0","tags":{}}}`), nil
+					default:
+						// Has ID3 title, so messy filename warnings should not fire.
+						return []byte(`{"format":{"duration":"60.0","tags":{"title":"Tagged Clean"}}}`), nil
+					}
+				},
 			},
 		})
 
@@ -216,10 +222,12 @@ func TestInspectTracks(t *testing.T) {
 		}
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterInspectTools(reg, InspectDeps{
-			Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				// Intentionally shorter than crossfade (4.0s <= 5.0s) to verify
-				// single-track Mixes do not emit contradictory overlap warnings.
-				return []byte(`{"format":{"duration":"4.0","tags":{"title":"Solo"}}}`), nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					// Intentionally shorter than crossfade (4.0s <= 5.0s) to verify
+					// single-track Mixes do not emit contradictory overlap warnings.
+					return []byte(`{"format":{"duration":"4.0","tags":{"title":"Solo"}}}`), nil
+				},
 			},
 		})
 
@@ -259,8 +267,10 @@ func TestInspectTracks(t *testing.T) {
 
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterInspectTools(reg, InspectDeps{
-			Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				return nil, errors.New("ffprobe failed")
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					return nil, errors.New("ffprobe failed")
+				},
 			},
 		})
 
@@ -411,11 +421,13 @@ func TestInspectBackground(t *testing.T) {
 
 				reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 				RegisterInspectTools(reg, InspectDeps{
-					Runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-						if name != "ffprobe" {
-							return nil, errors.New("unexpected binary")
-						}
-						return []byte(tc.ffprobeJSON), nil
+					Executor: &render.FakeMediaExecutor{
+						RunFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+							if name != "ffprobe" {
+								return nil, errors.New("unexpected binary")
+							}
+							return []byte(tc.ffprobeJSON), nil
+						},
 					},
 				})
 
@@ -470,8 +482,10 @@ func TestInspectBackground(t *testing.T) {
 
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterInspectTools(reg, InspectDeps{
-			Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				return nil, errors.New("ffprobe crashed")
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					return nil, errors.New("ffprobe crashed")
+				},
 			},
 		})
 

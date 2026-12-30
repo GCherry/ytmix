@@ -31,9 +31,6 @@ var supportedProtocolVersions = map[string]bool{
 	"2024-11-05": true,
 }
 
-// CommandRunner executes an external binary and returns stdout or an error containing stderr.
-type CommandRunner = func(ctx context.Context, name string, args ...string) ([]byte, error)
-
 // ServerInfo identifies this MCP server in the initialize response.
 type ServerInfo struct {
 	Name    string `json:"name"`

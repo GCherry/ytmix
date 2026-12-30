@@ -1,8 +1,6 @@
 package render
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,143 +10,10 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
 )
-
-// FramePipeRunner executes an external FFmpeg command that consumes raw RGBA frames on stdin
-// (written by writeFrames) while streaming stdout progress lines to onStdoutLine.
-type FramePipeRunner func(
-	ctx context.Context,
-	onStdoutLine func(string),
-	writeFrames func(ctx context.Context, w io.Writer) error,
-	name string,
-	args ...string,
-) error
-
-// PCMExtractor opens a streaming 48 kHz stereo f32le PCM reader for audioPath (optionally sliced
-// at startSec/durationSec) and returns a cleanup function that reaps any underlying subprocess.
-type PCMExtractor func(ctx context.Context, audioPath string, startSec, durationSec float64) (io.ReadCloser, func() error, error)
-
-// ExecFramePipeRunner invokes FFmpeg via os/exec, piping raw RGBA frames from writeFrames to stdin
-// and streaming stdout lines (-progress pipe:1) to onStdoutLine with leak-free ctx teardown.
-func ExecFramePipeRunner(
-	ctx context.Context,
-	onStdoutLine func(string),
-	writeFrames func(ctx context.Context, w io.Writer) error,
-	name string,
-	args ...string,
-) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	// #nosec G204 -- ADR-0001/ADR-0003: intentional ffmpeg subprocess wrapper with discrete arg slices.
-	cmd := exec.CommandContext(runCtx, name, args...)
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("%s stdin pipe: %w", name, err)
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		return fmt.Errorf("%s stdout pipe: %w", name, err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		_ = stdinPipe.Close()
-		return fmt.Errorf("%s start failed: %w", name, err)
-	}
-
-	var writeErr error
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer func() { _ = stdinPipe.Close() }()
-		if writeFrames != nil {
-			writeErr = writeFrames(runCtx, stdinPipe)
-		}
-	}()
-
-	scanner := bufio.NewScanner(stdoutPipe)
-	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
-	for scanner.Scan() {
-		if onStdoutLine != nil {
-			onStdoutLine(scanner.Text())
-		}
-	}
-	scanErr := scanner.Err()
-	waitErr := cmd.Wait()
-	cancel()
-	wg.Wait()
-
-	if waitErr != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg != "" {
-			return fmt.Errorf("%s failed: %w\nstderr:\n%s", name, waitErr, errMsg)
-		}
-		return fmt.Errorf("%s failed: %w", name, waitErr)
-	}
-	if writeErr != nil && !errors.Is(writeErr, context.Canceled) {
-		return fmt.Errorf("%s frame pipe write: %w", name, writeErr)
-	}
-	if scanErr != nil {
-		return fmt.Errorf("%s read stdout: %w", name, scanErr)
-	}
-	return nil
-}
-
-// ExecPCMExtractor decodes stereo 48 kHz f32le PCM from audioPath via ffmpeg to stdout.
-func ExecPCMExtractor(ctx context.Context, audioPath string, startSec, durationSec float64) (io.ReadCloser, func() error, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	args := []string{"-v", "error"}
-	if startSec > 0 {
-		args = append(args, "-ss", formatFFmpegSeconds(startSec))
-	}
-	if durationSec > 0 {
-		args = append(args, "-t", formatFFmpegSeconds(durationSec))
-	}
-	args = append(args,
-		"-i", audioPath,
-		"-f", "f32le",
-		"-ac", "2",
-		"-ar", fmt.Sprintf("%d", vizSampleRate),
-		"pipe:1",
-	)
-	// #nosec G204 -- ADR-0001/ADR-0003: intentional ffmpeg PCM decoder subprocess.
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("ffmpeg pcm stdout pipe: %w", err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("ffmpeg pcm start: %w", err)
-	}
-	waitFn := func() error {
-		if err := cmd.Wait(); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			errMsg := strings.TrimSpace(stderr.String())
-			if errMsg != "" {
-				return fmt.Errorf("ffmpeg pcm decode failed: %w\nstderr:\n%s", err, errMsg)
-			}
-			return fmt.Errorf("ffmpeg pcm decode failed: %w", err)
-		}
-		return nil
-	}
-	return stdout, waitFn, nil
-}
 
 // BuildPathDRawVideoArgs constructs FFmpeg CLI arguments that accept raw RGBA frames on stdin
 // (pipe:0) and mux them with mergedAudioPath, applying Title Overlays, --fade-to-black (after
@@ -435,12 +300,12 @@ func runFFmpegFramePipe(
 	targetDuration float64,
 	minFrac float64,
 	maxFrac float64,
-	pipeRunner FramePipeRunner,
+	ex MediaExecutor,
 	onProgress ProgressFunc,
 	writeFrames func(ctx context.Context, w io.Writer) error,
 ) error {
-	if pipeRunner == nil {
-		return errors.New("frame pipe runner is nil")
+	if ex == nil {
+		return errors.New("frame pipe executor is nil")
 	}
 	progressArgs := make([]string, 0, len(args)+2)
 	progressArgs = append(progressArgs, "-progress", "pipe:1")
@@ -448,7 +313,7 @@ func runFFmpegFramePipe(
 
 	var sample ProgressSample
 	span := maxFrac - minFrac
-	return pipeRunner(ctx, func(line string) {
+	return ex.PipeFrames(ctx, func(line string) {
 		if !ParseProgressLine(line, &sample) || onProgress == nil {
 			return
 		}
@@ -478,15 +343,13 @@ func streamAudioToVisualizerPipe(
 	startSec, durationSec float64,
 	cfg VisualizerConfig,
 	width, height, fps int,
-	extractor PCMExtractor,
+	ex MediaExecutor,
 ) error {
-	if extractor == nil {
-		extractor = ExecPCMExtractor
-	}
+	ex = execOrDefault(ex)
 	pcmCtx, cancelPCM := context.WithCancel(ctx)
 	defer cancelPCM()
 
-	pcmReader, waitPCM, err := extractor(pcmCtx, audioPath, startSec, durationSec)
+	pcmReader, waitPCM, err := ex.ExtractPCM(pcmCtx, audioPath, startSec, durationSec)
 	if err != nil {
 		return err
 	}
@@ -515,12 +378,11 @@ func streamAudioToVisualizerPipe(
 
 // RenderVisualizerPreviewPNG renders a single pixel-exact PNG preview frame using the Pure-Go
 // Auto Visualizer renderer (or pure #000000 black for preset "black"). When OverlayTitles is true,
-// it burns titles.ass onto the rendered PNG using runner ("ffmpeg").
+// it burns titles.ass onto the rendered PNG using ex ("ffmpeg").
 func RenderVisualizerPreviewPNG(
 	ctx context.Context,
 	opts PreviewOptions,
-	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
-	extractor PCMExtractor,
+	ex MediaExecutor,
 ) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -560,12 +422,10 @@ func RenderVisualizerPreviewPNG(
 				img = renderer.RenderFrame(af)
 			}
 		} else {
-			if extractor == nil {
-				extractor = ExecPCMExtractor
-			}
+			ex = execOrDefault(ex)
 			preSeek := math.Max(0, opts.OffsetSec-0.6)
 			sliceDur := opts.OffsetSec - preSeek + 0.1
-			pcmReader, waitPCM, err := extractor(ctx, opts.AudioInput, preSeek, sliceDur)
+			pcmReader, waitPCM, err := ex.ExtractPCM(ctx, opts.AudioInput, preSeek, sliceDur)
 			if err != nil {
 				return err
 			}
@@ -626,8 +486,8 @@ func RenderVisualizerPreviewPNG(
 
 	// When Title Overlays are requested on the preview frame, write the base PNG to a sibling temp file
 	// and burn titles.ass (followed by --fade-to-black so both visuals and titles fade identically to export).
-	if runner == nil {
-		return errors.New("ffmpeg command runner is required to burn Title Overlays onto preview PNG")
+	if ex == nil {
+		return errors.New("ffmpeg media executor is required to burn Title Overlays onto preview PNG")
 	}
 	basePath := opts.OutPNGPath + ".base.png"
 	if err := writePNGFile(basePath, img); err != nil {
@@ -652,7 +512,7 @@ func RenderVisualizerPreviewPNG(
 		"-frames:v", "1",
 		opts.OutPNGPath,
 	}
-	if _, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if _, err := ex.Run(ctx, "ffmpeg", args...); err != nil {
 		return fmt.Errorf("burn preview title overlay: %w", err)
 	}
 	return nil

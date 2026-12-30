@@ -84,21 +84,19 @@ type TrackSegmentSpec struct {
 
 // SegmentedRenderOptions configures Engine Option A per-Track segment rendering and concat muxing.
 type SegmentedRenderOptions struct {
-	Layer0          Layer0Spec
-	Segments        []TrackSegmentSpec
-	MergedAudioPath string
-	TempDir         string
-	FontsDir        string
-	OutPath         string
-	Transition      TrackTransition
-	TotalDuration   float64
-	GOOS            string
-	Encoder         *EncoderInfo
-	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
-	StreamRunner    StreamRunner
-	PipeRunner      FramePipeRunner
-	PCMExtractor    PCMExtractor
-	OnProgress      ProgressFunc
+	Layer0               Layer0Spec
+	Segments             []TrackSegmentSpec
+	MergedAudioPath      string
+	TempDir              string
+	FontsDir             string
+	OutPath              string
+	Transition           TrackTransition
+	TotalDuration        float64
+	GOOS                 string
+	Encoder              *EncoderInfo
+	Executor             MediaExecutor
+	LegacyFFmpegFallback bool
+	OnProgress           ProgressFunc
 }
 
 var segmentConcatPathEscaper = strings.NewReplacer(
@@ -705,7 +703,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	} else if fps <= 10 {
 		encoderArgs = []string{"-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "18"}
 	} else {
-		encoderArgs = resolveEncoderArgs(ctx, nil, opts.GOOS, layer0.Visualizer.Resolution, anyReactiveViz, opts.Runner)
+		encoderArgs = resolveEncoderArgs(ctx, nil, opts.GOOS, layer0.Visualizer.Resolution, anyReactiveViz, opts.Executor)
 	}
 
 	segPaths := make([]string, len(opts.Segments))
@@ -725,7 +723,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 			return fmt.Errorf("build segment %d args: %w", i, err)
 		}
 		var args []string
-		pipeForSeg := opts.PipeRunner != nil && effLayer0.Mode == Layer0Visualizer && effLayer0.Visualizer.Preset != "black" && effMode != LayerFullscreen
+		pipeForSeg := !opts.LegacyFFmpegFallback && effLayer0.Mode == Layer0Visualizer && effLayer0.Visualizer.Preset != "black" && effMode != LayerFullscreen
 		if pipeForSeg {
 			pipeSeg := seg
 			pipeSeg.LayerMode = effMode
@@ -793,13 +791,13 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 			}
 			if pipeThisSeg {
 				writeFrames := func(pctx context.Context, w io.Writer) error {
-					return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, segStart, segDur, pipeVizCfg, width, height, fps, opts.PCMExtractor)
+					return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, segStart, segDur, pipeVizCfg, width, height, fps, opts.Executor)
 				}
-				if err := runFFmpegFramePipe(gctx, substage, segArgs, segDur, 0, 1.0, opts.PipeRunner, segProgress, writeFrames); err != nil {
+				if err := runFFmpegFramePipe(gctx, substage, segArgs, segDur, 0, 1.0, opts.Executor, segProgress, writeFrames); err != nil {
 					return fmt.Errorf("render track segment %d: %w", segIdx, err)
 				}
 			} else {
-				if err := runFFmpegRender(gctx, substage, segArgs, segDur, 0, 1.0, opts.Runner, opts.StreamRunner, segProgress); err != nil {
+				if err := runFFmpegRender(gctx, substage, segArgs, segDur, 0, 1.0, opts.Executor, segProgress); err != nil {
 					return fmt.Errorf("render track segment %d: %w", segIdx, err)
 				}
 			}
@@ -817,7 +815,7 @@ func RenderSegmented(ctx context.Context, opts SegmentedRenderOptions) error {
 	}
 
 	concatArgs := BuildSegmentConcatArgs(concatListPath, opts.MergedAudioPath, opts.OutPath)
-	if err := runFFmpegRender(ctx, "concat", concatArgs, totalDur, segStageMaxFrac, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+	if err := runFFmpegRender(ctx, "concat", concatArgs, totalDur, segStageMaxFrac, 1.0, opts.Executor, opts.OnProgress); err != nil {
 		return fmt.Errorf("concat rendered segments: %w", err)
 	}
 	return nil

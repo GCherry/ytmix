@@ -756,11 +756,12 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 		}
 	}
 
+	ex := execOrDefault(opts.Executor)
 	encoderArgs := opts.EncoderArgs
 	if len(encoderArgs) == 0 {
 		enc := opts.Encoder
 		if enc == nil {
-			detected := DetectEncoder(ctx, opts.GOOS, opts.Runner)
+			detected := DetectEncoder(ctx, opts.GOOS, ex)
 			enc = &detected
 		}
 		encoderArgs = enc.Args
@@ -782,10 +783,6 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 	args = append(args, bt709ColorArgs...)
 	args = append(args, "-video_track_timescale", "90000", "-movflags", "+faststart", "-an", opts.OutputPath)
 
-	pipeRunner := opts.FramePipeRunner
-	if pipeRunner == nil {
-		pipeRunner = ExecFramePipeRunner
-	}
 	writeFrames := func(runCtx context.Context, w io.Writer) error {
 		for f := 0; f < totalFrames; f++ {
 			if err := runCtx.Err(); err != nil {
@@ -799,7 +796,7 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 		return nil
 	}
 
-	if err := pipeRunner(ctx, nil, writeFrames, "ffmpeg", args...); err != nil {
+	if err := ex.PipeFrames(ctx, nil, writeFrames, "ffmpeg", args...); err != nil {
 		return 0, 0, fmt.Errorf("generate local beat-motion loop failed: %w", err)
 	}
 	return outW, outH, nil

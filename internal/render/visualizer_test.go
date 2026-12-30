@@ -255,35 +255,55 @@ func TestDetectFiltersAndAvailability(t *testing.T) {
 	if ok, missing := PresetAvailable("3dscope", parsed); !ok || missing != "" {
 		t.Fatalf("expected 3dscope available, got (%v, %q)", ok, missing)
 	}
+	if ok, missing := LegacyPresetAvailable("3dscope", parsed); !ok || missing != "" {
+		t.Fatalf("expected legacy 3dscope available, got (%v, %q)", ok, missing)
+	}
 
 	delete(parsed, "a3dscope")
-	if ok, missing := PresetAvailable("3dscope", parsed); ok || missing != "a3dscope" {
-		t.Fatalf("expected 3dscope unavailable due to missing a3dscope, got (%v, %q)", ok, missing)
+	if ok, missing := PresetAvailable("3dscope", parsed); !ok || missing != "" {
+		t.Fatalf("expected Pure-Go 3dscope available without a3dscope, got (%v, %q)", ok, missing)
+	}
+	if ok, missing := LegacyPresetAvailable("3dscope", parsed); ok || missing != "a3dscope" {
+		t.Fatalf("expected legacy 3dscope unavailable due to missing a3dscope, got (%v, %q)", ok, missing)
+	}
+	if ok, missing := PresetAvailable("black", map[string]bool{}); ok || missing != "color" {
+		t.Fatalf("expected black unavailable when color filter missing, got (%v, %q)", ok, missing)
+	}
+	if ok, missing := PresetAvailable("3dscope", nil); ok || missing != "" {
+		t.Fatalf("expected 3dscope unavailable when filter map is nil, got (%v, %q)", ok, missing)
 	}
 
 	// Verify DetectFilters parses FFmpeg 5/6/7 3-char flags too and invokes exact binary args.
-	var gotArgs []string
-	filters, err := DetectFilters(context.Background(), func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name != "ffmpeg" {
-			t.Fatalf("unexpected binary %q", name)
-		}
-		gotArgs = args
-		return []byte(" ... showfreqs A->V Desc\n T.C gblur V->V Blur\n"), nil
-	})
+	execFake := &FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "ffmpeg" {
+				t.Fatalf("unexpected binary %q", name)
+			}
+			return []byte(" ... showfreqs A->V Desc\n T.C gblur V->V Blur\n"), nil
+		},
+	}
+	filters, err := DetectFilters(context.Background(), execFake)
 	if err != nil {
 		t.Fatalf("DetectFilters error: %v", err)
 	}
-	if !reflect.DeepEqual(gotArgs, []string{"-hide_banner", "-filters"}) {
-		t.Fatalf("DetectFilters args = %v", gotArgs)
+	calls := execFake.CallsFor("Run")
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0].Args, []string{"-hide_banner", "-filters"}) {
+		t.Fatalf("DetectFilters calls = %+v", calls)
 	}
 	if !filters["showfreqs"] || !filters["gblur"] {
 		t.Fatalf("expected 3-char filters parsed cleanly: %+v", filters)
 	}
 
-	if _, err := DetectFilters(context.Background(), func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-		return nil, errors.New("boom")
-	}); err == nil {
-		t.Fatal("expected error when runner fails")
+	failExec := &FakeMediaExecutor{
+		RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return nil, errors.New("boom")
+		},
+	}
+	if _, err := DetectFilters(context.Background(), failExec); err == nil {
+		t.Fatal("expected error when executor fails")
+	}
+	if _, err := DetectFilters(context.Background(), nil); err == nil {
+		t.Fatal("expected error when executor is nil")
 	}
 }
 
@@ -456,20 +476,15 @@ func TestPathDFadeAndFilterBuilders(t *testing.T) {
 func TestRenderPathDExecution(t *testing.T) {
 	t.Run("RenderWithOptions dispatches black without hardware encoder probe and streams -progress", func(t *testing.T) {
 		tempDir := t.TempDir()
-		var probedHW bool
-		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			probedHW = true
-			return nil, nil
-		}
-		var streamedArgs []string
-		streamRunner := func(_ context.Context, onLine func(string), _ string, args ...string) error {
-			streamedArgs = args
-			onLine("out_time_us=5000000")
-			onLine("speed=12.0x")
-			onLine("progress=continue")
-			onLine("out_time_us=10000000")
-			onLine("progress=end")
-			return nil
+		execFake := &FakeMediaExecutor{
+			StreamFunc: func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+				onLine("out_time_us=5000000")
+				onLine("speed=12.0x")
+				onLine("progress=continue")
+				onLine("out_time_us=10000000")
+				onLine("progress=end")
+				return nil
+			},
 		}
 		var updates []ProgressUpdate
 		pathKind, err := RenderWithOptions(context.Background(), RenderOptions{
@@ -480,8 +495,7 @@ func TestRenderPathDExecution(t *testing.T) {
 			TotalDuration:   10.0,
 			GOOS:            "linux",
 			Visualizer:      VisualizerConfig{Preset: "black", Theme: "oled-ember", Brightness: 100},
-			Runner:          runner,
-			StreamRunner:    streamRunner,
+			Executor:        execFake,
 			OnProgress:      func(u ProgressUpdate) { updates = append(updates, u) },
 		})
 		if err != nil {
@@ -490,46 +504,82 @@ func TestRenderPathDExecution(t *testing.T) {
 		if pathKind != PathD {
 			t.Fatalf("pathKind = %q, want Path D", pathKind)
 		}
-		if probedHW {
+		if len(execFake.CallsFor("Run")) != 0 {
 			t.Fatal("black preset should use libx264 -tune stillimage without probing GPU encoder")
 		}
 		if len(updates) != 2 || updates[0].Fraction != 0.5 || !updates[1].Done {
 			t.Fatalf("unexpected updates: %+v", updates)
 		}
-		if !strings.Contains(strings.Join(streamedArgs, " "), "-tune stillimage") {
-			t.Fatalf("expected -tune stillimage in %v", streamedArgs)
+		streamCalls := execFake.CallsFor("Stream")
+		if len(streamCalls) != 1 || !strings.Contains(strings.Join(streamCalls[0].Args, " "), "-tune stillimage") {
+			t.Fatalf("expected -tune stillimage in %+v", streamCalls)
 		}
 	})
 
-	t.Run("RenderWithOptions dispatches audio-reactive preset using DetectEncoder", func(t *testing.T) {
+	t.Run("RenderWithOptions dispatches audio-reactive preset via Pure-Go PipeFrames by default", func(t *testing.T) {
 		tempDir := t.TempDir()
-		var cmds [][]string
-		runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			cmds = append(cmds, args)
-			if len(args) > 0 && args[0] == "-v" {
-				return nil, errors.New("no nvenc")
-			}
-			return nil, nil
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "-v" {
+					return nil, errors.New("no nvenc")
+				}
+				return nil, nil
+			},
 		}
 		pathKind, err := RenderWithOptions(context.Background(), RenderOptions{
 			BGPath:          "",
 			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
 			TempDir:         tempDir,
 			OutPath:         filepath.Join(tempDir, "out_bars.mp4"),
-			TotalDuration:   10.0,
+			TotalDuration:   0.06,
 			GOOS:            "linux",
 			Visualizer:      VisualizerConfig{Preset: "bars", Theme: "midnight-cyan", Glow: true, Brightness: 45},
-			Runner:          runner,
+			Executor:        execFake,
 		})
 		if err != nil {
 			t.Fatalf("RenderWithOptions(bars) error: %v", err)
 		}
-		if pathKind != PathD || len(cmds) != 2 {
-			t.Fatalf("pathKind=%q len(cmds)=%d, want Path D and 2 commands", pathKind, len(cmds))
+		pipeCalls := execFake.CallsFor("PipeFrames")
+		if pathKind != PathD || len(pipeCalls) != 1 || len(execFake.CallsFor("ExtractPCM")) != 1 {
+			t.Fatalf("pathKind=%q pipe=%d pcm=%d, want Path D, 1, 1", pathKind, len(pipeCalls), len(execFake.CallsFor("ExtractPCM")))
 		}
-		joined := strings.Join(cmds[1], " ")
+		joined := strings.Join(pipeCalls[0].Args, " ")
+		if !strings.Contains(joined, "-f rawvideo") || !strings.Contains(joined, "pipe:0") {
+			t.Fatalf("unexpected Pure-Go Path D render args: %s", joined)
+		}
+	})
+
+	t.Run("RenderWithOptions dispatches legacy filtergraph only when LegacyFFmpegFallback is true", func(t *testing.T) {
+		tempDir := t.TempDir()
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "-v" {
+					return nil, errors.New("no nvenc")
+				}
+				return nil, nil
+			},
+		}
+		pathKind, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:               "",
+			MergedAudioPath:      filepath.Join(tempDir, "merged_audio.m4a"),
+			TempDir:              tempDir,
+			OutPath:              filepath.Join(tempDir, "out_bars_legacy.mp4"),
+			TotalDuration:        10.0,
+			GOOS:                 "linux",
+			Visualizer:           VisualizerConfig{Preset: "bars", Theme: "midnight-cyan", Glow: true, Brightness: 45},
+			Executor:             execFake,
+			LegacyFFmpegFallback: true,
+		})
+		if err != nil {
+			t.Fatalf("RenderWithOptions(bars, legacy) error: %v", err)
+		}
+		streamCalls := execFake.CallsFor("Stream")
+		if pathKind != PathD || len(streamCalls) != 1 || len(execFake.CallsFor("PipeFrames")) != 0 {
+			t.Fatalf("pathKind=%q stream=%d pipe=%d, want Path D, 1, 0", pathKind, len(streamCalls), len(execFake.CallsFor("PipeFrames")))
+		}
+		joined := strings.Join(streamCalls[0].Args, " ")
 		if !strings.Contains(joined, "-filter_complex") || !strings.Contains(joined, "colorchannelmixer=rr=0.45:gg=0.45:bb=0.45") {
-			t.Fatalf("unexpected bars render args: %s", joined)
+			t.Fatalf("unexpected legacy bars render args: %s", joined)
 		}
 	})
 }
@@ -559,8 +609,8 @@ func TestPathDAllPresetsFFmpegSmoke(t *testing.T) {
 
 	for _, spec := range ListVisualizers() {
 		t.Run(spec.ID, func(t *testing.T) {
-			if ok, missing := PresetAvailable(spec.ID, avail); !ok {
-				t.Skipf("ffmpeg build lacks required filter %q", missing)
+			if ok, missing := LegacyPresetAvailable(spec.ID, avail); !ok {
+				t.Skipf("ffmpeg build lacks required legacy filter %q", missing)
 			}
 			args, err := BuildPathDArgs(sampleAudio, "", filepath.Join(tmp, "unused.mp4"), false, 0.3, VisualizerConfig{
 				Preset:     spec.ID,

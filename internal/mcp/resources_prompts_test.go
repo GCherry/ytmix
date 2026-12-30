@@ -68,21 +68,22 @@ func TestResourcesAndPrompts(t *testing.T) {
 		}
 	})
 
-	t.Run("resources/read ytmix://presets handles live ffmpeg, missing filter, degraded no-ffmpeg, and caching", func(t *testing.T) {
+	t.Run("resources/read ytmix://presets handles live ffmpeg, missing color/a3dscope, degraded no-ffmpeg, and caching", func(t *testing.T) {
 		tests := []struct {
 			name            string
 			lookPath        func(string) (string, error)
-			runner          CommandRunner
+			runFn           func(context.Context, string, ...string) ([]byte, error)
 			wantFFmpeg      bool
 			wantBarsAvail   bool
 			want3DAvail     bool
-			want3DMissing   string
+			wantBlackAvail  bool
+			wantBlackMiss   string
 			wantRunnerCalls int
 		}{
 			{
-				name:     "ffmpeg present with missing a3dscope filter",
+				name:     "ffmpeg present with missing a3dscope filter still exposes Pure-Go 3dscope",
 				lookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-				runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				runFn: func(_ context.Context, name string, args ...string) ([]byte, error) {
 					if name != "ffmpeg" || strings.Join(args, " ") != "-hide_banner -filters" {
 						return nil, errors.New("unexpected command")
 					}
@@ -90,20 +91,21 @@ func TestResourcesAndPrompts(t *testing.T) {
 				},
 				wantFFmpeg:      true,
 				wantBarsAvail:   true,
-				want3DAvail:     false,
-				want3DMissing:   "a3dscope",
+				want3DAvail:     true,
+				wantBlackAvail:  true,
 				wantRunnerCalls: 1,
 			},
 			{
-				name:     "ffmpeg present with all 14 preset filters available",
+				name:     "ffmpeg present without color marks black unavailable while Pure-Go presets remain available",
 				lookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-				runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-					return append(append([]byte(nil), allFiltersExcept3DScope...), []byte(" .. a3dscope A->V 3D\n")...), nil
+				runFn: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
 				},
 				wantFFmpeg:      true,
 				wantBarsAvail:   true,
 				want3DAvail:     true,
-				want3DMissing:   "",
+				wantBlackAvail:  false,
+				wantBlackMiss:   "color",
 				wantRunnerCalls: 1,
 			},
 			{
@@ -111,26 +113,26 @@ func TestResourcesAndPrompts(t *testing.T) {
 				lookPath: func(string) (string, error) {
 					return "", errors.New("not found")
 				},
-				runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-					t.Fatal("runner must not be called when ffmpeg is missing")
+				runFn: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					t.Fatal("executor must not be called when ffmpeg is missing")
 					return nil, nil
 				},
 				wantFFmpeg:      false,
 				wantBarsAvail:   false,
 				want3DAvail:     false,
-				want3DMissing:   "",
+				wantBlackAvail:  false,
 				wantRunnerCalls: 0,
 			},
 			{
 				name:     "degraded filter probe when ffmpeg -filters fails",
 				lookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-				runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				runFn: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 					return nil, errors.New("ffmpeg error")
 				},
 				wantFFmpeg:      true,
 				wantBarsAvail:   false,
 				want3DAvail:     false,
-				want3DMissing:   "",
+				wantBlackAvail:  false,
 				wantRunnerCalls: 1,
 			},
 		}
@@ -138,15 +140,17 @@ func TestResourcesAndPrompts(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				var runnerCalls atomic.Int32
-				wrappedRunner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-					runnerCalls.Add(1)
-					return tc.runner(ctx, name, args...)
+				ex := &render.FakeMediaExecutor{
+					RunFunc: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+						runnerCalls.Add(1)
+						return tc.runFn(ctx, name, args...)
+					},
 				}
 
 				reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 				RegisterResourcesAndPrompts(reg, ResourcesPromptsDeps{
 					LookPath: tc.lookPath,
-					Runner:   wrappedRunner,
+					Executor: ex,
 				})
 
 				for readIdx := range 3 {
@@ -192,19 +196,22 @@ func TestResourcesAndPrompts(t *testing.T) {
 						}
 						byID[got.ID] = got
 					}
-					if byID["bars"].Available != tc.wantBarsAvail {
-						t.Fatalf("read %d bars = %+v, want available=%v", readIdx, byID["bars"], tc.wantBarsAvail)
+					if byID["bars"].Available != tc.wantBarsAvail || byID["bars"].Filter != "pure-go" {
+						t.Fatalf("read %d bars = %+v, want available=%v filter=pure-go", readIdx, byID["bars"], tc.wantBarsAvail)
 					}
-					if byID["3dscope"].Available != tc.want3DAvail || byID["3dscope"].MissingFilter != tc.want3DMissing {
-						t.Fatalf("read %d 3dscope = %+v, want avail=%v missing=%q", readIdx, byID["3dscope"], tc.want3DAvail, tc.want3DMissing)
+					if byID["3dscope"].Available != tc.want3DAvail || byID["3dscope"].MissingFilter != "" || byID["3dscope"].Filter != "pure-go" {
+						t.Fatalf("read %d 3dscope = %+v, want avail=%v filter=pure-go missing=\"\"", readIdx, byID["3dscope"], tc.want3DAvail)
 					}
-					if byID["3dscope"].Available && strings.Contains(item.Text, `"missingFilter"`) {
+					if byID["black"].Available != tc.wantBlackAvail || byID["black"].MissingFilter != tc.wantBlackMiss || byID["black"].Filter != "color=c=black" {
+						t.Fatalf("read %d black = %+v, want avail=%v filter=color=c=black missing=%q", readIdx, byID["black"], tc.wantBlackAvail, tc.wantBlackMiss)
+					}
+					if byID["3dscope"].Available && byID["black"].Available && strings.Contains(item.Text, `"missingFilter"`) {
 						t.Fatalf("expected missingFilter to be omitted when all presets are available")
 					}
 				}
 
 				if int(runnerCalls.Load()) != tc.wantRunnerCalls {
-					t.Fatalf("expected %d runner call(s) due to caching, got %d", tc.wantRunnerCalls, runnerCalls.Load())
+					t.Fatalf("expected %d executor call(s) due to caching, got %d", tc.wantRunnerCalls, runnerCalls.Load())
 				}
 			})
 		}
@@ -215,9 +222,11 @@ func TestResourcesAndPrompts(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterResourcesAndPrompts(reg, ResourcesPromptsDeps{
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				runnerCalls.Add(1)
-				return allFiltersExcept3DScope, nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					runnerCalls.Add(1)
+					return allFiltersExcept3DScope, nil
+				},
 			},
 		})
 
@@ -244,7 +253,7 @@ func TestResourcesAndPrompts(t *testing.T) {
 		wg.Wait()
 
 		if runnerCalls.Load() != 1 {
-			t.Fatalf("expected 1 cached runner call across concurrent reads, got %d", runnerCalls.Load())
+			t.Fatalf("expected 1 cached executor call across concurrent reads, got %d", runnerCalls.Load())
 		}
 	})
 
@@ -632,9 +641,11 @@ func TestResourcesAndPrompts(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterResourcesAndPrompts(reg, ResourcesPromptsDeps{
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				t.Fatal("runner must not be called with canceled context")
-				return nil, nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					t.Fatal("executor must not be called with canceled context")
+					return nil, nil
+				},
 			},
 		})
 

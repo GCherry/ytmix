@@ -25,19 +25,19 @@
 
   let PRESETS = [
     { id: "black", name: "Pure Blackout Screen", filter: "color=c=black", category: "dark", description: "True #000000 pitch-black screen (2 fps)", isDark: true, available: true },
-    { id: "ember", name: "Dim Ember Pulse", filter: "showwaves+gblur", category: "dark", description: "Soft warm fireplace ember breath", isDark: true, available: true },
-    { id: "night-line", name: "Midnight Whisper Line", filter: "showwaves+pad", category: "dark", description: "Ultra-dim thin hairline on OLED black", isDark: true, available: true },
-    { id: "night-fog", name: "Sub-Bass Night Fog", filter: "showfreqs+gblur", category: "dark", description: "Blurred low ambient horizon glow", isDark: true, available: true },
-    { id: "lunar-halo", name: "Dim Lunar Halo", filter: "avectorscope+gblur", category: "dark", description: "Faint slow-breathing halo in pitch black", isDark: true, available: true },
-    { id: "bars", name: "Spectrum Bars", filter: "showfreqs", category: "spectrum", description: "Classic vertical EQ bars (log freq)", isDark: false, available: true },
-    { id: "waves", name: "Smooth Waveform", filter: "showwaves", category: "wave", description: "Centered horizontal sound wave", isDark: false, available: true },
-    { id: "cqt", name: "Musical Piano Spectrum", filter: "showcqt", category: "spectrum", description: "Pitch-spaced bars + harmonic ribbon", isDark: false, available: true },
-    { id: "radial", name: "Radial / Stereo Burst", filter: "avectorscope", category: "wave", description: "Circular polar stereo bloom", isDark: false, available: true },
-    { id: "spectrogram", name: "Scrolling Spectrogram", filter: "showspectrum", category: "spectrum", description: "Flowing frequency heatmap waterfall", isDark: false, available: true },
-    { id: "3dscope", name: "3D Depth Ribbon", filter: "a3dscope", category: "wave", description: "Receding 3D waveform corridor", isDark: false, available: true },
-    { id: "histogram", name: "Audio Histogram", filter: "ahistogram", category: "meters", description: "Stereo amplitude density + waterfall", isDark: false, available: true },
-    { id: "phase", name: "Stereo Phase Meter", filter: "aphasemeter", category: "meters", description: "L/R correlation trace + median line", isDark: false, available: true },
-    { id: "vu", name: "Studio VU Meters", filter: "showvolume", category: "meters", description: "Dual-channel L/R console peak bars", isDark: false, available: true },
+    { id: "ember", name: "Dim Ember Pulse", filter: "pure-go", category: "dark", description: "Soft warm fireplace ember breath", isDark: true, available: true },
+    { id: "night-line", name: "Midnight Whisper Line", filter: "pure-go", category: "dark", description: "Ultra-dim thin hairline on OLED black", isDark: true, available: true },
+    { id: "night-fog", name: "Sub-Bass Night Fog", filter: "pure-go", category: "dark", description: "Blurred low ambient horizon glow", isDark: true, available: true },
+    { id: "lunar-halo", name: "Dim Lunar Halo", filter: "pure-go", category: "dark", description: "Faint slow-breathing halo in pitch black", isDark: true, available: true },
+    { id: "bars", name: "Spectrum Bars", filter: "pure-go", category: "spectrum", description: "Classic vertical EQ bars (log freq)", isDark: false, available: true },
+    { id: "waves", name: "Smooth Waveform", filter: "pure-go", category: "wave", description: "Centered horizontal sound wave", isDark: false, available: true },
+    { id: "cqt", name: "Musical Piano Spectrum", filter: "pure-go", category: "spectrum", description: "Pitch-spaced bars + harmonic ribbon", isDark: false, available: true },
+    { id: "radial", name: "Radial / Stereo Burst", filter: "pure-go", category: "wave", description: "Circular polar stereo bloom", isDark: false, available: true },
+    { id: "spectrogram", name: "Scrolling Spectrogram", filter: "pure-go", category: "spectrum", description: "Flowing frequency heatmap waterfall", isDark: false, available: true },
+    { id: "3dscope", name: "3D Depth Ribbon", filter: "pure-go", category: "wave", description: "Receding 3D waveform corridor", isDark: false, available: true },
+    { id: "histogram", name: "Audio Histogram", filter: "pure-go", category: "meters", description: "Stereo amplitude density + waterfall", isDark: false, available: true },
+    { id: "phase", name: "Stereo Phase Meter", filter: "pure-go", category: "meters", description: "L/R correlation trace + median line", isDark: false, available: true },
+    { id: "vu", name: "Studio VU Meters", filter: "pure-go", category: "meters", description: "Dual-channel L/R console peak bars", isDark: false, available: true },
   ];
 
   let THEMES = [

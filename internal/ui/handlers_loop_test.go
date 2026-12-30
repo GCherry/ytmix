@@ -149,6 +149,11 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 
 	makeMultipart := func(t *testing.T, optsJSON string) (*bytes.Buffer, string) {
 		t.Helper()
+		img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, img); err != nil {
+			t.Fatal(err)
+		}
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		_ = mw.WriteField("options", optsJSON)
@@ -156,7 +161,7 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = fw.Write([]byte("fake-png"))
+		_, _ = fw.Write(pngBuf.Bytes())
 		_ = mw.Close()
 		return &buf, mw.FormDataContentType()
 	}
@@ -190,14 +195,25 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 		WorkspaceDir: tmp,
 		LoopCacheDir: filepath.Join(tmp, "cache2"),
 		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffmpeg" && len(args) > 0 {
-				outPath := args[len(args)-1]
-				if outPath != "-" && outPath != "NUL" {
-					_ = os.WriteFile(outPath, []byte("fake-mp4-data"), 0o600)
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffmpeg" && len(args) > 0 {
+					outPath := args[len(args)-1]
+					if outPath != "-" && outPath != "NUL" {
+						_ = os.WriteFile(outPath, []byte("fake-mp4-data"), 0o600)
+					}
 				}
-			}
-			return nil, nil
+				return nil, nil
+			},
+			PipeFramesFunc: func(_ context.Context, _ func(string), _ func(context.Context, io.Writer) error, _ string, args ...string) error {
+				if len(args) > 0 {
+					outPath := args[len(args)-1]
+					if outPath != "-" && outPath != "NUL" {
+						return os.WriteFile(outPath, []byte("fake-mp4-data"), 0o600)
+					}
+				}
+				return nil
+			},
 		},
 	})
 	if err != nil {
@@ -262,6 +278,27 @@ func TestLoopGenerateSecurityAndSpendConfirmation(t *testing.T) {
 	}
 }
 
+type firstFrameWriter struct {
+	limit  int
+	buf    bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *firstFrameWriter) Write(p []byte) (int, error) {
+	if w.buf.Len() < w.limit {
+		need := w.limit - w.buf.Len()
+		if len(p) > need {
+			w.buf.Write(p[:need])
+		} else {
+			w.buf.Write(p)
+		}
+	}
+	if w.buf.Len() >= w.limit && w.cancel != nil {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
 func TestTrackLoopRegeneratePreservesOriginalStaticSource(t *testing.T) {
 	tmp := t.TempDir()
 	trackPath := filepath.Join(tmp, "01_test.mp3")
@@ -269,6 +306,7 @@ func TestTrackLoopRegeneratePreservesOriginalStaticSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	const frameBytes = 1080 * 1080 * 4
 	var pipeCalls int
 	var firstFrameBufs [][]byte
 	srv, err := NewServer(Config{
@@ -276,22 +314,26 @@ func TestTrackLoopRegeneratePreservesOriginalStaticSource(t *testing.T) {
 		WorkspaceDir: tmp,
 		LoopCacheDir: filepath.Join(tmp, "cache"),
 		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				t.Fatalf("unexpected ffprobe video-normalization fallback on static image regeneration: %v", args)
-			}
-			return nil, nil
-		},
-		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
-			pipeCalls++
-			var raw bytes.Buffer
-			if err := writeFrames(ctx, &raw); err != nil {
-				return err
-			}
-			firstFrameBufs = append(firstFrameBufs, append([]byte(nil), raw.Bytes()[:1080*1080*4]...))
-			outPath := args[len(args)-1]
-			// #nosec G304 -- test writes mock MP4 bytes to staged output path.
-			return os.WriteFile(outPath, []byte("mock-mp4-"+strings.Join(args, ",")), 0o600)
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					t.Fatalf("unexpected ffprobe video-normalization fallback on static image regeneration: %v", args)
+				}
+				return nil, nil
+			},
+			PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+				pipeCalls++
+				writeCtx, cancelWrite := context.WithCancel(ctx)
+				defer cancelWrite()
+				fw := &firstFrameWriter{limit: frameBytes, cancel: cancelWrite}
+				if err := writeFrames(writeCtx, fw); err != nil && fw.buf.Len() < frameBytes {
+					return err
+				}
+				firstFrameBufs = append(firstFrameBufs, append([]byte(nil), fw.buf.Bytes()...))
+				outPath := args[len(args)-1]
+				// #nosec G304 -- test writes mock MP4 bytes to staged output path.
+				return os.WriteFile(outPath, []byte("mock-mp4-"+strings.Join(args, ",")), 0o600)
+			},
 		},
 	})
 	if err != nil {
@@ -408,6 +450,7 @@ func TestTrackLoopRegeneratePreservesSidecarFallbackSource(t *testing.T) {
 	}
 	_ = sf.Close()
 
+	const frameBytes = 1080 * 1080 * 4
 	var pipeCalls int
 	var firstFrameBufs [][]byte
 	srv, err := NewServer(Config{
@@ -415,22 +458,26 @@ func TestTrackLoopRegeneratePreservesSidecarFallbackSource(t *testing.T) {
 		WorkspaceDir: tmp,
 		LoopCacheDir: filepath.Join(tmp, "cache"),
 		LookPath:     func(s string) (string, error) { return "/usr/bin/" + s, nil },
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				t.Fatalf("unexpected ffprobe video-normalization fallback on sidecar image regeneration: %v", args)
-			}
-			return nil, nil
-		},
-		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
-			pipeCalls++
-			var raw bytes.Buffer
-			if err := writeFrames(ctx, &raw); err != nil {
-				return err
-			}
-			firstFrameBufs = append(firstFrameBufs, append([]byte(nil), raw.Bytes()[:1080*1080*4]...))
-			outPath := args[len(args)-1]
-			// #nosec G304 -- test writes mock MP4 bytes to staged output path.
-			return os.WriteFile(outPath, []byte("mock-sidecar-mp4-"+strings.Join(args, ",")), 0o600)
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					t.Fatalf("unexpected ffprobe video-normalization fallback on sidecar image regeneration: %v", args)
+				}
+				return nil, nil
+			},
+			PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+				pipeCalls++
+				writeCtx, cancelWrite := context.WithCancel(ctx)
+				defer cancelWrite()
+				fw := &firstFrameWriter{limit: frameBytes, cancel: cancelWrite}
+				if err := writeFrames(writeCtx, fw); err != nil && fw.buf.Len() < frameBytes {
+					return err
+				}
+				firstFrameBufs = append(firstFrameBufs, append([]byte(nil), fw.buf.Bytes()...))
+				outPath := args[len(args)-1]
+				// #nosec G304 -- test writes mock MP4 bytes to staged output path.
+				return os.WriteFile(outPath, []byte("mock-sidecar-mp4-"+strings.Join(args, ",")), 0o600)
+			},
 		},
 	})
 	if err != nil {
