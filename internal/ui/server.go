@@ -244,9 +244,20 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /styles.css", func(w http.ResponseWriter, r *http.Request) {
 		s.serveEmbeddedAsset(w, "styles.css", "text/css; charset=utf-8")
 	})
-	s.mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
-		s.serveEmbeddedAsset(w, "app.js", "application/javascript; charset=utf-8")
-	})
+	for _, mod := range []string{
+		"app.js",
+		"state.js",
+		"sound_fonts.js",
+		"canvas_presets.js",
+		"file_browser.js",
+		"stage_tracks.js",
+		"loop_dock.js",
+	} {
+		name := mod
+		s.mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, _ *http.Request) {
+			s.serveEmbeddedAsset(w, name, "text/javascript; charset=utf-8")
+		})
+	}
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/fonts", s.handleFontsList)
 	s.mux.HandleFunc("GET /api/fonts/bundled/{file}", s.handleBundledFontFile)

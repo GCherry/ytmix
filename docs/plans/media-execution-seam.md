@@ -219,6 +219,7 @@ Updated [ADR 0003](../adr/0003-path-d-ffmpeg-auto-visualizer.md) (Issue #96 amen
 - **Verification:** `gofmt -l .` (empty), `go vet ./...`, `golangci-lint run` (`0 issues.`), `go build ./...`, `GOOS=darwin go build ./...`, `rg` (0 hits for `isExecRunners`/`reflect.ValueOf`), `go test -race -count=1 -skip '^TestE2E' ./...` (all 11 packages passed), and `go test -race -count=1 -v -run TestE2E ./internal/mixer` (all 3 E2E suites passed with real `ffmpeg`/`ffprobe`).
 - **Key bug caught during Wave 1:** `prepareRun` in `internal/mixer/mixer.go:44` originally dropped `LegacyFFmpegFallback` when rebuilding an empty `MixPlan`; fixed by copying `built.LegacyFFmpegFallback = plan.LegacyFFmpegFallback`. Also surfaced and fixed invalid `"fake-png"` upload bytes in `internal/ui/handlers_loop_test.go` that had been masked by the old legacy `zoompan` fallback.
 - **L2 Round 1 Review fixes:** Routed `decodeStaticImageRGBA`'s FFmpeg decode fallback in `internal/render/loop_local.go` through `MediaExecutor.Run` (removing `"os/exec"` from `loop_local.go` so `internal/render/executor.go` is the sole `os/exec` site in `internal/render`) with regression test `TestDecodeStaticImageFallbackUsesMediaExecutor`, and forwarded `plan.LegacyFFmpegFallback` into `animateStaticVisualForConfig` (`internal/mixer/segments.go:218,528`, `internal/mixer/mixer.go:297`).
+- **Base sync (`origin/main` `284ba01`, PR #107):** After syncing the ES-module split, the 13 offline fallback `filter: "pure-go"` strings live in `internal/ui/assets/state.js` (replacing `app.js`).
 
 ## Deployment Plan
 

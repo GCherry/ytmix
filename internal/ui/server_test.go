@@ -16,12 +16,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -185,7 +187,13 @@ func TestStaticAssetsAndHealth(t *testing.T) {
 	}{
 		{"/", "text/html", []string{"Editorial Mix Studio", "out-dir-input", "browse-out-dir-btn", "browse-audio-dir-btn", "browse-bg-path-btn", "fs-modal", "save-lan-folder-btn", "fs-modal-out-name", "fs-modal-ts-name", "bg-mode-visualizer", "bg-mode-black", "per-track-toggle", "track-layout-select", "track-transition-select", "stage-l1-fullscreen", "stage-l1-card-wrap", "download-manifest-btn", "viz-pager", "audition-btn", "darkness-box", "stage-canvas", "left-tab-tracks", "left-tab-studio", "left-pane-studio", "stage-audition-btn", "stage-track-select", "right-tab-chapters", "right-tab-output", "right-tab-telemetry", "render-dock", "estimate-strip", "estimate-pill", "cost-seg-audio", "cost-seg-video", "telemetry-accuracy"}},
 		{"/styles.css", "text/css", []string{"[hidden]", ".modal-backdrop", ".fs-root-chip", ".preset-grid", ".preset-pager", ".darkness-box", ".audition-bar", ".composer-bar", ".mode-pills", ".stage-l1-card", ".studio-tabs-bar", ".dual-studio-grid", ".stage-track-bar", ".render-dock", ".estimate-strip", ".cost-bar", ".cost-seg-audio", ".cost-seg-video", ".telemetry-accuracy", "#render-btn-target"}},
-		{"/app.js", "javascript", []string{"/api/render", "/api/estimate", "/api/fs/list", "/api/fs/mkdir", "/api/fs/pick", "pickNativePath", "showDirectoryPicker", "/api/sessions/", "/tracks/", "sessionSource", "mapProbedTrack", "downloadManifestJSON", "reorderTrackById", "VIZ_PAGE_SIZE", "visualizerBrightness", "fadeToBlackMinutes", "setLeftTab", "setRightTab", "renderStageTrackSelect", "bgMeta", "remainingSec", "estimatedSec", "actualSec", "artCardPosition", "artCardSize", "explicitEmpty", "overlayTitles", "dimTitles", "fontName", "titleDuration", "transition", "beatReactive", "trackBpm", "motionSubtlety", "useBackdropLoop", "visualizerPosition", "visualizerSize"}},
+		{"/app.js", "text/javascript", []string{"pickNativePath", "downloadManifestJSON", "VIZ_PAGE_SIZE", "visualizerBrightness", "setLeftTab", "setRightTab", "artCardPosition", "artCardSize", "dimTitles", "transition", "visualizerPosition", "visualizerSize"}},
+		{"/state.js", "text/javascript", []string{"showDirectoryPicker", "sessionSource", "VIZ_PAGE_SIZE", "visualizerBrightness", "bgMeta", "artCardPosition", "artCardSize", "explicitEmpty", "dimTitles", "transition", "visualizerPosition", "visualizerSize"}},
+		{"/sound_fonts.js", "text/javascript", []string{"fontName", "ytmix.sound.enabled", "ytmix.sound.preset", "unlockSoundAudioContext"}},
+		{"/canvas_presets.js", "text/javascript", []string{"/api/sessions/", "/tracks/"}},
+		{"/file_browser.js", "text/javascript", []string{"/api/fs/list", "/api/fs/mkdir", "/api/fs/pick", "pickNativePath"}},
+		{"/stage_tracks.js", "text/javascript", []string{"/api/render", "/api/estimate", "showDirectoryPicker", "/api/sessions/", "/tracks/", "sessionSource", "mapProbedTrack", "downloadManifestJSON", "reorderTrackById", "VIZ_PAGE_SIZE", "visualizerBrightness", "fadeToBlackMinutes", "setLeftTab", "setRightTab", "renderStageTrackSelect", "bgMeta", "remainingSec", "estimatedSec", "actualSec", "artCardPosition", "artCardSize", "explicitEmpty", "overlayTitles", "dimTitles", "fontName", "titleDuration", "transition", "beatReactive", "trackBpm", "motionSubtlety", "useBackdropLoop", "visualizerPosition", "visualizerSize"}},
+		{"/loop_dock.js", "text/javascript", []string{"/api/sessions/", "/tracks/", "explicitEmpty", "transition", "beatReactive", "trackBpm", "motionSubtlety"}},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		rec := httptest.NewRecorder()
@@ -2796,22 +2804,507 @@ func TestCompletionSoundAssets(t *testing.T) {
 		}
 	}
 
-	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
-	jsRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(jsRec, jsReq)
-	if jsRec.Code != http.StatusOK {
-		t.Fatalf("GET /app.js status = %d", jsRec.Code)
+	soundReq := httptest.NewRequest(http.MethodGet, "/sound_fonts.js", nil)
+	soundRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(soundRec, soundReq)
+	if soundRec.Code != http.StatusOK {
+		t.Fatalf("GET /sound_fonts.js status = %d", soundRec.Code)
 	}
-	jsBody := jsRec.Body.String()
+	if !strings.Contains(strings.ToLower(soundRec.Header().Get("Content-Type")), "text/javascript") {
+		t.Fatalf("GET /sound_fonts.js Content-Type = %q, want text/javascript", soundRec.Header().Get("Content-Type"))
+	}
+	soundBody := soundRec.Body.String()
 	for _, want := range []string{
 		`ytmix.sound.enabled`,
 		`ytmix.sound.preset`,
 		`unlockSoundAudioContext`,
+	} {
+		if !strings.Contains(soundBody, want) {
+			t.Errorf("sound_fonts.js missing %q", want)
+		}
+	}
+
+	tracksReq := httptest.NewRequest(http.MethodGet, "/stage_tracks.js", nil)
+	tracksRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(tracksRec, tracksReq)
+	if tracksRec.Code != http.StatusOK {
+		t.Fatalf("GET /stage_tracks.js status = %d", tracksRec.Code)
+	}
+	if !strings.Contains(strings.ToLower(tracksRec.Header().Get("Content-Type")), "text/javascript") {
+		t.Fatalf("GET /stage_tracks.js Content-Type = %q, want text/javascript", tracksRec.Header().Get("Content-Type"))
+	}
+	tracksBody := tracksRec.Body.String()
+	for _, want := range []string{
 		`playCompletionSound("complete")`,
 		`playCompletionSound("error")`,
 	} {
-		if !strings.Contains(jsBody, want) {
-			t.Errorf("app.js missing %q", want)
+		if !strings.Contains(tracksBody, want) {
+			t.Errorf("stage_tracks.js missing %q", want)
 		}
+	}
+}
+
+func TestEmbeddedESModuleGraphAndMimeTypes(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		Port:         8080,
+		WorkspaceDir: t.TempDir(),
+		LookPath:     okLookPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	indexReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	indexRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(indexRec, indexReq)
+	if indexRec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d", indexRec.Code)
+	}
+	indexHTML := indexRec.Body.String()
+	if !strings.Contains(indexHTML, `<script type="module" src="/app.js"></script>`) {
+		t.Fatalf("index.html missing module script entrypoint")
+	}
+	extScriptRe := regexp.MustCompile(`(?i)<script[^>]+src=["'](?:https?:)?//`)
+	if extScriptRe.MatchString(indexHTML) {
+		t.Fatalf("index.html must not reference external CDN scripts")
+	}
+
+	importNamedRe := regexp.MustCompile(`(?s)\bimport\s*\{([^}]*)\}\s*from\s*["'](\./[^"']+\.js)["']`)
+	importSideEffectRe := regexp.MustCompile(`\bimport\s*["'](\./[^"']+\.js)["']`)
+	exportDeclRe := regexp.MustCompile(`(?m)^export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)`)
+	exportListRe := regexp.MustCompile(`(?s)\bexport\s*\{([^}]*)\}`)
+
+	parseImports := func(src string) map[string][]string {
+		deps := make(map[string][]string)
+		for _, m := range importNamedRe.FindAllStringSubmatch(src, -1) {
+			target := strings.TrimPrefix(m[2], "./")
+			for _, part := range strings.Split(m[1], ",") {
+				tok := strings.TrimSpace(part)
+				if tok == "" {
+					continue
+				}
+				// Handle "orig as alias".
+				if idx := strings.Index(tok, " as "); idx >= 0 {
+					tok = strings.TrimSpace(tok[:idx])
+				}
+				deps[target] = append(deps[target], tok)
+			}
+		}
+		for _, m := range importSideEffectRe.FindAllStringSubmatch(src, -1) {
+			target := strings.TrimPrefix(m[1], "./")
+			if _, ok := deps[target]; !ok {
+				deps[target] = nil
+			}
+		}
+		return deps
+	}
+
+	parseExports := func(src string) map[string]bool {
+		exps := make(map[string]bool)
+		for _, m := range exportDeclRe.FindAllStringSubmatch(src, -1) {
+			exps[m[1]] = true
+		}
+		for _, m := range exportListRe.FindAllStringSubmatch(src, -1) {
+			for _, part := range strings.Split(m[1], ",") {
+				tok := strings.TrimSpace(part)
+				if tok == "" {
+					continue
+				}
+				if idx := strings.Index(tok, " as "); idx >= 0 {
+					tok = strings.TrimSpace(tok[idx+4:])
+				}
+				exps[tok] = true
+			}
+		}
+		return exps
+	}
+
+	sources := make(map[string]string)
+	exports := make(map[string]map[string]bool)
+	edges := make(map[string]map[string][]string)
+	visitState := make(map[string]int) // 0=unvisited, 1=visiting, 2=done
+
+	var visit func(mod string)
+	visit = func(mod string) {
+		if visitState[mod] == 2 {
+			return
+		}
+		if visitState[mod] == 1 {
+			t.Fatalf("cycle detected in ES module graph at %s", mod)
+		}
+		visitState[mod] = 1
+
+		req := httptest.NewRequest(http.MethodGet, "/"+mod, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /%s status = %d, want 200", mod, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+			t.Fatalf("GET /%s Content-Type = %q, want %q", mod, ct, "text/javascript; charset=utf-8")
+		}
+		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Fatalf("GET /%s X-Content-Type-Options = %q, want nosniff", mod, nosniff)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "function renderCLI") || strings.Contains(body, "function buildTrackMediaManifest") {
+			t.Fatalf("module %s still defines removed JS domain builder", mod)
+		}
+		sources[mod] = body
+		exports[mod] = parseExports(body)
+		deps := parseImports(body)
+		edges[mod] = deps
+		for dep := range deps {
+			visit(dep)
+		}
+		visitState[mod] = 2
+	}
+
+	visit("app.js")
+
+	expectedMods := []string{
+		"app.js",
+		"state.js",
+		"sound_fonts.js",
+		"canvas_presets.js",
+		"file_browser.js",
+		"stage_tracks.js",
+		"loop_dock.js",
+	}
+	for _, mod := range expectedMods {
+		if _, ok := sources[mod]; !ok {
+			t.Fatalf("expected ES module %s to be reachable from /app.js", mod)
+		}
+	}
+	if len(sources) != len(expectedMods) {
+		t.Fatalf("reached %d modules, want %d", len(sources), len(expectedMods))
+	}
+
+	for mod, deps := range edges {
+		for dep, bindings := range deps {
+			for _, sym := range bindings {
+				if !exports[dep][sym] {
+					t.Fatalf("module %s imports missing binding %q from %s", mod, sym, dep)
+				}
+			}
+		}
+	}
+}
+
+func TestEstimateCanonicalCLIManifestAndStagePreviewParity(t *testing.T) {
+	ws := t.TempDir()
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		Port:         8080,
+		WorkspaceDir: ws,
+		LookPath:     okLookPath,
+		Executor: stubPipelineRunner(t, map[string]string{
+			"track_0001": "120.0",
+			"track_0002": "180.0",
+		}),
+		GOOS: "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	probeReq := newMultipartTrackUploadRequest(t, "/api/probe", []struct {
+		name string
+		data []byte
+	}{
+		{name: "01_Alpha.mp3", data: []byte("mp3-1")},
+		{name: "02_Beta.mp3", data: []byte("mp3-2")},
+	})
+	probeReq.RemoteAddr = "127.0.0.1:41234"
+	probeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/probe failed: %d %s", probeRec.Code, probeRec.Body.String())
+	}
+	var probed probeResponse
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probed); err != nil {
+		t.Fatalf("decode probe: %v", err)
+	}
+	if len(probed.Tracks) != 2 {
+		t.Fatalf("len(probed.Tracks) = %d, want 2", len(probed.Tracks))
+	}
+	trackIDs := []string{probed.Tracks[0].ID, probed.Tracks[1].ID}
+
+	postEstimate := func(remoteAddr string, reqBody estimateRequest) estimateResponse {
+		t.Helper()
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			t.Fatalf("marshal estimate request: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/estimate status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp estimateResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode estimateResponse: %v", err)
+		}
+		return resp
+	}
+
+	segmentedTrue := true
+
+	// 1. 5%x5% at 4K stays 192x108 (not clamped to 10%), uncustomized segmented mode emits --track-media auto,
+	//    and backward-compatible MixEstimate fields remain populated.
+	resp4k := postEstimate("127.0.0.1:41234", estimateRequest{
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "visualizer",
+		Visualizer:           "bars",
+		VisualizerTheme:      "studio-mint",
+		VisualizerPrimary:    "#3EE6B5",
+		VisualizerSecondary:  "#E8BE5A",
+		VisualizerBG:         "#0B0C0D",
+		VisualizerResolution: "4k",
+		VisualizerPosition:   "center",
+		VisualizerSize:       "5%x5%",
+		ArtCardPosition:      "101,77",
+		ArtCardSize:          "333x221",
+		Segmented:            &segmentedTrue,
+		Sound:                "tape",
+		AnimateLoops:         true,
+		BeatReactive:         true,
+		MotionSubtlety:       3,
+		LoopProvider:         "gemini",
+		LoopModel:            "gemini-omni-1.2-flash",
+		OutDir:               ws,
+		Out:                  "mix.mp4",
+		Timestamps:           "timestamps.txt",
+		TrackOverrides: []trackOverrideDTO{
+			{TrackID: trackIDs[0], Source: "inherit"},
+			{TrackID: trackIDs[1], Source: "inherit"},
+		},
+	})
+	if resp4k.PointSec <= 0 || resp4k.Path == "" {
+		t.Fatalf("expected backward-compatible MixEstimate fields populated, got pointSec=%v path=%q", resp4k.PointSec, resp4k.Path)
+	}
+	if resp4k.Stage.CanvasWidth != 3840 || resp4k.Stage.CanvasHeight != 2160 {
+		t.Fatalf("stage canvas = %dx%d, want 3840x2160", resp4k.Stage.CanvasWidth, resp4k.Stage.CanvasHeight)
+	}
+	wantViz4k := render.ResolveVisualizerRect(3840, 2160, "center", "5%x5%")
+	if resp4k.Stage.Visualizer.Rect != wantViz4k || wantViz4k.Width != 192 || wantViz4k.Height != 108 {
+		t.Fatalf("stage.visualizer.rect = %+v, want %+v (192x108)", resp4k.Stage.Visualizer.Rect, wantViz4k)
+	}
+	if resp4k.Stage.Visualizer.Rect.X%2 != 0 || resp4k.Stage.Visualizer.Rect.Y%2 != 0 {
+		t.Fatalf("stage.visualizer.rect X/Y not even-aligned: %+v", resp4k.Stage.Visualizer.Rect)
+	}
+	wantArt4k := render.ResolveArtCardRect(3840, 2160, "101,77", "333x221")
+	if resp4k.Stage.ArtCard.Rect != wantArt4k || resp4k.Stage.ArtCard.Rect.X%2 != 0 || resp4k.Stage.ArtCard.Rect.Y%2 != 0 {
+		t.Fatalf("stage.artCard.rect = %+v, want even-aligned %+v", resp4k.Stage.ArtCard.Rect, wantArt4k)
+	}
+	for _, want := range []string{
+		"--track-media auto",
+		"--sound tape",
+		"--animate-loops",
+		"--beat-reactive",
+		"--motion-subtlety 3",
+		"--loop-provider gemini",
+		`"#3EE6B5"`,
+		`"#E8BE5A"`,
+		`"#0B0C0D"`,
+	} {
+		if !strings.Contains(resp4k.CLICommand, want) {
+			t.Fatalf("cliCommand missing %q: %s", want, resp4k.CLICommand)
+		}
+	}
+
+	// 2. Odd custom visualizer size at 1080p matches render.ResolveVisualizerRect with even X/Y,
+	//    and Sound: "none" omits --sound.
+	respOdd := postEstimate("127.0.0.1:41234", estimateRequest{
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "visualizer",
+		Visualizer:           "bars",
+		VisualizerResolution: "1080p",
+		VisualizerPosition:   "center",
+		VisualizerSize:       "401x203",
+		Sound:                "none",
+	})
+	wantOdd := render.ResolveVisualizerRect(1920, 1080, "center", "401x203")
+	if respOdd.Stage.Visualizer.Rect != wantOdd || respOdd.Stage.Visualizer.Rect.X%2 != 0 || respOdd.Stage.Visualizer.Rect.Y%2 != 0 {
+		t.Fatalf("odd stage.visualizer.rect = %+v, want even-aligned %+v", respOdd.Stage.Visualizer.Rect, wantOdd)
+	}
+	if strings.Contains(respOdd.CLICommand, "--sound") {
+		t.Fatalf("cliCommand should omit --sound when Sound is \"none\": %s", respOdd.CLICommand)
+	}
+
+	// 3. Per-track customization switches CLI to track_media_manifest.json with zero server temp path leaks.
+	customCases := []struct {
+		name     string
+		override trackOverrideDTO
+	}{
+		{
+			name: "visualizer",
+			override: trackOverrideDTO{
+				TrackID:   trackIDs[0],
+				Source:    "visualizer",
+				LayerMode: "backdrop",
+				Visualizer: &mixer.TrackVisualizerOverride{
+					Preset: "waves",
+					Size:   "medium",
+				},
+			},
+		},
+		{
+			name: "artCardPosition",
+			override: trackOverrideDTO{
+				TrackID:         trackIDs[0],
+				Source:          "inherit",
+				ArtCardPosition: "top-left",
+			},
+		},
+		{
+			name: "overlayTitles",
+			override: func() trackOverrideDTO {
+				b := true
+				return trackOverrideDTO{TrackID: trackIDs[0], Source: "inherit", OverlayTitles: &b}
+			}(),
+		},
+		{
+			name: "isLoop",
+			override: trackOverrideDTO{
+				TrackID: trackIDs[0],
+				Source:  "inherit",
+				IsLoop:  true,
+			},
+		},
+	}
+	for _, tc := range customCases {
+		t.Run("manifest/"+tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(estimateRequest{
+				SessionID:            probed.SessionID,
+				TrackIDs:             trackIDs,
+				BGMode:               "black",
+				VisualizerResolution: "1080p",
+				Segmented:            &segmentedTrue,
+				TrackOverrides:       []trackOverrideDTO{tc.override},
+			})
+			if err != nil {
+				t.Fatalf("marshal estimate request: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/estimate", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = "127.0.0.1:41234"
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/estimate status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp estimateResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode estimateResponse: %v", err)
+			}
+			if !strings.Contains(resp.CLICommand, "--track-media track_media_manifest.json") {
+				t.Fatalf("case %s expected manifest flag, got: %s", tc.name, resp.CLICommand)
+			}
+			if resp.Manifest == nil || len(resp.Manifest.Tracks) != 2 {
+				t.Fatalf("case %s expected portable 2-track manifest, got %+v", tc.name, resp.Manifest)
+			}
+			mBytes, err := json.Marshal(resp.Manifest)
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			mJSON := string(mBytes)
+			if strings.Contains(mJSON, os.TempDir()) || strings.Contains(mJSON, ws) {
+				t.Fatalf("case %s manifest leaked server temp/workspace path: %s", tc.name, mJSON)
+			}
+		})
+	}
+
+	// 4. ID3 display label "Embedded Cover (ID3)" must never leak into exported manifest media paths.
+	srv.store.mu.Lock()
+	if sess, ok := srv.store.sessions[probed.SessionID]; ok {
+		tr0 := sess.tracks[trackIDs[0]]
+		tr0.HasEmbeddedArt = true
+		sess.tracks[trackIDs[0]] = tr0
+		tm0 := sess.trackMedia[trackIDs[0]]
+		tm0.defaultMediaSource = "id3"
+		tm0.defaultLayerMode = render.LayerArtCard
+		sess.trackMedia[trackIDs[0]] = tm0
+	}
+	srv.store.mu.Unlock()
+	id3Resp := postEstimate("127.0.0.1:41234", estimateRequest{
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "black",
+		VisualizerResolution: "1080p",
+		Segmented:            &segmentedTrue,
+		TrackOverrides: []trackOverrideDTO{
+			{TrackID: trackIDs[0], Source: "id3", LayerMode: "card", MediaName: "Embedded Cover (ID3)"},
+			{TrackID: trackIDs[1], Source: "inherit", MediaName: "Embedded Cover (ID3)"},
+		},
+	})
+	if id3Resp.Manifest == nil || len(id3Resp.Manifest.Tracks) != 2 {
+		t.Fatalf("expected 2-track manifest for ID3 check, got %+v", id3Resp.Manifest)
+	}
+	for i, tr := range id3Resp.Manifest.Tracks {
+		if strings.Contains(tr.Media, "Embedded Cover") {
+			t.Fatalf("manifest track[%d] leaked ID3 display label: %+v", i, tr)
+		}
+	}
+
+	// 5. useBackdropLoop: true propagates persisted backdrop loop provider/model/origin metadata into cliCommand.
+	loopBG := filepath.Join(ws, "backdrop-loop.mp4")
+	if err := os.WriteFile(loopBG, []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.setSessionBackdropLoopWithMeta(probed.SessionID, loopBG, "fal", "veo-3", "hero.png"); err != nil {
+		t.Fatalf("setSessionBackdropLoopWithMeta: %v", err)
+	}
+	bdResp := postEstimate("127.0.0.1:41234", estimateRequest{
+		PreviewOnly:          true,
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "upload",
+		UseBackdropLoop:      true,
+		VisualizerResolution: "1080p",
+	})
+	for _, want := range []string{"hero.png", "--animate-loops", "--loop-provider fal", "--loop-model veo-3"} {
+		if !strings.Contains(bdResp.CLICommand, want) {
+			t.Fatalf("backdrop loop cliCommand missing %q: %s", want, bdResp.CLICommand)
+		}
+	}
+
+	// 6. previewOnly: true works with 0 tracks even when SessionID is still populated,
+	//    and omits local host paths (--out-dir, --audio-dir, --bg) for LAN callers.
+	lanResp := postEstimate("192.168.1.50:54321", estimateRequest{
+		PreviewOnly:          true,
+		SessionID:            probed.SessionID,
+		TrackIDs:             []string{},
+		BGMode:               "local",
+		AudioDir:             ws,
+		BGPath:               filepath.Join(ws, "secret-bg.png"),
+		OutDir:               ws,
+		Visualizer:           "bars",
+		VisualizerResolution: "1080p",
+		VisualizerPosition:   "center",
+		VisualizerSize:       "medium",
+		Out:                  "lan_mix.mp4",
+	})
+	if lanResp.Stage.CanvasWidth != 1920 || lanResp.Stage.CanvasHeight != 1080 {
+		t.Fatalf("previewOnly stage canvas = %dx%d, want 1920x1080", lanResp.Stage.CanvasWidth, lanResp.Stage.CanvasHeight)
+	}
+	if !strings.Contains(lanResp.CLICommand, "--audio-dir ./tracks") {
+		t.Fatalf("LAN previewOnly should default to --audio-dir ./tracks, got: %s", lanResp.CLICommand)
+	}
+	for _, forbidden := range []string{"--out-dir", ws, "secret-bg.png"} {
+		if strings.Contains(lanResp.CLICommand, forbidden) {
+			t.Fatalf("LAN previewOnly leaked %q: %s", forbidden, lanResp.CLICommand)
+		}
+	}
+	if lanResp.Manifest == nil {
+		t.Fatalf("expected non-nil manifest object in previewOnly response")
 	}
 }

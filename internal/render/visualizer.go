@@ -588,50 +588,25 @@ func ParseVisualizerSize(size string, maxW, maxH int) (w, h int, isCustom bool, 
 		return bw, bh, false, spec.ID, nil
 	}
 
-	// Accept custom WxH or W%xH% (ASCII 'x' or Unicode '×').
-	clean := strings.ReplaceAll(key, "×", "x")
-	parts := strings.Split(clean, "x")
-	if len(parts) != 2 {
+	ew, eh, norm, errKind := parseCustomBoxSize(key, maxW, maxH, MinCustomVisualizerWidth, MinCustomVisualizerHeight)
+	switch errKind {
+	case boxErrNotPair:
 		return 0, 0, false, "", fmt.Errorf(
 			"unknown --visualizer-size %q (supported presets: %s; or custom WxH / W%%xH%% in %dx%d..%dx%d)",
 			size, validSizeIDs(), MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
 		)
-	}
-	rawW, isPctW, normW, errW := parsePixelOrPercentToken(parts[0], maxW, false)
-	rawH, isPctH, normH, errH := parsePixelOrPercentToken(parts[1], maxH, false)
-	if errW != nil || errH != nil {
+	case boxErrInvalidToken:
 		return 0, 0, false, "", fmt.Errorf(
 			"invalid custom --visualizer-size %q (expected WxH integers or W%%xH%% percentages in %dx%d..%dx%d)",
 			size, MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
 		)
-	}
-	if rawW < MinCustomVisualizerWidth || rawH < MinCustomVisualizerHeight || rawW > maxW || rawH > maxH {
+	case boxErrOutOfBounds:
 		return 0, 0, false, "", fmt.Errorf(
 			"--visualizer-size %q out of bounds (must be between %dx%d and %dx%d)",
 			size, MinCustomVisualizerWidth, MinCustomVisualizerHeight, maxW, maxH,
 		)
 	}
-	ew := evenDim(rawW)
-	eh := evenDim(rawH)
-	if ew < MinCustomVisualizerWidth {
-		ew = MinCustomVisualizerWidth
-	}
-	if eh < MinCustomVisualizerHeight {
-		eh = MinCustomVisualizerHeight
-	}
-	if ew > evenDim(maxW) {
-		ew = evenDim(maxW)
-	}
-	if eh > evenDim(maxH) {
-		eh = evenDim(maxH)
-	}
-	if !isPctW {
-		normW = strconv.Itoa(ew)
-	}
-	if !isPctH {
-		normH = strconv.Itoa(eh)
-	}
-	return ew, eh, true, normW + "x" + normH, nil
+	return ew, eh, true, norm, nil
 }
 
 // VisualizerUsesTopTitleOverlay reports whether burned-in .ass Title Overlays should relocate
@@ -667,39 +642,7 @@ func ResolveVisualizerRect(canvasW, canvasH int, position, size string) Visualiz
 		return VisualizerRect{X: 0, Y: 0, Width: w, Height: h}
 	}
 
-	marginX := evenDim(int(math.Round(float64(w) * 0.05)))
-	marginY := evenDim(int(math.Round(float64(h) * 0.05)))
-
-	x := (w - boxW) / 2
-	y := (h - boxH) / 2
-	switch strings.ToLower(strings.TrimSpace(position)) {
-	case "top":
-		y = marginY
-	case "bottom":
-		y = h - boxH - marginY
-	case "bottom-left":
-		x = marginX
-		y = h - boxH - marginY
-	case "bottom-right":
-		x = w - boxW - marginX
-		y = h - boxH - marginY
-	}
-
-	if x < 0 {
-		x = 0
-	}
-	if x > w-boxW {
-		x = w - boxW
-	}
-	if y < 0 {
-		y = 0
-	}
-	if y > h-boxH {
-		y = h - boxH
-	}
-	// Align offsets to even pixels (preserving 0).
-	x = (x / 2) * 2
-	y = (y / 2) * 2
+	x, y := placeBoxOnCanvas(w, h, boxW, boxH, position, 0, 0, false)
 	return VisualizerRect{X: x, Y: y, Width: boxW, Height: boxH}
 }
 

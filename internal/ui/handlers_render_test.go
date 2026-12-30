@@ -320,16 +320,19 @@ func TestAppJSIncludesHoursInTrackTableWhenMixAtLeastOneHour(t *testing.T) {
 	}
 	defer srv.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	req := httptest.NewRequest(http.MethodGet, "/stage_tracks.js", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /app.js status = %d", rec.Code)
+		t.Fatalf("GET /stage_tracks.js status = %d", rec.Code)
+	}
+	if !strings.Contains(strings.ToLower(rec.Header().Get("Content-Type")), "text/javascript") {
+		t.Fatalf("GET /stage_tracks.js Content-Type = %q, want text/javascript", rec.Header().Get("Content-Type"))
 	}
 	body := rec.Body.String()
 	if !strings.Contains(body, "const includeHours = sched.totalDuration >= 3600;") ||
 		!strings.Contains(body, "formatTime(sched.starts[idx] || 0, includeHours)") {
-		t.Fatalf("expected renderTracksTable in app.js to format Track Start times with includeHours")
+		t.Fatalf("expected renderTracksTable in stage_tracks.js to format Track Start times with includeHours")
 	}
 }
 
