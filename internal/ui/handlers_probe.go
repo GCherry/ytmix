@@ -1224,8 +1224,10 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	audioDir := ""
 	outDir := ""
 	if localAllowed {
+		audioDir = strings.TrimSpace(req.AudioDir)
 		outDir = strings.TrimSpace(req.OutDir)
 	}
 	fadeMin := req.FadeToBlackMinutes
@@ -1235,7 +1237,7 @@ func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
 
 	plan, err := mixer.BuildPlan(mixer.PlanInput{
 		Config: mixer.Config{
-			AudioDir:             strings.TrimSpace(req.AudioDir),
+			AudioDir:             audioDir,
 			BG:                   effectiveBG,
 			OutDir:               outDir,
 			Out:                  req.Out,
@@ -1341,7 +1343,7 @@ func (s *Server) handleEstimatePreviewOnly(w http.ResponseWriter, req estimateRe
 		sessMedia    []sessionTrackMedia
 		backdropMeta backdropLoopMeta
 	)
-	if strings.TrimSpace(req.SessionID) != "" {
+	if strings.TrimSpace(req.SessionID) != "" && len(req.TrackIDs) > 0 {
 		var err error
 		tracks, sessMedia, _, _, err = s.store.resolveTracksWithMedia(req.SessionID, req.TrackIDs)
 		if err != nil {
@@ -1384,14 +1386,16 @@ func (s *Server) handleEstimatePreviewOnly(w http.ResponseWriter, req estimateRe
 			fadeDur = d
 		}
 	}
+	audioDir := ""
 	outDir := ""
 	if localAllowed {
+		audioDir = strings.TrimSpace(req.AudioDir)
 		outDir = strings.TrimSpace(req.OutDir)
 	}
 	perTrack := resolveIsSegmented(req.Segmented, req.TrackOverrides, sessMedia)
 
 	cfg := mixer.Config{
-		AudioDir:             strings.TrimSpace(req.AudioDir),
+		AudioDir:             audioDir,
 		OutDir:               outDir,
 		Out:                  req.Out,
 		Timestamps:           req.Timestamps,
@@ -1686,7 +1690,7 @@ func (s *Server) buildEstimatePreviewArtifacts(
 					pOv.MediaPath = tm.sidecarName
 				} else if (effSource == "inherit" || effSource == "") && tm.defaultMediaSource == "sidecar" && tm.sidecarName != "" {
 					pOv.MediaPath = tm.sidecarName
-				} else if hasOv && strings.TrimSpace(ov.MediaName) != "" {
+				} else if (effSource == "upload" || effSource == "local" || effSource == "sidecar") && hasOv && strings.TrimSpace(ov.MediaName) != "" {
 					pOv.MediaPath = sanitizeBaseName(ov.MediaName, "")
 				}
 			}
@@ -1696,8 +1700,10 @@ func (s *Server) buildEstimatePreviewArtifacts(
 
 	previewCfg := baseCfg
 	previewCfg.BG = bgDisplay
-	previewCfg.AudioDir = strings.TrimSpace(req.AudioDir)
-	if !localAllowed {
+	if localAllowed {
+		previewCfg.AudioDir = strings.TrimSpace(req.AudioDir)
+	} else {
+		previewCfg.AudioDir = ""
 		previewCfg.OutDir = ""
 	}
 	previewCfg.TrackOverrides = portableOverrides

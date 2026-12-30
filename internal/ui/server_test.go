@@ -3051,7 +3051,8 @@ func TestEstimateCanonicalCLIManifestAndStagePreviewParity(t *testing.T) {
 		}
 	}
 
-	// 2. Odd custom visualizer size at 1080p matches render.ResolveVisualizerRect with even X/Y.
+	// 2. Odd custom visualizer size at 1080p matches render.ResolveVisualizerRect with even X/Y,
+	//    and Sound: "none" omits --sound.
 	respOdd := postEstimate("127.0.0.1:41234", estimateRequest{
 		SessionID:            probed.SessionID,
 		TrackIDs:             trackIDs,
@@ -3060,14 +3061,14 @@ func TestEstimateCanonicalCLIManifestAndStagePreviewParity(t *testing.T) {
 		VisualizerResolution: "1080p",
 		VisualizerPosition:   "center",
 		VisualizerSize:       "401x203",
-		Sound:                "off",
+		Sound:                "none",
 	})
 	wantOdd := render.ResolveVisualizerRect(1920, 1080, "center", "401x203")
 	if respOdd.Stage.Visualizer.Rect != wantOdd || respOdd.Stage.Visualizer.Rect.X%2 != 0 || respOdd.Stage.Visualizer.Rect.Y%2 != 0 {
 		t.Fatalf("odd stage.visualizer.rect = %+v, want even-aligned %+v", respOdd.Stage.Visualizer.Rect, wantOdd)
 	}
-	if !strings.Contains(respOdd.CLICommand, "--sound off") {
-		t.Fatalf("cliCommand missing --sound off: %s", respOdd.CLICommand)
+	if strings.Contains(respOdd.CLICommand, "--sound") {
+		t.Fatalf("cliCommand should omit --sound when Sound is \"none\": %s", respOdd.CLICommand)
 	}
 
 	// 3. Per-track customization switches CLI to track_media_manifest.json with zero server temp path leaks.
@@ -3153,10 +3154,68 @@ func TestEstimateCanonicalCLIManifestAndStagePreviewParity(t *testing.T) {
 		})
 	}
 
-	// 4. previewOnly: true works with 0 tracks and omits local host paths/--out-dir for LAN callers.
+	// 4. ID3 display label "Embedded Cover (ID3)" must never leak into exported manifest media paths.
+	srv.store.mu.Lock()
+	if sess, ok := srv.store.sessions[probed.SessionID]; ok {
+		tr0 := sess.tracks[trackIDs[0]]
+		tr0.HasEmbeddedArt = true
+		sess.tracks[trackIDs[0]] = tr0
+		tm0 := sess.trackMedia[trackIDs[0]]
+		tm0.defaultMediaSource = "id3"
+		tm0.defaultLayerMode = render.LayerArtCard
+		sess.trackMedia[trackIDs[0]] = tm0
+	}
+	srv.store.mu.Unlock()
+	id3Resp := postEstimate("127.0.0.1:41234", estimateRequest{
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "black",
+		VisualizerResolution: "1080p",
+		Segmented:            &segmentedTrue,
+		TrackOverrides: []trackOverrideDTO{
+			{TrackID: trackIDs[0], Source: "id3", LayerMode: "card", MediaName: "Embedded Cover (ID3)"},
+			{TrackID: trackIDs[1], Source: "inherit", MediaName: "Embedded Cover (ID3)"},
+		},
+	})
+	if id3Resp.Manifest == nil || len(id3Resp.Manifest.Tracks) != 2 {
+		t.Fatalf("expected 2-track manifest for ID3 check, got %+v", id3Resp.Manifest)
+	}
+	for i, tr := range id3Resp.Manifest.Tracks {
+		if strings.Contains(tr.Media, "Embedded Cover") {
+			t.Fatalf("manifest track[%d] leaked ID3 display label: %+v", i, tr)
+		}
+	}
+
+	// 5. useBackdropLoop: true propagates persisted backdrop loop provider/model/origin metadata into cliCommand.
+	loopBG := filepath.Join(ws, "backdrop-loop.mp4")
+	if err := os.WriteFile(loopBG, []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.setSessionBackdropLoopWithMeta(probed.SessionID, loopBG, "fal", "veo-3", "hero.png"); err != nil {
+		t.Fatalf("setSessionBackdropLoopWithMeta: %v", err)
+	}
+	bdResp := postEstimate("127.0.0.1:41234", estimateRequest{
+		PreviewOnly:          true,
+		SessionID:            probed.SessionID,
+		TrackIDs:             trackIDs,
+		BGMode:               "upload",
+		UseBackdropLoop:      true,
+		VisualizerResolution: "1080p",
+	})
+	for _, want := range []string{"hero.png", "--animate-loops", "--loop-provider fal", "--loop-model veo-3"} {
+		if !strings.Contains(bdResp.CLICommand, want) {
+			t.Fatalf("backdrop loop cliCommand missing %q: %s", want, bdResp.CLICommand)
+		}
+	}
+
+	// 6. previewOnly: true works with 0 tracks even when SessionID is still populated,
+	//    and omits local host paths (--out-dir, --audio-dir, --bg) for LAN callers.
 	lanResp := postEstimate("192.168.1.50:54321", estimateRequest{
 		PreviewOnly:          true,
+		SessionID:            probed.SessionID,
+		TrackIDs:             []string{},
 		BGMode:               "local",
+		AudioDir:             ws,
 		BGPath:               filepath.Join(ws, "secret-bg.png"),
 		OutDir:               ws,
 		Visualizer:           "bars",
@@ -3168,8 +3227,13 @@ func TestEstimateCanonicalCLIManifestAndStagePreviewParity(t *testing.T) {
 	if lanResp.Stage.CanvasWidth != 1920 || lanResp.Stage.CanvasHeight != 1080 {
 		t.Fatalf("previewOnly stage canvas = %dx%d, want 1920x1080", lanResp.Stage.CanvasWidth, lanResp.Stage.CanvasHeight)
 	}
-	if strings.Contains(lanResp.CLICommand, "--out-dir") || strings.Contains(lanResp.CLICommand, ws) || strings.Contains(lanResp.CLICommand, "secret-bg.png") {
-		t.Fatalf("LAN previewOnly leaked local path or --out-dir: %s", lanResp.CLICommand)
+	if !strings.Contains(lanResp.CLICommand, "--audio-dir ./tracks") {
+		t.Fatalf("LAN previewOnly should default to --audio-dir ./tracks, got: %s", lanResp.CLICommand)
+	}
+	for _, forbidden := range []string{"--out-dir", ws, "secret-bg.png"} {
+		if strings.Contains(lanResp.CLICommand, forbidden) {
+			t.Fatalf("LAN previewOnly leaked %q: %s", forbidden, lanResp.CLICommand)
+		}
 	}
 	if lanResp.Manifest == nil {
 		t.Fatalf("expected non-nil manifest object in previewOnly response")

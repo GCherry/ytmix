@@ -57,6 +57,7 @@ import {
 import {
   formatCSSFontFamily,
   getSoundCLISpec,
+  playCompletionSound,
   soundPrefs,
   unlockSoundAudioContext,
 } from "./sound_fonts.js";
@@ -1651,7 +1652,7 @@ function buildTrackOverridesPayload() {
     if (tr.isLoop) dto.isLoop = true;
     if (tr.loopProvider) dto.loopProvider = tr.loopProvider;
     if (tr.loopModel) dto.loopModel = tr.loopModel;
-    if (tr.mediaName) dto.mediaName = tr.mediaName;
+    if (tr.mediaName && tr.mediaSource !== "id3") dto.mediaName = tr.mediaName;
     return dto;
   });
 }
@@ -1698,7 +1699,7 @@ export function buildEstimatePayload(sched) {
     sound: getSoundCLISpec(),
   };
 
-  if (state.sessionId) {
+  if (state.sessionId && state.tracks.length > 0) {
     payload.sessionId = state.sessionId;
     payload.trackIds = state.tracks.map((t) => t.id);
     if (state.perTrackEnabled) {
@@ -1802,18 +1803,23 @@ export async function fetchEstimate(payload) {
       body: payloadKey,
     });
     if (!res.ok && !payload.previewOnly) {
+      if (seq !== state.estimateSeq) return null;
       res = await fetch("/api/estimate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...payload, previewOnly: true }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (seq === state.estimateSeq) state.lastEstimateKey = "";
+        return null;
+      }
       const fallbackData = await res.json();
       if (seq !== state.estimateSeq) return null;
       applyPreviewResponse(fallbackData, true, payloadKey);
       return fallbackData;
     }
     if (!res.ok) {
+      if (seq === state.estimateSeq) state.lastEstimateKey = "";
       return null;
     }
     const data = await res.json();
@@ -1821,6 +1827,7 @@ export async function fetchEstimate(payload) {
     applyPreviewResponse(data, Boolean(payload.previewOnly), payloadKey);
     return data;
   } catch {
+    if (seq === state.estimateSeq) state.lastEstimateKey = "";
     return null;
   }
 }
@@ -1848,7 +1855,7 @@ export async function downloadManifestJSON() {
     state.lastEstimateKey = key;
     await fetchEstimate(payload);
   }
-  if (!state.previewManifest) {
+  if (!state.previewManifest || state.lastResolvedEstimateKey !== key) {
     appendLog("Manifest preview unavailable right now; check your Mix configuration.");
     return;
   }
@@ -1927,12 +1934,6 @@ function markStep(stepNum, isDone) {
       li.classList.toggle("is-active", !isDone);
     }
   });
-}
-
-function appendLog(line) {
-  const log = $("telemetry-log");
-  log.textContent = log.textContent === "Ready to render." ? line : `${log.textContent}\n${line}`;
-  log.scrollTop = log.scrollHeight;
 }
 
 export async function startRender() {
