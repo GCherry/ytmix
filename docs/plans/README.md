@@ -1,3 +1,5 @@
 # Active Plans
 
-No active plans. See [archive/](archive/README.md) for completed plans.
+_No active plans._
+
+See [archive/](archive/README.md) for completed plans.

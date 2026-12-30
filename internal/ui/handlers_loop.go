@@ -482,6 +482,8 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 		nextMedia.motionSubtlety = dto.MotionSubtlety
 		nextMedia.effectStyle = normStyle
 		nextMedia.isLoop = true
+		nextMedia.loopProvider = res.ProviderID
+		nextMedia.loopModel = res.ModelID
 		if _, saveErr := s.store.setSessionTrackMedia(sessionID, trackID, nextMedia); saveErr != nil {
 			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("save track loop override: %w", saveErr)
 		}
@@ -558,7 +560,7 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 		if cpErr != nil {
 			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("stage backdrop loop: %w", cpErr)
 		}
-		if setErr := s.store.setSessionBackdropLoop(sessionID, destPath); setErr != nil {
+		if setErr := s.store.setSessionBackdropLoopWithMeta(sessionID, destPath, res.ProviderID, res.ModelID, sanitizeBaseName(uploadName, "")); setErr != nil {
 			return loopGenerateResponseDTO{}, http.StatusInternalServerError, fmt.Errorf("register backdrop loop: %w", setErr)
 		}
 
