@@ -5,14 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os/exec"
 	"strings"
 )
-
-func defaultCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// #nosec G204 -- ADR-0001: intentional ffmpeg subprocess wrapper with discrete arg slices.
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
-}
 
 const (
 	// DefaultLoopFPS is the uniform frame rate for normalized animated loops (ADR-0004).
@@ -43,27 +37,27 @@ type LoopNormalizeOptions struct {
 	EncoderArgs       []string
 	GOOS              string
 	Encoder           *EncoderInfo
-	Runner            func(ctx context.Context, name string, args ...string) ([]byte, error)
+	Executor          MediaExecutor
 }
 
 // LocalAnimateLoopOptions configures zero-cost ($0.00) local subtle static-to-animated loop generation.
 type LocalAnimateLoopOptions struct {
-	InputPath       string
-	OutputPath      string
-	Width           int
-	Height          int
-	FPS             int
-	DurationSec     float64
-	EffectStyle     LocalLoopStyle // warm-glow (default), rain-mist, ambient-drift, micro-parallax
-	MotionSubtlety  int            // 0..100 (clamped; default 40)
-	PreserveAspect  bool           // preserve source image aspect ratio (Art Card framing)
-	FollowTrackBeat bool           // snaps breathing & glow cycle to musical beats when TrackBPM > 0
-	TrackBPM        float64        // detected or user-overridden BPM of matched Track
-	EncoderArgs     []string
-	GOOS            string
-	Encoder         *EncoderInfo
-	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
-	FramePipeRunner FramePipeRunner
+	InputPath            string
+	OutputPath           string
+	Width                int
+	Height               int
+	FPS                  int
+	DurationSec          float64
+	EffectStyle          LocalLoopStyle // warm-glow (default), rain-mist, ambient-drift, micro-parallax
+	MotionSubtlety       int            // 0..100 (clamped; default 40)
+	PreserveAspect       bool           // preserve source image aspect ratio (Art Card framing)
+	FollowTrackBeat      bool           // snaps breathing & glow cycle to musical beats when TrackBPM > 0
+	TrackBPM             float64        // detected or user-overridden BPM of matched Track
+	EncoderArgs          []string
+	GOOS                 string
+	Encoder              *EncoderInfo
+	Executor             MediaExecutor
+	LegacyFFmpegFallback bool // opt in to legacy FFmpeg zoompan instead of Pure-Go Beat-Motion
 }
 
 // BuildLoopNormalizeArgs builds pure FFmpeg CLI arguments that normalize an AI-generated or
@@ -192,14 +186,11 @@ func NormalizeLoop(ctx context.Context, opts LoopNormalizeOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runner := opts.Runner
-	if runner == nil {
-		runner = defaultCommandRunner
-	}
+	ex := execOrDefault(opts.Executor)
 	if len(opts.EncoderArgs) == 0 {
 		enc := opts.Encoder
 		if enc == nil {
-			detected := DetectEncoder(ctx, opts.GOOS, runner)
+			detected := DetectEncoder(ctx, opts.GOOS, ex)
 			enc = &detected
 		}
 		opts.EncoderArgs = enc.Args
@@ -208,7 +199,7 @@ func NormalizeLoop(ctx context.Context, opts LoopNormalizeOptions) error {
 	if err != nil {
 		return err
 	}
-	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := ex.Run(ctx, "ffmpeg", args...); err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
 			return fmt.Errorf("normalize loop failed: %w: %s", err, detail)
@@ -251,19 +242,17 @@ func ExtractAudioExcerpt(
 	ctx context.Context,
 	audioPath, outPath string,
 	startSec, durSec float64,
-	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
+	ex MediaExecutor,
 ) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if runner == nil {
-		runner = defaultCommandRunner
-	}
+	ex = execOrDefault(ex)
 	args, err := BuildAudioExcerptArgs(audioPath, outPath, startSec, durSec)
 	if err != nil {
 		return err
 	}
-	if out, err := runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := ex.Run(ctx, "ffmpeg", args...); err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
 			return fmt.Errorf("extract audio excerpt failed: %w: %s", err, detail)
@@ -380,21 +369,22 @@ func BuildLocalAnimateLoopArgs(opts LocalAnimateLoopOptions) ([]string, error) {
 	return args, nil
 }
 
-// GenerateLocalAnimatedLoop executes FFmpeg to render a zero-cost seamless animated loop from a static image.
-// In production (when no mock command Runner is injected), it uses the pure-Go beat-synced RGBA renderer
-// (GenerateLocalBeatMotionLoop) for aspect-preserving framing and real pulsing outer/inner glow effects.
+// GenerateLocalAnimatedLoop renders a zero-cost seamless animated loop from a static image.
+// By default it uses the Pure-Go beat-synced RGBA renderer (GenerateLocalBeatMotionLoop);
+// set opts.LegacyFFmpegFallback to opt in to the legacy FFmpeg zoompan filtergraph.
 func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if opts.Runner == nil || opts.FramePipeRunner != nil {
+	if !opts.LegacyFFmpegFallback {
 		_, _, err := GenerateLocalBeatMotionLoop(ctx, opts)
 		return err
 	}
+	ex := execOrDefault(opts.Executor)
 	if len(opts.EncoderArgs) == 0 {
 		enc := opts.Encoder
 		if enc == nil {
-			detected := DetectEncoder(ctx, opts.GOOS, opts.Runner)
+			detected := DetectEncoder(ctx, opts.GOOS, ex)
 			enc = &detected
 		}
 		opts.EncoderArgs = enc.Args
@@ -403,7 +393,7 @@ func GenerateLocalAnimatedLoop(ctx context.Context, opts LocalAnimateLoopOptions
 	if err != nil {
 		return err
 	}
-	if out, err := opts.Runner(ctx, "ffmpeg", args...); err != nil {
+	if out, err := ex.Run(ctx, "ffmpeg", args...); err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
 			return fmt.Errorf("generate local animated loop failed: %w: %s", err, detail)

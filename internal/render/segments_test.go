@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -775,31 +776,38 @@ func TestRenderSegmentedExecution(t *testing.T) {
 		tempDir := t.TempDir()
 		outPath := filepath.Join(tempDir, "exports", "mix.mp4")
 
-		var mu sync.Mutex
-		var streamCalls [][]string
-		streamRunner := func(_ context.Context, onLine func(string), name string, args ...string) error {
-			if name != "ffmpeg" {
-				t.Fatalf("unexpected binary %q", name)
-			}
-			mu.Lock()
-			streamCalls = append(streamCalls, append([]string(nil), args...))
-			mu.Unlock()
-
-			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "-f concat") {
-				onLine("out_time_us=15000000")
-				onLine("speed=20.0x")
-				onLine("progress=continue")
-				onLine("out_time_us=30000000")
-				onLine("progress=end")
-			} else {
+		execFake := &FakeMediaExecutor{
+			StreamFunc: func(_ context.Context, onLine func(string), name string, args ...string) error {
+				if name != "ffmpeg" {
+					t.Fatalf("unexpected binary %q", name)
+				}
+				joined := strings.Join(args, " ")
+				if strings.Contains(joined, "-f concat") {
+					onLine("out_time_us=15000000")
+					onLine("speed=20.0x")
+					onLine("progress=continue")
+					onLine("out_time_us=30000000")
+					onLine("progress=end")
+				} else {
+					onLine("out_time_us=5000000")
+					onLine("speed=3.0x")
+					onLine("progress=continue")
+					onLine("out_time_us=10000000")
+					onLine("progress=end")
+				}
+				return nil
+			},
+			PipeFramesFunc: func(_ context.Context, onLine func(string), _ func(context.Context, io.Writer) error, name string, _ ...string) error {
+				if name != "ffmpeg" {
+					t.Fatalf("unexpected binary %q", name)
+				}
 				onLine("out_time_us=5000000")
 				onLine("speed=3.0x")
 				onLine("progress=continue")
 				onLine("out_time_us=10000000")
 				onLine("progress=end")
-			}
-			return nil
+				return nil
+			},
 		}
 
 		var progressMu sync.Mutex
@@ -818,7 +826,7 @@ func TestRenderSegmentedExecution(t *testing.T) {
 			TotalDuration:   30,
 			GOOS:            "linux",
 			Encoder:         &EncoderInfo{Name: "libx264", Args: []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20"}},
-			StreamRunner:    streamRunner,
+			Executor:        execFake,
 			OnProgress: func(u ProgressUpdate) {
 				progressMu.Lock()
 				updates = append(updates, u)
@@ -829,8 +837,13 @@ func TestRenderSegmentedExecution(t *testing.T) {
 			t.Fatalf("RenderSegmented() error: %v", err)
 		}
 
-		if len(streamCalls) != 4 {
-			t.Fatalf("expected 3 segment calls + 1 concat call = 4, got %d", len(streamCalls))
+		streamCalls := execFake.CallsFor("Stream")
+		pipeCalls := execFake.CallsFor("PipeFrames")
+		if len(streamCalls)+len(pipeCalls) != 4 {
+			t.Fatalf("expected 3 segment calls + 1 concat call = 4, got stream=%d pipe=%d", len(streamCalls), len(pipeCalls))
+		}
+		if len(pipeCalls) != 2 || len(streamCalls) != 2 {
+			t.Fatalf("expected 2 piped visualizer segments and 2 streamed calls (fullscreen + concat), got pipe=%d stream=%d", len(pipeCalls), len(streamCalls))
 		}
 		concatListBytes, err := os.ReadFile(filepath.Join(tempDir, "seg_concat.txt"))
 		if err != nil {
@@ -859,13 +872,10 @@ func TestRenderSegmentedExecution(t *testing.T) {
 
 	t.Run("returns segment error without running concat", func(t *testing.T) {
 		tempDir := t.TempDir()
-		var calls [][]string
-		var mu sync.Mutex
-		runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			mu.Lock()
-			calls = append(calls, args)
-			mu.Unlock()
-			return nil, errors.New("encode failed")
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				return nil, errors.New("encode failed")
+			},
 		}
 
 		err := RenderSegmented(context.Background(), SegmentedRenderOptions{
@@ -876,13 +886,13 @@ func TestRenderSegmentedExecution(t *testing.T) {
 			MergedAudioPath: filepath.Join(tempDir, "merged.m4a"),
 			TempDir:         tempDir,
 			OutPath:         filepath.Join(tempDir, "out.mp4"),
-			Runner:          runner,
+			Executor:        execFake,
 		})
 		if err == nil || !strings.Contains(err.Error(), "render track segment 0") {
 			t.Fatalf("expected segment error, got: %v", err)
 		}
-		for _, c := range calls {
-			if strings.Contains(strings.Join(c, " "), "-f concat") {
+		for _, c := range execFake.Calls() {
+			if strings.Contains(strings.Join(c.Args, " "), "-f concat") {
 				t.Fatalf("concat should not execute after segment failure")
 			}
 		}
@@ -941,10 +951,6 @@ func TestRenderSegmentedFFmpegSmoke(t *testing.T) {
 		}
 	}
 
-	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, name, args...).CombinedOutput()
-	}
-
 	err := RenderSegmented(ctx, SegmentedRenderOptions{
 		Layer0: Layer0Spec{
 			Mode:       Layer0Visualizer,
@@ -961,7 +967,7 @@ func TestRenderSegmentedFFmpegSmoke(t *testing.T) {
 		Transition:      TransitionDip,
 		TotalDuration:   1.8,
 		Encoder:         &EncoderInfo{Name: "libx264", Args: []string{"-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"}},
-		Runner:          runner,
+		Executor:        DefaultMediaExecutor,
 	})
 	if err != nil {
 		t.Fatalf("RenderSegmented real FFmpeg smoke test failed: %v", err)

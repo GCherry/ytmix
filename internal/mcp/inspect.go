@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/probe"
 	"github.com/GCherry/ytmix/internal/render"
 )
@@ -27,9 +28,9 @@ var (
 	draftMarkerPattern   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(final|v\d+|copy|draft|edit|master)(?:$|[^a-z0-9])`)
 )
 
-// InspectDeps supplies command execution for read-only media inspection tools.
+// InspectDeps supplies media execution for read-only media inspection tools.
 type InspectDeps struct {
-	Runner CommandRunner
+	Executor mixer.MediaExecutor
 }
 
 // InspectedTrack describes one probed .mp3 Track and any Track-level pre-flight warnings.
@@ -171,7 +172,7 @@ func handleInspectTracks(ctx context.Context, args json.RawMessage, deps Inspect
 		return ErrorToolResult(fmt.Sprintf("audioDir %q is not a directory", audioDir)), nil
 	}
 
-	tracks, err := probe.ProbeTracks(ctx, audioDir, false, nil, deps.Runner)
+	tracks, err := probe.ProbeTracks(ctx, audioDir, false, nil, render.CommandFunc(deps.Executor))
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return CallToolResult{}, err
@@ -299,7 +300,7 @@ func handleInspectBackground(ctx context.Context, args json.RawMessage, deps Ins
 		return ErrorToolResult(err.Error()), nil
 	}
 
-	meta, err := probe.ProbeBackgroundVisual(ctx, bgPath, deps.Runner)
+	meta, err := probe.ProbeBackgroundVisual(ctx, bgPath, render.CommandFunc(deps.Executor))
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return CallToolResult{}, err

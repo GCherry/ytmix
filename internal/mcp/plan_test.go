@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/GCherry/ytmix/internal/render"
 )
 
 func TestPlanToolsRegistration(t *testing.T) {
@@ -61,15 +63,17 @@ func TestPlanMix(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterPlanTools(reg, PlanDeps{
 			LookPath: okLookPath,
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name == "ffprobe" {
-					if strings.Contains(strings.Join(args, " "), "format_tags=title") {
-						ffprobeTrackCalls++
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name == "ffprobe" {
+						if strings.Contains(strings.Join(args, " "), "format_tags=title") {
+							ffprobeTrackCalls++
+						}
+						return []byte(`{"format":{"duration":"12.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
 					}
-					return []byte(`{"format":{"duration":"12.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
-				}
-				ffmpegCalled = true
-				return nil, errors.New("no hwaccel")
+					ffmpegCalled = true
+					return nil, errors.New("no hwaccel")
+				},
 			},
 		})
 
@@ -187,15 +191,17 @@ func TestPlanMix(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterPlanTools(reg, PlanDeps{
 			LookPath: okLookPath,
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name == "ffprobe" {
-					return []byte(`{"format":{"duration":"90.0","tags":{"title":"Probed Title"}}}`), nil
-				}
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					filterProbes++
-					return allFiltersOutput, nil
-				}
-				return nil, errors.New("no nvenc")
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name == "ffprobe" {
+						return []byte(`{"format":{"duration":"90.0","tags":{"title":"Probed Title"}}}`), nil
+					}
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						filterProbes++
+						return allFiltersOutput, nil
+					}
+					return nil, errors.New("no nvenc")
+				},
 			},
 		})
 
@@ -218,7 +224,7 @@ func TestPlanMix(t *testing.T) {
 			t.Fatalf("expected Path C 2 fps note, got %v", gotC.TradeOffNotes)
 		}
 
-		// Path D 4k ember with fadeToBlack (probes -filters once)
+		// Path D 4k Pure-Go ember with fadeToBlack (skips ffmpeg -filters probe)
 		filterProbes = 0
 		resD, rpcErr, rawD := callToolRPC(t, reg, "plan_mix", map[string]any{
 			"audioDir":             audioDir,
@@ -234,8 +240,8 @@ func TestPlanMix(t *testing.T) {
 		if rpcErr != nil || resD.IsError {
 			t.Fatalf("Path D unexpected error: rpcErr=%v res=%+v raw=%s", rpcErr, resD, rawD)
 		}
-		if filterProbes != 1 {
-			t.Fatalf("expected exactly 1 ffmpeg -filters probe for Path D plan_mix, got %d", filterProbes)
+		if filterProbes != 0 {
+			t.Fatalf("expected 0 ffmpeg -filters probes for Pure-Go Path D plan_mix, got %d", filterProbes)
 		}
 		var gotD PlanMixResult
 		if err := json.Unmarshal([]byte(resD.Content[0].Text), &gotD); err != nil {
@@ -249,13 +255,17 @@ func TestPlanMix(t *testing.T) {
 			t.Fatalf("expected 4k and fadeToBlack trade-off notes, got:\n%s", joinedNotesD)
 		}
 
-		// Path D black preset
+		// Path D black preset (still probes -filters once for required "color")
+		filterProbes = 0
 		resBlack, rpcErr, _ := callToolRPC(t, reg, "plan_mix", map[string]any{
 			"tracks":     []map[string]any{{"fileName": "01.mp3", "durationSec": 60}},
 			"visualizer": "black",
 		})
 		if rpcErr != nil || resBlack.IsError {
 			t.Fatalf("Path D black unexpected error: rpcErr=%v res=%+v", rpcErr, resBlack)
+		}
+		if filterProbes != 1 {
+			t.Fatalf("expected exactly 1 ffmpeg -filters probe for black preset plan_mix, got %d", filterProbes)
 		}
 		var gotBlack PlanMixResult
 		if err := json.Unmarshal([]byte(resBlack.Content[0].Text), &gotBlack); err != nil {
@@ -290,19 +300,21 @@ func TestPlanMix(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterPlanTools(reg, PlanDeps{
 			LookPath: okLookPath,
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name == "ffprobe" {
-					ffprobeCalls.Add(1)
-					target := args[len(args)-1]
-					if target == track1 {
-						return []byte(`{"format":{"duration":"120.0","tags":{"title":"ID3 Night Rain"}}}`), nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name == "ffprobe" {
+						ffprobeCalls.Add(1)
+						target := args[len(args)-1]
+						if target == track1 {
+							return []byte(`{"format":{"duration":"120.0","tags":{"title":"ID3 Night Rain"}}}`), nil
+						}
+						return []byte(`{"format":{"duration":"80.0","tags":{"title":"ID3 Dawn"}}}`), nil
 					}
-					return []byte(`{"format":{"duration":"80.0","tags":{"title":"ID3 Dawn"}}}`), nil
-				}
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					return allFiltersOutput, nil
-				}
-				return nil, errors.New("no nvenc")
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil
+					}
+					return nil, errors.New("no nvenc")
+				},
 			},
 		})
 
@@ -389,11 +401,13 @@ func TestPlanMix(t *testing.T) {
 		regMissingFilter := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterPlanTools(regMissingFilter, PlanDeps{
 			LookPath: okLookPath,
-			Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					return allFiltersOutput, nil // lacks a3dscope
-				}
-				return nil, errors.New("boom")
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil // lacks a3dscope
+					}
+					return nil, errors.New("boom")
+				},
 			},
 		})
 
@@ -427,7 +441,6 @@ func TestPlanMix(t *testing.T) {
 			{"audioDir": badBG},
 			{"tracks": []map[string]any{{"fileName": "a.mp3", "durationSec": 10}}, "bg": filepath.Join(dir, "missing.png")},
 			{"tracks": []map[string]any{{"fileName": "a.mp3", "durationSec": 10}}, "bg": badBG},
-			{"tracks": []map[string]any{{"fileName": "a.mp3", "durationSec": 10}}, "visualizer": "3dscope"},
 		} {
 			eRes, eRPCErr, eRaw := callToolRPC(t, regMissingFilter, "plan_mix", opErrParams)
 			if eRPCErr != nil {
@@ -437,6 +450,58 @@ func TestPlanMix(t *testing.T) {
 				t.Fatalf("expected IsError=true with message for %v, got %+v", opErrParams, eRes)
 			}
 		}
+
+		// Pure-Go 3dscope succeeds without a3dscope.
+		res3D, rpcErr3D, raw3D := callToolRPC(t, regMissingFilter, "plan_mix", map[string]any{
+			"tracks":     []map[string]any{{"fileName": "a.mp3", "durationSec": 10}},
+			"visualizer": "3dscope",
+		})
+		if rpcErr3D != nil || res3D.IsError {
+			t.Fatalf("expected Pure-Go 3dscope plan_mix to succeed without a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErr3D, res3D, raw3D)
+		}
+
+		// black fails when "color" is absent.
+		regNoColor := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+		RegisterPlanTools(regNoColor, PlanDeps{
+			LookPath: okLookPath,
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return []byte("Filters:\n .. showfreqs A->V f\n"), nil
+					}
+					return nil, errors.New("boom")
+				},
+			},
+		})
+		resNoColor, rpcErrNoColor, rawNoColor := callToolRPC(t, regNoColor, "plan_mix", map[string]any{
+			"tracks":     []map[string]any{{"fileName": "a.mp3", "durationSec": 10}},
+			"visualizer": "black",
+		})
+		if rpcErrNoColor != nil || !resNoColor.IsError || !strings.Contains(resNoColor.Content[0].Text, "color") {
+			t.Fatalf("expected black plan_mix to fail missing color, got rpcErr=%v res=%+v raw=%s", rpcErrNoColor, resNoColor, rawNoColor)
+		}
+
+		// LegacyFFmpegFallback enforces a3dscope on 3dscope.
+		regLegacy := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+		RegisterPlanTools(regLegacy, PlanDeps{
+			LookPath: okLookPath,
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil
+					}
+					return nil, errors.New("boom")
+				},
+			},
+			LegacyFFmpegFallback: true,
+		})
+		resLegacy, rpcErrLegacy, rawLegacy := callToolRPC(t, regLegacy, "plan_mix", map[string]any{
+			"tracks":     []map[string]any{{"fileName": "a.mp3", "durationSec": 10}},
+			"visualizer": "3dscope",
+		})
+		if rpcErrLegacy != nil || !resLegacy.IsError || !strings.Contains(resLegacy.Content[0].Text, "a3dscope") {
+			t.Fatalf("expected legacy 3dscope plan_mix to reject missing a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErrLegacy, resLegacy, rawLegacy)
+		}
 	})
 }
 
@@ -445,19 +510,19 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 	allFiltersOutput := []byte("Filters:\n .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n .. showwaves A->V w\n .. scale V->V s\n")
 	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x01, 0x02}
 
-	t.Run("renders synthetic preview frame with ASS overlay, returns base64 PNG + metadata, and cleans temp dir", func(t *testing.T) {
+	t.Run("renders Pure-Go synthetic preview frame with ASS overlay, returns base64 PNG + metadata, and cleans temp dir", func(t *testing.T) {
 		var capturedArgs []string
 		var seenTempDir string
 		var sawASSFile bool
+		var filterProbes int
 
-		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
-		RegisterPlanTools(reg, PlanDeps{
-			LookPath: okLookPath,
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		exec := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
 				if name != "ffmpeg" {
 					return nil, errors.New("unexpected binary: " + name)
 				}
 				if strings.Contains(strings.Join(args, " "), "-filters") {
+					filterProbes++
 					return allFiltersOutput, nil
 				}
 				capturedArgs = append([]string(nil), args...)
@@ -471,6 +536,12 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 				}
 				return nil, nil
 			},
+		}
+
+		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+		RegisterPlanTools(reg, PlanDeps{
+			LookPath: okLookPath,
+			Executor: exec,
 		})
 
 		res, rpcErr, raw := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{
@@ -487,6 +558,9 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		if rpcErr != nil || res.IsError {
 			t.Fatalf("unexpected error: rpcErr=%v res=%+v raw=%s", rpcErr, res, raw)
 		}
+		if filterProbes != 0 {
+			t.Fatalf("expected 0 ffmpeg -filters probes for Pure-Go ember preview, got %d", filterProbes)
+		}
 		if !sawASSFile {
 			t.Fatal("expected titles.ass to be written inside tempDir when overlayTitles=true")
 		}
@@ -498,18 +572,17 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		}
 
 		joined := strings.Join(capturedArgs, " ")
+		if strings.Contains(joined, "-filter_complex") || strings.Contains(joined, "-f lavfi") {
+			t.Fatalf("expected Pure-Go preview overlay burn (not legacy -filter_complex), got:\n%s", joined)
+		}
 		for _, want := range []string{
-			"-f lavfi -i aevalsrc=",
-			"c=stereo:s=48000:d=5.50",
-			"-filter_complex",
-			"scale=2560:1440:flags=bicubic",
-			"colorchannelmixer=rr=0.45:gg=0.45:bb=0.45",
+			"preview.png.base.png",
 			"titles.ass",
 			"fade=t=out:st=900:d=15:color=black",
-			"-map [vout] -ss 5 -frames:v 1",
+			"-ss 5 -frames:v 1",
 		} {
 			if !strings.Contains(joined, want) {
-				t.Fatalf("expected %q in ffmpeg preview args:\n%s", want, joined)
+				t.Fatalf("expected %q in ffmpeg preview overlay args:\n%s", want, joined)
 			}
 		}
 
@@ -539,7 +612,7 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		}
 	})
 
-	t.Run("supports real audioPath, black preset, zero offset, and cleans up temp dir on failure", func(t *testing.T) {
+	t.Run("supports Pure-Go real audioPath via ExtractPCM, black preset PNG directly, and cleans up temp dir on failure", func(t *testing.T) {
 		dir := t.TempDir()
 		mp3Path := filepath.Join(dir, "sample.mp3")
 		if err := os.WriteFile(mp3Path, []byte("mp3"), 0644); err != nil {
@@ -551,10 +624,8 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		var failNext bool
 		var lastTempDir string
 
-		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
-		RegisterPlanTools(reg, PlanDeps{
-			LookPath: okLookPath,
-			Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		exec := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 				if strings.Contains(strings.Join(args, " "), "-filters") {
 					return allFiltersOutput, nil
 				}
@@ -572,6 +643,12 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 				}
 				return nil, nil
 			},
+		}
+
+		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+		RegisterPlanTools(reg, PlanDeps{
+			LookPath: okLookPath,
+			Executor: exec,
 		})
 
 		// Real mp3 file with overlayTitles, dimTitles, and fadeToBlack
@@ -586,19 +663,28 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		if rpcErr != nil || resMP3.IsError {
 			t.Fatalf("mp3 preview error: rpcErr=%v res=%+v", rpcErr, resMP3)
 		}
+		var sawExtractPCM bool
+		for _, c := range exec.Calls() {
+			if c.Method == "ExtractPCM" {
+				sawExtractPCM = true
+				break
+			}
+		}
+		if !sawExtractPCM {
+			t.Fatalf("expected ExtractPCM to be called for real audioPath preview, got calls=%+v", exec.Calls())
+		}
 		joinedMP3 := strings.Join(capturedArgs, " ")
+		if strings.Contains(joinedMP3, "-filter_complex") || strings.Contains(joinedMP3, "-f lavfi") {
+			t.Fatalf("expected Pure-Go mp3 preview overlay burn, got:\n%s", joinedMP3)
+		}
 		for _, want := range []string{
-			"-ss 10.5 -i " + mp3Path,
 			"titles.ass",
-			"fade=t=out:st=4.5:d=15:color=black",
-			"-map [vout] -ss 2 -frames:v 1",
+			"fade=t=out:st=15:d=15:color=black",
+			"-ss 12.5 -frames:v 1",
 		} {
 			if !strings.Contains(joinedMP3, want) {
 				t.Fatalf("expected %q in mp3 preview args:\n%s", want, joinedMP3)
 			}
-		}
-		if strings.Contains(joinedMP3, "-f lavfi") {
-			t.Fatalf("unexpected -f lavfi for mp3 preview:\n%s", joinedMP3)
 		}
 		if !strings.Contains(capturedASS, "&H789EB2AF") || !strings.Contains(capturedASS, "Sleep Horizon") {
 			t.Fatalf("expected dim ASS style and title text in titles.ass:\n%s", capturedASS)
@@ -611,7 +697,8 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 			t.Fatalf("unexpected mp3 metadata: %+v", metaMP3)
 		}
 
-		// Black preset with zero offset
+		// Black preset with zero offset encodes PNG directly via Pure-Go without running ffmpeg render.
+		capturedArgs = nil
 		resBlack, rpcErr, _ := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{
 			"preset":    "black",
 			"offsetSec": 0,
@@ -619,14 +706,19 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		if rpcErr != nil || resBlack.IsError {
 			t.Fatalf("black preview error: rpcErr=%v res=%+v", rpcErr, resBlack)
 		}
-		joinedBlack := strings.Join(capturedArgs, " ")
-		if !strings.Contains(joinedBlack, "color=c=black:s=1920x1080:r=10") || strings.Contains(joinedBlack, "-ss") {
-			t.Fatalf("unexpected black preview args:\n%s", joinedBlack)
+		if len(capturedArgs) != 0 {
+			t.Fatalf("expected no ffmpeg render call for black preview without overlayTitles, got %v", capturedArgs)
+		}
+		blackPNG, err := base64.StdEncoding.DecodeString(resBlack.Content[0].Data)
+		if err != nil || len(blackPNG) < 8 || string(blackPNG[:8]) != "\x89PNG\r\n\x1a\n" {
+			t.Fatalf("expected valid PNG header from Pure-Go black preview, err=%v len=%d", err, len(blackPNG))
 		}
 
-		// FFmpeg failure cleans up tempDir and returns ErrorToolResult
+		// FFmpeg failure during overlay burn cleans up tempDir and returns ErrorToolResult.
 		failNext = true
-		resFail, rpcErr, _ := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{})
+		resFail, rpcErr, _ := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{
+			"overlayTitles": true,
+		})
 		if rpcErr != nil || !resFail.IsError {
 			t.Fatalf("expected ErrorToolResult on ffmpeg failure, got rpcErr=%v res=%+v", rpcErr, resFail)
 		}
@@ -635,7 +727,68 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects invalid params and returns ErrorToolResult for missing ffmpeg, missing filter, or invalid audioPath", func(t *testing.T) {
+	t.Run("LegacyFFmpegFallback uses -filter_complex and rejects missing a3dscope", func(t *testing.T) {
+		var capturedArgs []string
+		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+		RegisterPlanTools(reg, PlanDeps{
+			LookPath: okLookPath,
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name != "ffmpeg" {
+						return nil, errors.New("unexpected binary: " + name)
+					}
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil // lacks a3dscope
+					}
+					capturedArgs = append([]string(nil), args...)
+					if err := os.WriteFile(args[len(args)-1], fakePNG, 0600); err != nil {
+						return nil, err
+					}
+					return nil, nil
+				},
+			},
+			LegacyFFmpegFallback: true,
+		})
+
+		res, rpcErr, raw := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{
+			"preset":        "ember",
+			"theme":         "oled-ember",
+			"resolution":    "1440p",
+			"glow":          false,
+			"brightness":    45,
+			"overlayTitles": true,
+			"dimTitles":     true,
+			"titleText":     "Midnight Rain",
+			"fadeToBlack":   "15m",
+		})
+		if rpcErr != nil || res.IsError {
+			t.Fatalf("unexpected legacy preview error: rpcErr=%v res=%+v raw=%s", rpcErr, res, raw)
+		}
+		joined := strings.Join(capturedArgs, " ")
+		for _, want := range []string{
+			"-f lavfi -i aevalsrc=",
+			"c=stereo:s=48000:d=5.50",
+			"-filter_complex",
+			"scale=2560:1440:flags=bicubic",
+			"colorchannelmixer=rr=0.45:gg=0.45:bb=0.45",
+			"titles.ass",
+			"fade=t=out:st=900:d=15:color=black",
+			"-map [vout] -ss 5 -frames:v 1",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected %q in legacy ffmpeg preview args:\n%s", want, joined)
+			}
+		}
+
+		res3D, rpcErr3D, raw3D := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{
+			"preset": "3dscope",
+		})
+		if rpcErr3D != nil || !res3D.IsError || !strings.Contains(res3D.Content[0].Text, "a3dscope") {
+			t.Fatalf("expected legacy 3dscope preview to reject missing a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErr3D, res3D, raw3D)
+		}
+	})
+
+	t.Run("rejects invalid params, allows Pure-Go 3dscope without a3dscope, and rejects missing ffmpeg, color, or invalid audioPath", func(t *testing.T) {
 		dir := t.TempDir()
 		notMP3 := filepath.Join(dir, "clip.wav")
 		if err := os.WriteFile(notMP3, []byte("wav"), 0644); err != nil {
@@ -645,11 +798,13 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		RegisterPlanTools(reg, PlanDeps{
 			LookPath: okLookPath,
-			Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					return allFiltersOutput, nil // lacks a3dscope
-				}
-				return nil, nil
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return []byte("Filters:\n .. showfreqs A->V f\n"), nil // lacks both a3dscope and color
+					}
+					return nil, nil
+				},
 			},
 		})
 
@@ -670,8 +825,14 @@ func TestPreviewVisualizerFrame(t *testing.T) {
 			}
 		}
 
+		// Pure-Go 3dscope preview works even without a3dscope or color.
+		res3D, rpcErr3D, raw3D := callToolRPC(t, reg, "preview_visualizer_frame", map[string]any{"preset": "3dscope"})
+		if rpcErr3D != nil || res3D.IsError {
+			t.Fatalf("expected Pure-Go 3dscope preview to succeed without a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErr3D, res3D, raw3D)
+		}
+
 		for _, errArgs := range []map[string]any{
-			{"preset": "3dscope"},
+			{"preset": "black"},
 			{"audioPath": filepath.Join(dir, "missing.mp3")},
 			{"audioPath": notMP3},
 		} {
@@ -728,11 +889,13 @@ func TestPlanMixTrackMedia(t *testing.T) {
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	RegisterPlanTools(reg, PlanDeps{
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			if strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte("Filters:\n .. color |->V\n .. showfreqs A->V\n .. gblur V->V\n .. scale V->V\n .. pad V->V\n"), nil
-			}
-			return nil, errors.New("no hw encoder")
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte("Filters:\n .. color |->V\n .. showfreqs A->V\n .. gblur V->V\n .. scale V->V\n .. pad V->V\n"), nil
+				}
+				return nil, errors.New("no hw encoder")
+			},
 		},
 	})
 
@@ -1092,14 +1255,16 @@ func TestPlanMixAndStartRenderSchemaParityAndNewFlags(t *testing.T) {
 	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	allFiltersOutput := []byte("Filters:\n .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n .. showwaves A->V w\n .. scale V->V s\n")
-	stubRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
-			return allFiltersOutput, nil
-		}
-		return nil, errors.New("no hwaccel")
+	stubExec := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
+				return allFiltersOutput, nil
+			}
+			return nil, errors.New("no hwaccel")
+		},
 	}
-	RegisterPlanTools(reg, PlanDeps{LookPath: okLookPath, Runner: stubRunner})
-	mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Runner: stubRunner})
+	RegisterPlanTools(reg, PlanDeps{LookPath: okLookPath, Executor: stubExec})
+	mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Executor: stubExec})
 	defer mgr.Close()
 
 	// 1. Verify exact schema key parity between plan_mix and start_render.

@@ -140,7 +140,7 @@ func (s *Server) handleSessionTrackBPM(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	res, err := render.DetectTrackBPM(r.Context(), tr.Path, nil)
+	res, err := render.DetectTrackBPM(r.Context(), tr.Path, s.cfg.Executor)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("BPM detection failed: %v", err))
 		return
@@ -731,8 +731,7 @@ func (s *Server) runMixerLoopGenerate(
 		CacheDir:            s.cfg.LoopCacheDir,
 		ProvidersConfigPath: s.cfg.ProvidersConfigPath,
 		GOOS:                s.cfg.GOOS,
-		Runner:              s.cfg.Runner,
-		FramePipeRunner:     s.cfg.FramePipeRunner,
+		Executor:            s.cfg.Executor,
 	}, onProgress)
 }
 

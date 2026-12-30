@@ -39,14 +39,14 @@ type LoopRequest struct {
 
 // LoopOptions configures execution environment and caching for GenerateLoop.
 type LoopOptions struct {
-	WorkDir             string
-	CacheDir            string
-	ProvidersConfigPath string
-	GOOS                string
-	Runner              CommandRunner
-	FramePipeRunner     render.FramePipeRunner
-	GeminiBaseURL       string
-	FalBaseURL          string
+	WorkDir              string
+	CacheDir             string
+	ProvidersConfigPath  string
+	GOOS                 string
+	Executor             MediaExecutor
+	LegacyFFmpegFallback bool
+	GeminiBaseURL        string
+	FalBaseURL           string
 }
 
 // LoopResult describes the normalized, cached seamless loop produced by GenerateLoop.
@@ -100,10 +100,11 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		return LoopResult{}, errors.New("source image or reference video bytes are required to generate a loop")
 	}
 
-	runner := opts.Runner
-	if runner == nil {
-		runner = ExecCommandRunner
+	ex := opts.Executor
+	if ex == nil {
+		ex = DefaultMediaExecutor
 	}
+	cmdFn := render.CommandFunc(ex)
 
 	provID := loopgen.NormalizeProviderID(req.ProviderID)
 	switch provID {
@@ -116,7 +117,7 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 	bpm := req.TrackBPM
 	var highConf bool
 	if bpm <= 0 && strings.TrimSpace(req.AudioPath) != "" {
-		if bpmRes, bpmErr := render.DetectTrackBPM(ctx, req.AudioPath, nil); bpmErr == nil {
+		if bpmRes, bpmErr := render.DetectTrackBPM(ctx, req.AudioPath, ex); bpmErr == nil {
 			bpm = bpmRes.BPM
 			highConf = bpmRes.HighConfidence
 		}
@@ -178,10 +179,10 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 	if req.IncludeAudioRef && provID == loopgen.FalProviderID && strings.TrimSpace(req.AudioPath) != "" {
 		excerptPath := filepath.Join(stageDir, "audio_excerpt.mp3")
 		startSec := 0.0
-		if trackDur, _, probeErr := probe.ProbeFile(ctx, req.AudioPath, runner); probeErr == nil && trackDur > dur+4.0 {
+		if trackDur, _, probeErr := probe.ProbeFile(ctx, req.AudioPath, cmdFn); probeErr == nil && trackDur > dur+4.0 {
 			startSec = math.Round(trackDur*0.15*10) / 10
 		}
-		if exErr := render.ExtractAudioExcerpt(ctx, req.AudioPath, excerptPath, startSec, dur, runner); exErr == nil {
+		if exErr := render.ExtractAudioExcerpt(ctx, req.AudioPath, excerptPath, startSec, dur, ex); exErr == nil {
 			if data, readErr := stageRoot.ReadFile("audio_excerpt.mp3"); readErr == nil && len(data) > 0 {
 				refAudioBytes = data
 			}
@@ -269,7 +270,7 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 			onProgress(loopgen.ProgressEvent{Stage: "render", Fraction: 0.25, Message: "Rendering $0.00 local seamless loop..."})
 		}
 		if kind == render.BackgroundKindVideo {
-			clipDur, frameCount := probeLoopClipMetrics(ctx, stagedSrc, dur, runner)
+			clipDur, frameCount := probeLoopClipMetrics(ctx, stagedSrc, dur, ex)
 			if err := render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
 				InputPath:         stagedSrc,
 				OutputPath:        stagedOut,
@@ -278,25 +279,25 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 				OverlapSec:        overlapSec,
 				TargetDurationSec: dur,
 				GOOS:              opts.GOOS,
-				Runner:            runner,
+				Executor:          ex,
 			}); err != nil {
 				return LoopResult{}, err
 			}
 		} else {
 			localOpts := render.LocalAnimateLoopOptions{
-				InputPath:       stagedSrc,
-				OutputPath:      stagedOut,
-				DurationSec:     dur,
-				EffectStyle:     render.NormalizeLocalLoopStyle(req.EffectStyle),
-				MotionSubtlety:  req.MotionSubtlety,
-				PreserveAspect:  preserveAspect,
-				FollowTrackBeat: followBeat,
-				TrackBPM:        bpm,
-				GOOS:            opts.GOOS,
-				Runner:          opts.Runner,
-				FramePipeRunner: opts.FramePipeRunner,
+				InputPath:            stagedSrc,
+				OutputPath:           stagedOut,
+				DurationSec:          dur,
+				EffectStyle:          render.NormalizeLocalLoopStyle(req.EffectStyle),
+				MotionSubtlety:       req.MotionSubtlety,
+				PreserveAspect:       preserveAspect,
+				FollowTrackBeat:      followBeat,
+				TrackBPM:             bpm,
+				GOOS:                 opts.GOOS,
+				Executor:             ex,
+				LegacyFFmpegFallback: opts.LegacyFFmpegFallback,
 			}
-			if opts.FramePipeRunner != nil || opts.Runner == nil {
+			if !opts.LegacyFFmpegFallback {
 				w, h, beatErr := render.GenerateLocalBeatMotionLoop(ctx, localOpts)
 				if beatErr != nil {
 					return LoopResult{}, beatErr
@@ -326,7 +327,7 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		if genErr != nil {
 			return LoopResult{}, genErr
 		}
-		if err := normalizeProviderOutput(ctx, stageRoot, stageDir, genRes.VideoBytes, stagedOut, dur, lockStartEnd, overlapSec, opts.GOOS, runner, onProgress); err != nil {
+		if err := normalizeProviderOutput(ctx, stageRoot, stageDir, genRes.VideoBytes, stagedOut, dur, lockStartEnd, overlapSec, opts.GOOS, ex, onProgress); err != nil {
 			return LoopResult{}, err
 		}
 
@@ -342,7 +343,7 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 		if genErr != nil {
 			return LoopResult{}, genErr
 		}
-		if err := normalizeProviderOutput(ctx, stageRoot, stageDir, genRes.VideoBytes, stagedOut, dur, lockStartEnd, overlapSec, opts.GOOS, runner, onProgress); err != nil {
+		if err := normalizeProviderOutput(ctx, stageRoot, stageDir, genRes.VideoBytes, stagedOut, dur, lockStartEnd, overlapSec, opts.GOOS, ex, onProgress); err != nil {
 			return LoopResult{}, err
 		}
 	}
@@ -394,7 +395,7 @@ func normalizeProviderOutput(
 	lockStartEnd bool,
 	overlapSec float64,
 	goos string,
-	runner CommandRunner,
+	ex MediaExecutor,
 	onProgress loopgen.ProgressFunc,
 ) error {
 	if err := stageRoot.WriteFile("provider_raw.mp4", rawBytes, 0o600); err != nil {
@@ -404,7 +405,7 @@ func normalizeProviderOutput(
 		onProgress(loopgen.ProgressEvent{Stage: "normalize", Fraction: 0.94, Message: "Normalizing loop to 1080p 30fps seamless MP4..."})
 	}
 	rawPath := filepath.Join(stageDir, "provider_raw.mp4")
-	clipDur, frameCount := probeLoopClipMetrics(ctx, rawPath, targetDur, runner)
+	clipDur, frameCount := probeLoopClipMetrics(ctx, rawPath, targetDur, ex)
 	return render.NormalizeLoop(ctx, render.LoopNormalizeOptions{
 		InputPath:         rawPath,
 		OutputPath:        stagedOut,
@@ -414,12 +415,12 @@ func normalizeProviderOutput(
 		OverlapSec:        overlapSec,
 		TargetDurationSec: targetDur,
 		GOOS:              goos,
-		Runner:            runner,
+		Executor:          ex,
 	})
 }
 
-func probeLoopClipMetrics(ctx context.Context, clipPath string, fallbackDur float64, runner CommandRunner) (float64, int) {
-	meta, err := probe.ProbeBackgroundVisual(ctx, clipPath, runner)
+func probeLoopClipMetrics(ctx context.Context, clipPath string, fallbackDur float64, ex MediaExecutor) (float64, int) {
+	meta, err := probe.ProbeBackgroundVisual(ctx, clipPath, render.CommandFunc(ex))
 	if err != nil {
 		return fallbackDur, 0
 	}

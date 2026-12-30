@@ -156,83 +156,85 @@ func TestEscapeFFmpegFilterPath(t *testing.T) {
 
 func TestDetectEncoderArgs(t *testing.T) {
 	t.Run("darwin uses h264_videotoolbox when 1-frame probe succeeds", func(t *testing.T) {
-		var probedArgs []string
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name != "ffmpeg" {
-				t.Fatalf("unexpected binary %q", name)
-			}
-			probedArgs = args
-			return nil, nil
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				if name != "ffmpeg" {
+					t.Fatalf("unexpected binary %q", name)
+				}
+				return nil, nil
+			},
 		}
-		got := DetectEncoderArgs(context.Background(), "darwin", runner)
+		got := DetectEncoderArgs(context.Background(), "darwin", execFake)
 		want := []string{"-c:v", "h264_videotoolbox", "-b:v", "6000k"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}
 		wantProbe := []string{"-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1", "-c:v", "h264_videotoolbox", "-f", "null", "-"}
-		if !reflect.DeepEqual(probedArgs, wantProbe) {
-			t.Fatalf("probedArgs = %v, want %v", probedArgs, wantProbe)
+		calls := execFake.CallsFor("Run")
+		if len(calls) != 1 || !reflect.DeepEqual(calls[0].Args, wantProbe) {
+			t.Fatalf("probed calls = %+v, want args %v", calls, wantProbe)
 		}
 	})
 
 	t.Run("windows and linux use h264_nvenc when 1-frame probe succeeds", func(t *testing.T) {
 		for _, goos := range []string{"windows", "linux"} {
-			var probedArgs []string
-			runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-				probedArgs = args
-				return nil, nil
-			}
-			got := DetectEncoderArgs(context.Background(), goos, runner)
+			execFake := &FakeMediaExecutor{}
+			got := DetectEncoderArgs(context.Background(), goos, execFake)
 			want := []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: got %v, want %v", goos, got, want)
 			}
 			wantProbe := []string{"-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"}
-			if !reflect.DeepEqual(probedArgs, wantProbe) {
-				t.Fatalf("%s: probedArgs = %v, want %v", goos, probedArgs, wantProbe)
+			calls := execFake.CallsFor("Run")
+			if len(calls) != 1 || !reflect.DeepEqual(calls[0].Args, wantProbe) {
+				t.Fatalf("%s: probed calls = %+v, want args %v", goos, calls, wantProbe)
 			}
 		}
 	})
 
 	t.Run("falls back to libx264 when hardware probe fails", func(t *testing.T) {
-		failRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return nil, errors.New("no gpu")
+		failExec := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				return nil, errors.New("no gpu")
+			},
 		}
 		wantFallback := []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20"}
 		for _, goos := range []string{"darwin", "windows", "linux"} {
-			if got := DetectEncoderArgs(context.Background(), goos, failRunner); !reflect.DeepEqual(got, wantFallback) {
+			if got := DetectEncoderArgs(context.Background(), goos, failExec); !reflect.DeepEqual(got, wantFallback) {
 				t.Fatalf("%s: got %v, want %v", goos, got, wantFallback)
 			}
 		}
 	})
 
 	t.Run("DetectEncoder returns structured name and args across platforms and edge cases", func(t *testing.T) {
-		okRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, nil }
-		failRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, errors.New("unavailable") }
+		okExec := &FakeMediaExecutor{}
+		failExec := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, errors.New("unavailable") },
+		}
 
-		darwinInfo := DetectEncoder(context.Background(), "darwin", okRunner)
+		darwinInfo := DetectEncoder(context.Background(), "darwin", okExec)
 		if darwinInfo.Name != "h264_videotoolbox" || !reflect.DeepEqual(darwinInfo.Args, []string{"-c:v", "h264_videotoolbox", "-b:v", "6000k"}) {
 			t.Fatalf("darwin EncoderInfo = %+v", darwinInfo)
 		}
 
-		winInfo := DetectEncoder(context.Background(), "windows", okRunner)
+		winInfo := DetectEncoder(context.Background(), "windows", okExec)
 		if winInfo.Name != "h264_nvenc" || !reflect.DeepEqual(winInfo.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"}) {
 			t.Fatalf("windows EncoderInfo = %+v", winInfo)
 		}
 
-		nilRunnerInfo := DetectEncoder(context.Background(), "windows", nil)
-		if nilRunnerInfo.Name != "libx264" {
-			t.Fatalf("nil runner EncoderInfo = %+v, want libx264", nilRunnerInfo)
+		nilExecInfo := DetectEncoder(context.Background(), "windows", nil)
+		if nilExecInfo.Name != "libx264" {
+			t.Fatalf("nil executor EncoderInfo = %+v, want libx264", nilExecInfo)
 		}
 
 		cancelledCtx, cancel := context.WithCancel(context.Background())
 		cancel()
-		cancelledInfo := DetectEncoder(cancelledCtx, "linux", okRunner)
+		cancelledInfo := DetectEncoder(cancelledCtx, "linux", okExec)
 		if cancelledInfo.Name != "libx264" {
 			t.Fatalf("cancelled ctx EncoderInfo = %+v, want libx264", cancelledInfo)
 		}
 
-		fallbackInfo := DetectEncoder(context.Background(), "linux", failRunner)
+		fallbackInfo := DetectEncoder(context.Background(), "linux", failExec)
 		if fallbackInfo.Name != "libx264" || !reflect.DeepEqual(fallbackInfo.Args, []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20"}) {
 			t.Fatalf("fallback EncoderInfo = %+v", fallbackInfo)
 		}
@@ -241,18 +243,15 @@ func TestDetectEncoderArgs(t *testing.T) {
 
 func TestDetectPathDEncoder(t *testing.T) {
 	t.Run("darwin probes VideoToolbox -q:v 80 first and uses it on Apple Silicon", func(t *testing.T) {
-		var probes [][]string
-		runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			probes = append(probes, args)
-			return nil, nil
-		}
-		got := DetectPathDEncoder(context.Background(), "darwin", Resolution1440p, runner)
+		execFake := &FakeMediaExecutor{}
+		got := DetectPathDEncoder(context.Background(), "darwin", Resolution1440p, execFake)
 		want := []string{"-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high"}
 		if got.Name != "h264_videotoolbox" || !reflect.DeepEqual(got.Args, want) {
 			t.Fatalf("got %+v, want Args=%v", got, want)
 		}
-		if len(probes) != 1 || !strings.Contains(strings.Join(probes[0], " "), "-q:v 80") {
-			t.Fatalf("expected single -q:v 80 probe, got %v", probes)
+		probes := execFake.CallsFor("Run")
+		if len(probes) != 1 || !strings.Contains(strings.Join(probes[0].Args, " "), "-q:v 80") {
+			t.Fatalf("expected single -q:v 80 probe, got %+v", probes)
 		}
 	})
 
@@ -265,13 +264,15 @@ func TestDetectPathDEncoder(t *testing.T) {
 			{Resolution1440p, "24000k"},
 			{Resolution4K, "36000k"},
 		} {
-			runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				if strings.Contains(strings.Join(args, " "), "-q:v") {
-					return nil, errors.New("qscale not available on Intel")
-				}
-				return nil, nil
+			execFake := &FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-q:v") {
+						return nil, errors.New("qscale not available on Intel")
+					}
+					return nil, nil
+				},
 			}
-			got := DetectPathDEncoder(context.Background(), "darwin", tc.res, runner)
+			got := DetectPathDEncoder(context.Background(), "darwin", tc.res, execFake)
 			want := []string{"-c:v", "h264_videotoolbox", "-b:v", tc.want, "-profile:v", "high"}
 			if got.Name != "h264_videotoolbox" || !reflect.DeepEqual(got.Args, want) {
 				t.Fatalf("%s: got %+v, want Args=%v", tc.res, got, want)
@@ -280,14 +281,16 @@ func TestDetectPathDEncoder(t *testing.T) {
 	})
 
 	t.Run("windows and linux use vbr cq 18 b:v 0 on nvenc and crf 18 fast high on libx264 fallback", func(t *testing.T) {
-		okRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, nil }
-		nvenc := DetectPathDEncoder(context.Background(), "linux", Resolution1080p, okRunner)
+		okExec := &FakeMediaExecutor{}
+		nvenc := DetectPathDEncoder(context.Background(), "linux", Resolution1080p, okExec)
 		if nvenc.Name != "h264_nvenc" || !reflect.DeepEqual(nvenc.Args, []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "18", "-b:v", "0"}) {
 			t.Fatalf("nvenc = %+v", nvenc)
 		}
 
-		failRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, errors.New("no gpu") }
-		x264 := DetectPathDEncoder(context.Background(), "linux", Resolution1080p, failRunner)
+		failExec := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) { return nil, errors.New("no gpu") },
+		}
+		x264 := DetectPathDEncoder(context.Background(), "linux", Resolution1080p, failExec)
 		if x264.Name != "libx264" || !reflect.DeepEqual(x264.Args, []string{"-c:v", "libx264", "-preset", "fast", "-crf", "18", "-profile:v", "high"}) {
 			t.Fatalf("x264 = %+v", x264)
 		}
@@ -418,13 +421,9 @@ func TestParseProgressLine(t *testing.T) {
 }
 
 func TestRenderExecution(t *testing.T) {
-	t.Run("Path A runs pre-normalize then mux via CommandRunner fallback", func(t *testing.T) {
+	t.Run("Path A runs pre-normalize then mux via MediaExecutor.Stream", func(t *testing.T) {
 		tempDir := t.TempDir()
-		var cmds [][]string
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			cmds = append(cmds, append([]string{name}, args...))
-			return nil, nil
-		}
+		execFake := &FakeMediaExecutor{}
 		p, err := RenderWithOptions(context.Background(), RenderOptions{
 			BGPath:          "loop.mp4",
 			MergedAudioPath: filepath.Join(tempDir, "merged_audio.m4a"),
@@ -432,7 +431,7 @@ func TestRenderExecution(t *testing.T) {
 			OutPath:         "out.mp4",
 			TotalDuration:   10.0,
 			GOOS:            "windows",
-			Runner:          runner,
+			Executor:        execFake,
 		})
 		if err != nil {
 			t.Fatalf("RenderWithOptions Path A error: %v", err)
@@ -440,39 +439,41 @@ func TestRenderExecution(t *testing.T) {
 		if p != PathA {
 			t.Fatalf("path = %q, want %q", p, PathA)
 		}
+		cmds := execFake.CallsFor("Stream")
 		if len(cmds) != 2 {
-			t.Fatalf("expected 2 ffmpeg calls, got %d: %v", len(cmds), cmds)
+			t.Fatalf("expected 2 ffmpeg calls, got %d: %+v", len(cmds), cmds)
 		}
-		if !strings.HasSuffix(cmds[0][len(cmds[0])-1], "norm_loop.mp4") {
-			t.Fatalf("first command should output norm_loop.mp4: %v", cmds[0])
+		if !strings.HasSuffix(cmds[0].Args[len(cmds[0].Args)-1], "norm_loop.mp4") {
+			t.Fatalf("first command should output norm_loop.mp4: %v", cmds[0].Args)
 		}
-		if !strings.Contains(strings.Join(cmds[1], " "), "-c:v copy") {
-			t.Fatalf("second command should stream copy video: %v", cmds[1])
+		if !strings.Contains(strings.Join(cmds[1].Args, " "), "-c:v copy") {
+			t.Fatalf("second command should stream copy video: %v", cmds[1].Args)
 		}
 	})
 
 	t.Run("Path A streams -progress pipe:1 using BGDurationSec without re-probing ffprobe", func(t *testing.T) {
 		tempDir := t.TempDir()
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				t.Fatalf("unexpected ffprobe invocation on Path A: %v", args)
-			}
-			return nil, nil
-		}
-
-		var streamCmds [][]string
-		streamRunner := func(_ context.Context, onLine func(string), name string, args ...string) error {
-			streamCmds = append(streamCmds, append([]string{name}, args...))
-			if len(streamCmds) == 1 {
-				for _, l := range []string{"out_time_us=2000000", "speed=1.50x", "progress=continue", "out_time_us=4000000", "speed=1.80x", "progress=end"} {
-					onLine(l)
+		call := 0
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					t.Fatalf("unexpected ffprobe invocation on Path A: %v", args)
 				}
-			} else {
-				for _, l := range []string{"out_time_us=5000000", "speed=8.00x", "progress=continue", "out_time_us=15000000", "speed=9.00x", "progress=end"} {
-					onLine(l)
+				return nil, nil
+			},
+			StreamFunc: func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+				call++
+				if call == 1 {
+					for _, l := range []string{"out_time_us=2000000", "speed=1.50x", "progress=continue", "out_time_us=4000000", "speed=1.80x", "progress=end"} {
+						onLine(l)
+					}
+				} else {
+					for _, l := range []string{"out_time_us=5000000", "speed=8.00x", "progress=continue", "out_time_us=15000000", "speed=9.00x", "progress=end"} {
+						onLine(l)
+					}
 				}
-			}
-			return nil
+				return nil
+			},
 		}
 
 		var updates []ProgressUpdate
@@ -484,8 +485,7 @@ func TestRenderExecution(t *testing.T) {
 			OutPath:         "out.mp4",
 			TotalDuration:   10.0,
 			GOOS:            "linux",
-			Runner:          runner,
-			StreamRunner:    streamRunner,
+			Executor:        execFake,
 			OnProgress: func(u ProgressUpdate) {
 				updates = append(updates, u)
 			},
@@ -496,13 +496,14 @@ func TestRenderExecution(t *testing.T) {
 		if p != PathA {
 			t.Fatalf("path = %q, want %q", p, PathA)
 		}
+		streamCmds := execFake.CallsFor("Stream")
 		if len(streamCmds) != 2 {
 			t.Fatalf("expected 2 streamed ffmpeg calls, got %d", len(streamCmds))
 		}
 		for i, cmd := range streamCmds {
-			joined := strings.Join(cmd, " ")
+			joined := strings.Join(cmd.Args, " ")
 			if !strings.Contains(joined, "-progress pipe:1") {
-				t.Fatalf("cmd[%d] missing -progress pipe:1: %v", i, cmd)
+				t.Fatalf("cmd[%d] missing -progress pipe:1: %v", i, cmd.Args)
 			}
 		}
 		if len(updates) != 4 {
@@ -525,24 +526,26 @@ func TestRenderExecution(t *testing.T) {
 
 	t.Run("Path A handles unavailable GIF loop duration gracefully without ffprobe", func(t *testing.T) {
 		tempDir := t.TempDir()
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				t.Fatalf("unexpected ffprobe invocation on Path A GIF: %v", args)
-			}
-			return nil, nil
-		}
 		call := 0
-		streamRunner := func(_ context.Context, onLine func(string), name string, args ...string) error {
-			call++
-			if call == 1 {
-				onLine("out_time_us=1000000")
-				onLine("progress=continue")
-				onLine("progress=end")
-			} else {
-				onLine("out_time_us=10000000")
-				onLine("progress=end")
-			}
-			return nil
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					t.Fatalf("unexpected ffprobe invocation on Path A GIF: %v", args)
+				}
+				return nil, nil
+			},
+			StreamFunc: func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+				call++
+				if call == 1 {
+					onLine("out_time_us=1000000")
+					onLine("progress=continue")
+					onLine("progress=end")
+				} else {
+					onLine("out_time_us=10000000")
+					onLine("progress=end")
+				}
+				return nil
+			},
 		}
 
 		var updates []ProgressUpdate
@@ -553,8 +556,7 @@ func TestRenderExecution(t *testing.T) {
 			OutPath:         "out.mp4",
 			TotalDuration:   10.0,
 			GOOS:            "linux",
-			Runner:          runner,
-			StreamRunner:    streamRunner,
+			Executor:        execFake,
 			OnProgress: func(u ProgressUpdate) {
 				updates = append(updates, u)
 			},
@@ -588,17 +590,19 @@ func TestRenderExecution(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				tempDir := t.TempDir()
 				call := 0
-				streamRunner := func(_ context.Context, onLine func(string), _ string, _ ...string) error {
-					call++
-					if call == 1 {
-						onLine("out_time_us=1000000")
-						onLine("progress=continue")
-						onLine("progress=end")
-					} else {
-						onLine("out_time_us=10000000")
-						onLine("progress=end")
-					}
-					return nil
+				execFake := &FakeMediaExecutor{
+					StreamFunc: func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+						call++
+						if call == 1 {
+							onLine("out_time_us=1000000")
+							onLine("progress=continue")
+							onLine("progress=end")
+						} else {
+							onLine("out_time_us=10000000")
+							onLine("progress=end")
+						}
+						return nil
+					},
 				}
 				var updates []ProgressUpdate
 				_, err := RenderWithOptions(context.Background(), RenderOptions{
@@ -609,7 +613,7 @@ func TestRenderExecution(t *testing.T) {
 					OutPath:         "out.mp4",
 					TotalDuration:   10.0,
 					GOOS:            "linux",
-					StreamRunner:    streamRunner,
+					Executor:        execFake,
 					OnProgress: func(u ProgressUpdate) {
 						updates = append(updates, u)
 					},
@@ -627,13 +631,13 @@ func TestRenderExecution(t *testing.T) {
 	t.Run("Path B probes HW encoder and falls back cleanly on probe failure", func(t *testing.T) {
 		tempDir := t.TempDir()
 		assPath := filepath.Join(tempDir, "titles.ass")
-		var cmds [][]string
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			cmds = append(cmds, append([]string{name}, args...))
-			if len(args) > 0 && args[0] == "-v" {
-				return nil, errors.New("nvenc unavailable")
-			}
-			return nil, nil
+		execFake := &FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "-v" {
+					return nil, errors.New("nvenc unavailable")
+				}
+				return nil, nil
+			},
 		}
 		p, err := RenderWithOptions(context.Background(), RenderOptions{
 			BGPath:          "loop.gif",
@@ -644,7 +648,7 @@ func TestRenderExecution(t *testing.T) {
 			OverlayTitles:   true,
 			TotalDuration:   20.0,
 			GOOS:            "linux",
-			Runner:          runner,
+			Executor:        execFake,
 		})
 		if err != nil {
 			t.Fatalf("RenderWithOptions Path B error: %v", err)
@@ -652,10 +656,12 @@ func TestRenderExecution(t *testing.T) {
 		if p != PathB {
 			t.Fatalf("path = %q, want %q", p, PathB)
 		}
-		if len(cmds) != 2 {
-			t.Fatalf("expected probe + render calls, got %d", len(cmds))
+		runCalls := execFake.CallsFor("Run")
+		streamCalls := execFake.CallsFor("Stream")
+		if len(runCalls) != 1 || len(streamCalls) != 1 {
+			t.Fatalf("expected probe + render calls, got run=%d stream=%d", len(runCalls), len(streamCalls))
 		}
-		joined := strings.Join(cmds[1], " ")
+		joined := strings.Join(streamCalls[0].Args, " ")
 		if !strings.Contains(joined, "-c:v libx264 -preset veryfast -crf 20") {
 			t.Fatalf("expected libx264 fallback in %q", joined)
 		}
@@ -663,15 +669,17 @@ func TestRenderExecution(t *testing.T) {
 
 	t.Run("Path C streams progress monotonically from 0.0 to 1.0", func(t *testing.T) {
 		tempDir := t.TempDir()
-		streamRunner := func(_ context.Context, onLine func(string), name string, args ...string) error {
-			for _, l := range []string{
-				"out_time_us=5000000", "speed=2.00x", "progress=continue",
-				"out_time_us=10000000", "speed=2.20x", "progress=continue",
-				"out_time_us=20000000", "speed=2.50x", "progress=end",
-			} {
-				onLine(l)
-			}
-			return nil
+		execFake := &FakeMediaExecutor{
+			StreamFunc: func(_ context.Context, onLine func(string), _ string, _ ...string) error {
+				for _, l := range []string{
+					"out_time_us=5000000", "speed=2.00x", "progress=continue",
+					"out_time_us=10000000", "speed=2.20x", "progress=continue",
+					"out_time_us=20000000", "speed=2.50x", "progress=end",
+				} {
+					onLine(l)
+				}
+				return nil
+			},
 		}
 		var updates []ProgressUpdate
 		p, err := RenderWithOptions(context.Background(), RenderOptions{
@@ -681,7 +689,7 @@ func TestRenderExecution(t *testing.T) {
 			OutPath:         "out.mp4",
 			TotalDuration:   20.0,
 			GOOS:            "linux",
-			StreamRunner:    streamRunner,
+			Executor:        execFake,
 			OnProgress: func(u ProgressUpdate) {
 				updates = append(updates, u)
 			},
@@ -701,7 +709,6 @@ func TestRenderExecution(t *testing.T) {
 	})
 
 	t.Run("errors when overlayTitles is true without assPath", func(t *testing.T) {
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) { return nil, nil }
 		if _, err := RenderWithOptions(context.Background(), RenderOptions{
 			BGPath:          "bg.png",
 			MergedAudioPath: "merged.m4a",
@@ -710,16 +717,29 @@ func TestRenderExecution(t *testing.T) {
 			OverlayTitles:   true,
 			TotalDuration:   10.0,
 			GOOS:            "windows",
-			Runner:          runner,
+			Executor:        &FakeMediaExecutor{},
 		}); err == nil {
 			t.Fatal("expected error when assPath is empty with overlayTitles=true")
+		}
+	})
+
+	t.Run("errors when Executor is nil", func(t *testing.T) {
+		tempDir := t.TempDir()
+		if _, err := RenderWithOptions(context.Background(), RenderOptions{
+			BGPath:          "cover.png",
+			MergedAudioPath: filepath.Join(tempDir, "merged.m4a"),
+			TempDir:         tempDir,
+			OutPath:         filepath.Join(tempDir, "out.mp4"),
+			TotalDuration:   10.0,
+			GOOS:            "linux",
+		}); err == nil || !strings.Contains(err.Error(), "executor is nil") {
+			t.Fatalf("expected nil executor error, got: %v", err)
 		}
 	})
 
 	t.Run("creates missing parent directory for outPath", func(t *testing.T) {
 		tempDir := t.TempDir()
 		nestedOut := filepath.Join(tempDir, "exports", "2026", "mix.mp4")
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) { return nil, nil }
 		if _, err := RenderWithOptions(context.Background(), RenderOptions{
 			BGPath:          "cover.png",
 			MergedAudioPath: filepath.Join(tempDir, "merged.m4a"),
@@ -727,7 +747,7 @@ func TestRenderExecution(t *testing.T) {
 			OutPath:         nestedOut,
 			TotalDuration:   10.0,
 			GOOS:            "linux",
-			Runner:          runner,
+			Executor:        &FakeMediaExecutor{},
 		}); err != nil {
 			t.Fatalf("RenderWithOptions nested outPath error: %v", err)
 		}

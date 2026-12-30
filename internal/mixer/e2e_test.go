@@ -47,7 +47,7 @@ func assertOutputMP4WithDimensionsAndTimestamps(t *testing.T, mp4Path, tsPath st
 		t.Fatalf("output %s is empty", mp4Path)
 	}
 
-	raw, err := ExecCommandRunner(
+	raw, err := DefaultMediaExecutor.Run(
 		context.Background(),
 		"ffprobe",
 		"-v", "error",
@@ -139,7 +139,7 @@ func TestE2EPipeline(t *testing.T) {
 		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=1280x720:d=1", "-frames:v", "1", bgPNG},
 	}
 	for _, args := range synthCmds {
-		if _, err := ExecCommandRunner(ctx, "ffmpeg", args...); err != nil {
+		if _, err := DefaultMediaExecutor.Run(ctx, "ffmpeg", args...); err != nil {
 			t.Fatalf("generate synthetic test asset (%v): %v", args, err)
 		}
 	}
@@ -161,7 +161,7 @@ func TestE2EPipeline(t *testing.T) {
 				sawProgress = true
 			}
 			cliSink(ev)
-		}, exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}, exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path A Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -184,7 +184,7 @@ func TestE2EPipeline(t *testing.T) {
 			OverlayTitles: true,
 			TitleDuration: 3,
 			FontName:      "Arial",
-		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path B Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -202,7 +202,7 @@ func TestE2EPipeline(t *testing.T) {
 			Timestamps:    tsPath,
 			OverlayTitles: true,
 			FontName:      "Arial",
-		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path C Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -225,7 +225,7 @@ func TestE2EPipeline(t *testing.T) {
 				sawProgress = true
 			}
 			cliSink(ev)
-		}, exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}, exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path D default bars Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -241,7 +241,7 @@ func TestE2EPipeline(t *testing.T) {
 		}
 
 		// Verify gbrp glow blend keeps the unlit upper canvas pure black (Y<=17, U≈128, V≈128) rather than yuv420p purple.
-		sigJSON, err := ExecCommandRunner(
+		sigJSON, err := DefaultMediaExecutor.Run(
 			ctx,
 			"ffprobe",
 			"-v", "error",
@@ -292,14 +292,14 @@ func TestE2EPipeline(t *testing.T) {
 			Out:        outMP4,
 			Timestamps: tsPath,
 			Visualizer: "black",
-		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path D black Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
 		assertOutputMP4AndTimestamps(t, outMP4, tsPath, 8.0, "00:00 Sine_One\n00:04 Sine_Two\n")
 
 		// Verify blackout frames remain near-zero luma (BT.709 limited-range black Y=16).
-		sigOut, err := ExecCommandRunner(
+		sigOut, err := DefaultMediaExecutor.Run(
 			ctx,
 			"ffprobe",
 			"-v", "error",
@@ -343,7 +343,7 @@ func TestE2EPipeline(t *testing.T) {
 			OverlayTitles:        true,
 			DimTitles:            true,
 			FontName:             "Arial",
-		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path D ember Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -364,7 +364,7 @@ func TestE2EPipeline(t *testing.T) {
 			VisualizerGlow:       true,
 			OverlayTitles:        true,
 			FontName:             "Arial",
-		}}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("Path D 1440p waves Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -416,12 +416,12 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gold:s=600x600:d=1", "-frames:v", "1", squarePNG},
 		}
 		for _, args := range synthCmds {
-			if _, err := ExecCommandRunner(ctx, "ffmpeg", args...); err != nil {
+			if _, err := DefaultMediaExecutor.Run(ctx, "ffmpeg", args...); err != nil {
 				t.Fatalf("generate segmented E2E asset (%v): %v", args, err)
 			}
 		}
 
-		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, render.CommandFunc(DefaultMediaExecutor))
 		if err != nil {
 			t.Fatalf("ProbeTracksWithArt failed: %v", err)
 		}
@@ -441,7 +441,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			TrackMediaLayout: "auto",
 			TrackTransition:  "dip",
 		}
-		_, resolvedSegs, err := ResolveTrackSegments(ctx, cfg, tracks, "", ExecCommandRunner)
+		_, resolvedSegs, err := ResolveTrackSegments(ctx, cfg, tracks, "", DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("ResolveTrackSegments failed: %v", err)
 		}
@@ -465,7 +465,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 				sawProgress = true
 			}
 			cliSink(ev)
-		}, exec.LookPath, ExecCommandRunner, ExecStreamRunner)
+		}, exec.LookPath, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("segmented Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
@@ -479,7 +479,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 		}
 
 		// Probe per-stream duration and frame rate to verify zero sub-frame PTS drift across concat -c:v copy segments.
-		rawStreamProbe, err := ExecCommandRunner(
+		rawStreamProbe, err := DefaultMediaExecutor.Run(
 			ctx,
 			"ffprobe",
 			"-v", "error",
@@ -556,12 +556,12 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 			{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=523.25:duration=3", "-i", embeddedArtSrc, "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-b:a", "192k", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic", "-id3v2_version", "3", track2},
 		}
 		for _, args := range synthCmds {
-			if _, err := ExecCommandRunner(ctx, "ffmpeg", args...); err != nil {
+			if _, err := DefaultMediaExecutor.Run(ctx, "ffmpeg", args...); err != nil {
 				t.Fatalf("generate ID3/sidecar E2E asset (%v): %v", args, err)
 			}
 		}
 
-		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+		tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, render.CommandFunc(DefaultMediaExecutor))
 		if err != nil {
 			t.Fatalf("ProbeTracksWithArt failed: %v", err)
 		}
@@ -588,7 +588,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 		if err := os.MkdirAll(extractCheckDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		_, resolvedSegs, err := ResolveTrackSegments(ctx, cfg, tracks, extractCheckDir, ExecCommandRunner)
+		_, resolvedSegs, err := ResolveTrackSegments(ctx, cfg, tracks, extractCheckDir, DefaultMediaExecutor)
 		if err != nil {
 			t.Fatalf("ResolveTrackSegments failed: %v", err)
 		}
@@ -609,7 +609,7 @@ func TestE2ESegmentedPerTrackMedia(t *testing.T) {
 		wantTimestamps := sched.Content
 
 		var stdout bytes.Buffer
-		if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
+		if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor); err != nil {
 			t.Fatalf("ID3/sidecar Run failed: %v\nstdout:\n%s", err, stdout.String())
 		}
 		media := assertOutputMP4WithDimensionsAndTimestamps(t, cfg.Out, cfg.Timestamps, 1920, 1080, sched.TotalDuration, wantTimestamps)
@@ -647,12 +647,12 @@ func TestE2ESegmentedAnimatedLoopAndBeatReactive(t *testing.T) {
 		{"-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "aevalsrc='0.7*sin(2*PI*130*t)*exp(-25*mod(t,0.5))':s=48000:d=4", "-c:a", "libmp3lame", "-b:a", "192k", track2},
 	}
 	for _, args := range synthCmds {
-		if out, err := ExecCommandRunner(ctx, "ffmpeg", args...); err != nil {
+		if out, err := DefaultMediaExecutor.Run(ctx, "ffmpeg", args...); err != nil {
 			t.Fatalf("generate animated-loop E2E asset (%v): %v (%s)", args, err, string(out))
 		}
 	}
 
-	tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, ExecCommandRunner)
+	tracks, err := probe.ProbeTracksWithArt(ctx, audioDir, false, nil, render.CommandFunc(DefaultMediaExecutor))
 	if err != nil {
 		t.Fatalf("ProbeTracksWithArt: %v", err)
 	}
@@ -675,13 +675,13 @@ func TestE2ESegmentedAnimatedLoopAndBeatReactive(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, ExecCommandRunner, ExecStreamRunner); err != nil {
+	if err := Run(ctx, MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), exec.LookPath, DefaultMediaExecutor); err != nil {
 		t.Fatalf("Run(--animate-loops --beat-reactive) failed: %v\nstdout:\n%s", err, stdout.String())
 	}
 
 	media := assertOutputMP4WithDimensionsAndTimestamps(t, cfg.Out, cfg.Timestamps, 1920, 1080, sched.TotalDuration, sched.Content)
 	// Confirm uniform 30 fps across the concatenated beat-reactive + animated-loop segments (ADR-0004).
-	fpsOut, err := ExecCommandRunner(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=nw=1:nk=1", cfg.Out)
+	fpsOut, err := DefaultMediaExecutor.Run(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=nw=1:nk=1", cfg.Out)
 	if err != nil {
 		t.Fatalf("ffprobe avg_frame_rate: %v", err)
 	}

@@ -24,7 +24,7 @@ type Track = probe.Track
 // NamedTrackFile pairs a local .mp3 file path with its original display filename.
 type NamedTrackFile = probe.NamedTrackFile
 
-func prepareRun(ctx context.Context, plan MixPlan, lookPath func(string) (string, error), runner CommandRunner) (context.Context, MixPlan, time.Time, error) {
+func prepareRun(ctx context.Context, plan MixPlan, lookPath func(string) (string, error), ex MediaExecutor) (context.Context, MixPlan, time.Time, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -41,6 +41,7 @@ func prepareRun(ctx context.Context, plan MixPlan, lookPath func(string) (string
 		if err != nil {
 			return ctx, plan, start, err
 		}
+		built.LegacyFFmpegFallback = plan.LegacyFFmpegFallback
 		plan = built
 	} else {
 		if err := ValidateConfig(plan.Config, lookPath); err != nil {
@@ -48,8 +49,8 @@ func prepareRun(ctx context.Context, plan MixPlan, lookPath func(string) (string
 		}
 	}
 
-	if plan.Path == render.PathD && runner != nil && (!isExecRunners(runner, nil) || strings.EqualFold(strings.TrimSpace(plan.Config.Visualizer), "black")) {
-		if err := plan.ValidateVisualizerFilters(ctx, runner, nil); err != nil {
+	if plan.Path == render.PathD && ex != nil {
+		if err := plan.ValidateVisualizerFilters(ctx, ex, nil); err != nil {
 			return ctx, plan, start, err
 		}
 	}
@@ -78,8 +79,8 @@ func toChapterTracks(tracks []Track) []subtitle.ChapterTrack {
 }
 
 // Run executes the full 5-step ytmix Mix pipeline from plan.Config.AudioDir.
-func Run(ctx context.Context, plan MixPlan, sink TelemetrySink, lookPath func(string) (string, error), runner CommandRunner, streamRunner StreamRunner) error {
-	ctx, plan, start, err := prepareRun(ctx, plan, lookPath, runner)
+func Run(ctx context.Context, plan MixPlan, sink TelemetrySink, lookPath func(string) (string, error), ex MediaExecutor) error {
+	ctx, plan, start, err := prepareRun(ctx, plan, lookPath, ex)
 	if err != nil {
 		return err
 	}
@@ -87,20 +88,21 @@ func Run(ctx context.Context, plan MixPlan, sink TelemetrySink, lookPath func(st
 
 	emitStep(sink, 1, 5, 4, -1, 0, fmt.Sprintf("Probing Tracks in %s...", cfg.AudioDir))
 	var tracks []Track
+	cmdFn := render.CommandFunc(ex)
 	if cfg.Segmented {
-		tracks, err = probe.ProbeTracksWithArt(ctx, cfg.AudioDir, cfg.Shuffle, nil, runner)
+		tracks, err = probe.ProbeTracksWithArt(ctx, cfg.AudioDir, cfg.Shuffle, nil, cmdFn)
 	} else {
-		tracks, err = probe.ProbeTracks(ctx, cfg.AudioDir, cfg.Shuffle, nil, runner)
+		tracks, err = probe.ProbeTracks(ctx, cfg.AudioDir, cfg.Shuffle, nil, cmdFn)
 	}
 	if err != nil {
 		return err
 	}
-	return runPipeline(ctx, plan, tracks, cfg.Segmented, sink, start, runner, streamRunner)
+	return runPipeline(ctx, plan, tracks, cfg.Segmented, sink, start, ex)
 }
 
 // RunWithTracks executes the 5-step ytmix Mix pipeline using an explicit, caller-ordered Track slice.
-func RunWithTracks(ctx context.Context, plan MixPlan, tracks []Track, sink TelemetrySink, lookPath func(string) (string, error), runner CommandRunner, streamRunner StreamRunner) error {
-	ctx, plan, start, err := prepareRun(ctx, plan, lookPath, runner)
+func RunWithTracks(ctx context.Context, plan MixPlan, tracks []Track, sink TelemetrySink, lookPath func(string) (string, error), ex MediaExecutor) error {
+	ctx, plan, start, err := prepareRun(ctx, plan, lookPath, ex)
 	if err != nil {
 		return err
 	}
@@ -126,10 +128,10 @@ func RunWithTracks(ctx context.Context, plan MixPlan, tracks []Track, sink Telem
 	}
 
 	emitStep(sink, 1, 5, 4, -1, 0, fmt.Sprintf("Using %d selected Track(s)...", len(resolved)))
-	return runPipeline(ctx, plan, resolved, false, sink, start, runner, streamRunner)
+	return runPipeline(ctx, plan, resolved, false, sink, start, ex)
 }
 
-func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bool, sink TelemetrySink, start time.Time, runner CommandRunner, streamRunner StreamRunner) error {
+func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bool, sink TelemetrySink, start time.Time, ex MediaExecutor) error {
 	cfg := plan.Config
 	tempDir, err := os.MkdirTemp("", "ytmix-*")
 	if err != nil {
@@ -141,7 +143,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		ArtProbed:            artProbed,
 		SkipFileCheck:        true,
 		SkipFilterValidation: true,
-		Runner:               runner,
+		Executor:             ex,
 	})
 	if err != nil {
 		return err
@@ -202,8 +204,8 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	}
 
 	var audioStream audio.StreamRunner
-	if streamRunner != nil {
-		audioStream = audio.StreamRunner(streamRunner)
+	if streamFn := render.StreamFunc(ex); streamFn != nil {
+		audioStream = audio.StreamRunner(streamFn)
 	}
 	var onMergeProgress func(audio.MergeProgress)
 	if sink != nil && audioStream != nil {
@@ -232,7 +234,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		}
 	}
 
-	mergedAudioPath, updatedTracks, err := audio.ProcessAndMergeWithStream(ctx, tracks, tempDir, cfg.Normalize, cfg.Crossfade, runner, audioStream, onNormProgress, onMergeProgress)
+	mergedAudioPath, updatedTracks, err := audio.ProcessAndMergeWithStream(ctx, tracks, tempDir, cfg.Normalize, cfg.Crossfade, render.CommandFunc(ex), audioStream, onNormProgress, onMergeProgress)
 	if err != nil {
 		return err
 	}
@@ -277,7 +279,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		resolved, err := plan.ResolveSegments(ctx, tracksForSegs, ResolveSegmentsOptions{
 			TempDir:   tempDir,
 			ArtProbed: artProbed,
-			Runner:    runner,
+			Executor:  ex,
 		})
 		if err != nil {
 			return err
@@ -292,7 +294,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 				if len(tracks) > 0 {
 					audioForBG = tracks[0].Path
 				}
-				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, runner)
+				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, ex, plan.LegacyFFmpegFallback)
 				if animErr != nil {
 					return fmt.Errorf("animate Background Visual: %w", animErr)
 				}
@@ -322,10 +324,6 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 	}
 
 	emitStep(sink, 5, 5, bounds.step5Start, math.Max(0, est.VideoSec), est.PointSec, fmt.Sprintf("Rendering Mix video to %s...", cfg.Out))
-	var renderStream render.StreamRunner
-	if streamRunner != nil {
-		renderStream = render.StreamRunner(streamRunner)
-	}
 	renderStart := time.Now()
 	tracker.mixDuration = sched.TotalDuration
 	tracker.renderStart = renderStart
@@ -361,11 +359,6 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		}
 	}
 
-	var pipeRunner render.FramePipeRunner
-	if isExecRunners(runner, streamRunner) {
-		pipeRunner = render.ExecFramePipeRunner
-	}
-
 	var fontsDir string
 	needsFonts := cfg.OverlayTitles
 	if cfg.Segmented && !needsFonts {
@@ -392,20 +385,19 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 			Segments: segments,
 		})
 		if err := render.RenderSegmented(ctx, render.SegmentedRenderOptions{
-			Layer0:          layer0,
-			Segments:        segments,
-			MergedAudioPath: mergedAudioPath,
-			TempDir:         tempDir,
-			FontsDir:        fontsDir,
-			OutPath:         cfg.Out,
-			Transition:      transition,
-			TotalDuration:   sched.TotalDuration,
-			GOOS:            runtime.GOOS,
-			Encoder:         encPtr,
-			Runner:          runner,
-			StreamRunner:    renderStream,
-			PipeRunner:      pipeRunner,
-			OnProgress:      onRenderProgress,
+			Layer0:               layer0,
+			Segments:             segments,
+			MergedAudioPath:      mergedAudioPath,
+			TempDir:              tempDir,
+			FontsDir:             fontsDir,
+			OutPath:              cfg.Out,
+			Transition:           transition,
+			TotalDuration:        sched.TotalDuration,
+			GOOS:                 runtime.GOOS,
+			Encoder:              encPtr,
+			Executor:             ex,
+			LegacyFFmpegFallback: plan.LegacyFFmpegFallback,
+			OnProgress:           onRenderProgress,
 		}); err != nil {
 			return err
 		}
@@ -413,23 +405,22 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 		renderLabel = "Segmented (Option A)"
 	} else {
 		pathKind, err := render.RenderWithOptions(ctx, render.RenderOptions{
-			BGPath:          cfg.BG,
-			BGDurationSec:   bgDurationSec,
-			MergedAudioPath: mergedAudioPath,
-			ASSPath:         assPath,
-			FontsDir:        fontsDir,
-			TempDir:         tempDir,
-			OutPath:         cfg.Out,
-			OverlayTitles:   cfg.OverlayTitles,
-			TotalDuration:   sched.TotalDuration,
-			GOOS:            runtime.GOOS,
-			Visualizer:      cfg.VisualizerConfig(),
-			Encoder:         encPtr,
-			NormWeight:      est.Weights.PathANormSub,
-			Runner:          runner,
-			StreamRunner:    renderStream,
-			PipeRunner:      pipeRunner,
-			OnProgress:      onRenderProgress,
+			BGPath:               cfg.BG,
+			BGDurationSec:        bgDurationSec,
+			MergedAudioPath:      mergedAudioPath,
+			ASSPath:              assPath,
+			FontsDir:             fontsDir,
+			TempDir:              tempDir,
+			OutPath:              cfg.Out,
+			OverlayTitles:        cfg.OverlayTitles,
+			TotalDuration:        sched.TotalDuration,
+			GOOS:                 runtime.GOOS,
+			Visualizer:           cfg.VisualizerConfig(),
+			Encoder:              encPtr,
+			NormWeight:           est.Weights.PathANormSub,
+			Executor:             ex,
+			LegacyFFmpegFallback: plan.LegacyFFmpegFallback,
+			OnProgress:           onRenderProgress,
 		})
 		if err != nil {
 			return err

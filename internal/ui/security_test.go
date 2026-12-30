@@ -31,7 +31,7 @@ func TestSecurityOSRootConfinement(t *testing.T) {
 			Host:         "127.0.0.1",
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -92,7 +92,7 @@ func TestSecurityOSRootConfinement(t *testing.T) {
 			Host:         "127.0.0.1",
 			WorkspaceDir: ws,
 			LookPath:     okLookPath,
-			Runner:       stubPipelineRunner(t, nil),
+			Executor:     stubPipelineRunner(t, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +191,7 @@ func TestResolveRenderOutputTarget(t *testing.T) {
 		Host:         "127.0.0.1",
 		WorkspaceDir: ws,
 		LookPath:     okLookPath,
-		Runner:       stubPipelineRunner(t, nil),
+		Executor:     stubPipelineRunner(t, nil),
 	})
 	if err != nil {
 		t.Fatal(err)

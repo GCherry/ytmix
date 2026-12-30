@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -276,11 +277,12 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 			return nil, nil
 		}
 
+		ex := &render.FakeMediaExecutor{RunFunc: runner}
 		var events []TelemetryEvent
 		sink := func(ev TelemetryEvent) {
 			events = append(events, ev)
 		}
-		if err := Run(context.Background(), MixPlan{Config: cfg}, sink, okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, sink, okLookPath, ex); err != nil {
 			t.Fatalf("Run Path A error: %v", err)
 		}
 
@@ -374,7 +376,7 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("Run Path B error: %v", err)
 		}
 		if len(renderArgs) == 0 {
@@ -419,8 +421,9 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 			return nil
 		}
 
+		ex := &render.FakeMediaExecutor{RunFunc: runner, StreamFunc: streamRunner}
 		var events []TelemetryEvent
-		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, ex); err != nil {
 			t.Fatalf("Run Path C error: %v", err)
 		}
 		joined := strings.Join(lastStreamArgs, " ")
@@ -470,16 +473,18 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			t.Fatal("runner should not be invoked when context is cancelled")
-			return nil, nil
+		ex := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				t.Fatal("executor should not be invoked when context is cancelled")
+				return nil, nil
+			},
 		}
-		if err := Run(ctx, MixPlan{Config: cfg}, nil, okLookPath, runner, nil); !errors.Is(err, context.Canceled) {
+		if err := Run(ctx, MixPlan{Config: cfg}, nil, okLookPath, ex); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got: %v", err)
 		}
 	})
 
-	t.Run("Path D omitted --bg wires DimTitles ASS, VisualizerConfig, and filter preflight", func(t *testing.T) {
+	t.Run("Path D omitted --bg runs Pure-Go PipeFrames and ExtractPCM with DimTitles ASS by default", func(t *testing.T) {
 		workDir, audioDir, _ := setupStubMixWorkspace(t, "unused.png")
 		tsPath := filepath.Join(workDir, "timestamps_d.txt")
 		cfg := Config{
@@ -496,21 +501,17 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 		}
 
 		var capturedASS string
-		var renderArgs []string
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
-			}
-			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "-filters") {
-				return []byte(" .. showwaves A->V Wave\n TS gblur V->V Blur\n .. scale V->V Scale\n .. color |->V Color\n"), nil
-			}
-			if strings.Contains(joined, "-filter_complex") {
-				renderArgs = args
+		ex := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
+				}
+				return nil, nil
+			},
+			PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
 				for _, a := range args {
 					if _, after, ok := strings.Cut(a, "subtitles='"); ok {
-						rest := after
-						if before, _, ok := strings.Cut(rest, "'"); ok {
+						if before, _, ok := strings.Cut(after, "'"); ok {
 							assPath := strings.ReplaceAll(before, `\:`, `:`)
 							assPath = strings.ReplaceAll(assPath, `\'`, `'`)
 							data, err := os.ReadFile(assPath)
@@ -521,54 +522,177 @@ func TestRunPipelineSteps1To5(t *testing.T) {
 						}
 					}
 				}
-			}
-			return nil, nil
+				return writeFrames(ctx, io.Discard)
+			},
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
-			t.Fatalf("Run Path D error: %v", err)
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, ex); err != nil {
+			t.Fatalf("Run Path D Pure-Go error: %v", err)
 		}
-		if len(renderArgs) == 0 {
-			t.Fatal("expected Path D render command with -filter_complex")
+		pipeCalls := ex.CallsFor("PipeFrames")
+		if len(pipeCalls) != 1 {
+			t.Fatalf("expected 1 PipeFrames call for Pure-Go Path D, got %d", len(pipeCalls))
+		}
+		if pipeCalls[0].FrameBytes <= 0 {
+			t.Fatalf("expected PipeFrames to stream positive FrameBytes, got %d", pipeCalls[0].FrameBytes)
+		}
+		joinedPipe := strings.Join(pipeCalls[0].Args, " ")
+		if !strings.Contains(joinedPipe, "-f rawvideo") || !strings.Contains(joinedPipe, "pipe:0") {
+			t.Fatalf("expected rawvideo pipe:0 args, got: %s", joinedPipe)
+		}
+		if pcmCalls := ex.CallsFor("ExtractPCM"); len(pcmCalls) != 1 {
+			t.Fatalf("expected 1 ExtractPCM call for Pure-Go Path D, got %d", len(pcmCalls))
 		}
 		if !strings.Contains(capturedASS, "&H789EB2AF") || !strings.Contains(capturedASS, "&H90000000") {
 			t.Fatalf("expected dimmed ASS style, got:\n%s", capturedASS)
-		}
-		joinedRender := strings.Join(renderArgs, " ")
-		if !strings.Contains(joinedRender, "colorchannelmixer=rr=0.45:gg=0.45:bb=0.45") || !strings.Contains(joinedRender, "gblur=sigma=18") {
-			t.Fatalf("unexpected Path D render args: %s", joinedRender)
 		}
 		if !strings.Contains(stdout.String(), "Path D") {
 			t.Fatalf("expected Path D in stdout:\n%s", stdout.String())
 		}
 	})
 
-	t.Run("Path D fails upfront before ffprobe when required FFmpeg filter is missing", func(t *testing.T) {
+	t.Run("Path D 3dscope succeeds without a3dscope while black fails upfront when color is missing", func(t *testing.T) {
 		workDir, audioDir, _ := setupStubMixWorkspace(t, "unused.png")
-		cfg := Config{
+		ex3D := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return nil, nil
+			},
+		}
+		cfg3D := Config{
 			AudioDir:   audioDir,
 			Out:        filepath.Join(workDir, "out_3d.mp4"),
 			Timestamps: filepath.Join(workDir, "timestamps_3d.txt"),
 			Visualizer: "3dscope",
 		}
-		var probedTrack atomic.Bool
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				probedTrack.Store(true)
-				return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
-			}
-			if strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte(" .. showfreqs A->V Freqs\n"), nil
-			}
-			return nil, nil
+		if err := Run(context.Background(), MixPlan{Config: cfg3D}, nil, okLookPath, ex3D); err != nil {
+			t.Fatalf("expected Pure-Go 3dscope to succeed without a3dscope, got: %v", err)
 		}
-		err := Run(context.Background(), MixPlan{Config: cfg}, nil, okLookPath, runner, nil)
-		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
-			t.Fatalf("expected missing a3dscope error, got: %v", err)
+		if len(ex3D.CallsFor("PipeFrames")) != 1 || len(ex3D.CallsFor("ExtractPCM")) != 1 {
+			t.Fatalf("expected Pure-Go 3dscope to invoke PipeFrames and ExtractPCM, got calls=%+v", ex3D.Calls())
+		}
+
+		var probedTrack atomic.Bool
+		exBlack := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					probedTrack.Store(true)
+					return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return nil, nil
+			},
+		}
+		cfgBlack := Config{
+			AudioDir:   audioDir,
+			Out:        filepath.Join(workDir, "out_black.mp4"),
+			Timestamps: filepath.Join(workDir, "timestamps_black.txt"),
+			Visualizer: "black",
+		}
+		err := Run(context.Background(), MixPlan{Config: cfgBlack}, nil, okLookPath, exBlack)
+		if err == nil || !strings.Contains(err.Error(), "color") {
+			t.Fatalf("expected missing color filter error for black preset, got: %v", err)
 		}
 		if probedTrack.Load() {
-			t.Fatal("expected missing visualizer filter check to fail upfront before probing tracks")
+			t.Fatal("expected missing color filter check to fail upfront before probing tracks")
+		}
+	})
+
+	t.Run("Path D LegacyFFmpegFallback uses legacy filtergraph and enforces legacy filter preflight", func(t *testing.T) {
+		workDir, audioDir, _ := setupStubMixWorkspace(t, "unused.png")
+		cfgEmber := Config{
+			AudioDir:             audioDir,
+			Out:                  filepath.Join(workDir, "out_d_legacy.mp4"),
+			Timestamps:           filepath.Join(workDir, "timestamps_d_legacy.txt"),
+			OverlayTitles:        true,
+			DimTitles:            true,
+			Visualizer:           "ember",
+			VisualizerTheme:      "oled-ember",
+			VisualizerGlow:       true,
+			VisualizerBrightness: 45,
+			FadeToBlack:          15 * time.Minute,
+		}
+		var capturedASS string
+		var renderArgs []string
+		exLegacy := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
+				}
+				joined := strings.Join(args, " ")
+				if strings.Contains(joined, "-filters") {
+					return []byte(" .. showwaves A->V Wave\n TS gblur V->V Blur\n .. scale V->V Scale\n .. color |->V Color\n"), nil
+				}
+				if strings.Contains(joined, "-filter_complex") {
+					renderArgs = args
+					for _, a := range args {
+						if _, after, ok := strings.Cut(a, "subtitles='"); ok {
+							if before, _, ok := strings.Cut(after, "'"); ok {
+								assPath := strings.ReplaceAll(before, `\:`, `:`)
+								assPath = strings.ReplaceAll(assPath, `\'`, `'`)
+								data, err := os.ReadFile(assPath)
+								if err != nil {
+									t.Fatalf("read titles.ass at %q: %v", assPath, err)
+								}
+								capturedASS = string(data)
+							}
+						}
+					}
+				}
+				return nil, nil
+			},
+		}
+		if err := Run(context.Background(), MixPlan{Config: cfgEmber, LegacyFFmpegFallback: true}, nil, okLookPath, exLegacy); err != nil {
+			t.Fatalf("Run legacy Path D ember error: %v", err)
+		}
+		if len(renderArgs) == 0 {
+			t.Fatal("expected legacy Path D render command with -filter_complex")
+		}
+		if !strings.Contains(capturedASS, "&H789EB2AF") || !strings.Contains(capturedASS, "&H90000000") {
+			t.Fatalf("expected dimmed ASS style, got:\n%s", capturedASS)
+		}
+		joinedRender := strings.Join(renderArgs, " ")
+		if !strings.Contains(joinedRender, "colorchannelmixer=rr=0.45:gg=0.45:bb=0.45") || !strings.Contains(joinedRender, "gblur=sigma=18") {
+			t.Fatalf("unexpected legacy Path D render args: %s", joinedRender)
+		}
+		if len(exLegacy.CallsFor("PipeFrames")) != 0 {
+			t.Fatalf("expected no PipeFrames calls in LegacyFFmpegFallback mode")
+		}
+
+		// Missing a3dscope rejects upfront when LegacyFFmpegFallback is explicitly enabled.
+		var probedTrack atomic.Bool
+		exMissing := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					probedTrack.Store(true)
+					return []byte(`{"format":{"duration":"4.000000","tags":{}}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return nil, nil
+			},
+		}
+		cfg3D := Config{
+			AudioDir:   audioDir,
+			Out:        filepath.Join(workDir, "out_3d_legacy.mp4"),
+			Timestamps: filepath.Join(workDir, "timestamps_3d_legacy.txt"),
+			Visualizer: "3dscope",
+		}
+		err := Run(context.Background(), MixPlan{Config: cfg3D, LegacyFFmpegFallback: true}, nil, okLookPath, exMissing)
+		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
+			t.Fatalf("expected missing a3dscope error under LegacyFFmpegFallback, got: %v", err)
+		}
+		if probedTrack.Load() {
+			t.Fatal("expected legacy missing filter check to fail upfront before probing tracks")
 		}
 	})
 }
@@ -783,7 +907,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, NewCLITelemetry(&stdout, false), okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("RunWithTracks error: %v", err)
 		}
 
@@ -823,10 +947,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 				DisplayTitle: "   ",
 			},
 		}
-		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return nil, nil
-		}
-		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, &render.FakeMediaExecutor{}); err != nil {
 			t.Fatalf("RunWithTracks error: %v", err)
 		}
 		tsBytes, err := os.ReadFile(tsPath)
@@ -841,9 +962,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 	t.Run("RunWithTracks rejects empty Track slice", func(t *testing.T) {
 		workDir, _, bgPath := setupStubMixWorkspace(t, "cover.png")
 		cfg := Config{BG: bgPath, Out: filepath.Join(workDir, "out.mp4"), Timestamps: filepath.Join(workDir, "ts.txt")}
-		err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, nil, nil, okLookPath, func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return nil, nil
-		}, nil)
+		err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, nil, nil, okLookPath, &render.FakeMediaExecutor{})
 		if err == nil {
 			t.Fatal("expected error for empty track slice")
 		}
@@ -874,7 +993,7 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			return nil, nil
 		}
 
-		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner)
+		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, &render.FakeMediaExecutor{RunFunc: runner})
 		if err != nil {
 			t.Fatalf("EstimateConfig error: %v", err)
 		}
@@ -902,7 +1021,8 @@ func TestProbeTrackFilesAndRunWithTracks(t *testing.T) {
 			}
 			return nil
 		}
-		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, streamRunner); err != nil {
+		ex := &render.FakeMediaExecutor{RunFunc: runner, StreamFunc: streamRunner}
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, ex); err != nil {
 			t.Fatalf("RunWithTracks long Path A error: %v", err)
 		}
 
@@ -1125,7 +1245,8 @@ func TestResolveAndPrepareOutputTargets(t *testing.T) {
 			Out:        workDir,
 			Timestamps: filepath.Join(workDir, "ts.txt"),
 		}
-		if err := Run(context.Background(), MixPlan{Config: badCfg}, nil, okLookPath, runner, nil); err == nil {
+		ex := &render.FakeMediaExecutor{RunFunc: runner}
+		if err := Run(context.Background(), MixPlan{Config: badCfg}, nil, okLookPath, ex); err == nil {
 			t.Fatal("expected upfront error for directory --out")
 		}
 		if probeCalled.Load() {
@@ -1141,7 +1262,7 @@ func TestResolveAndPrepareOutputTargets(t *testing.T) {
 			Timestamps: "chapters.txt",
 		}
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), MixPlan{Config: goodCfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: goodCfg}, NewCLITelemetry(&stdout, false), okLookPath, ex); err != nil {
 			t.Fatalf("Run with OutDir error: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(outDir, "chapters.txt")); err != nil {
@@ -1150,7 +1271,7 @@ func TestResolveAndPrepareOutputTargets(t *testing.T) {
 	})
 }
 
-func TestExecStreamRunner(t *testing.T) {
+func TestDefaultMediaExecutorStream(t *testing.T) {
 	if os.Getenv("YTMIX_TEST_STREAM_HELPER") == "1" {
 		if os.Getenv("YTMIX_TEST_STREAM_FAIL") == "1" {
 			_, _ = os.Stderr.WriteString("simulated ffmpeg error\n")
@@ -1169,11 +1290,11 @@ func TestExecStreamRunner(t *testing.T) {
 		t.Setenv("YTMIX_TEST_STREAM_HELPER", "1")
 		t.Setenv("YTMIX_TEST_STREAM_FAIL", "0")
 		var lines []string
-		err := ExecStreamRunner(context.Background(), func(line string) {
+		err := DefaultMediaExecutor.Stream(context.Background(), func(line string) {
 			lines = append(lines, line)
-		}, exe, "-test.run=^TestExecStreamRunner$")
+		}, exe, "-test.run=^TestDefaultMediaExecutorStream$")
 		if err != nil {
-			t.Fatalf("ExecStreamRunner error: %v", err)
+			t.Fatalf("DefaultMediaExecutor.Stream error: %v", err)
 		}
 		want := []string{"out_time_us=1000000", "progress=continue", "out_time_us=2000000", "progress=end"}
 		if !reflect.DeepEqual(lines, want) {
@@ -1184,7 +1305,7 @@ func TestExecStreamRunner(t *testing.T) {
 	t.Run("captures stderr when subprocess exits non-zero", func(t *testing.T) {
 		t.Setenv("YTMIX_TEST_STREAM_HELPER", "1")
 		t.Setenv("YTMIX_TEST_STREAM_FAIL", "1")
-		err := ExecStreamRunner(context.Background(), nil, exe, "-test.run=^TestExecStreamRunner$")
+		err := DefaultMediaExecutor.Stream(context.Background(), nil, exe, "-test.run=^TestDefaultMediaExecutorStream$")
 		if err == nil || !strings.Contains(err.Error(), "simulated ffmpeg error") {
 			t.Fatalf("expected stderr in error, got: %v", err)
 		}
@@ -1442,7 +1563,7 @@ func TestResolveTrackSegments(t *testing.T) {
 			},
 		}
 
-		layer0, segs, err := ResolveTrackSegments(context.Background(), cfg, tracks, tempDir, runner)
+		layer0, segs, err := ResolveTrackSegments(context.Background(), cfg, tracks, tempDir, &render.FakeMediaExecutor{RunFunc: runner})
 		if err != nil {
 			t.Fatalf("ResolveTrackSegments error: %v", err)
 		}
@@ -1547,6 +1668,45 @@ func TestResolveTrackSegments(t *testing.T) {
 			t.Fatalf("expected unknown track error, got: %v", err)
 		}
 	})
+
+	t.Run("BeatReactive detects Track BPM through FakeMediaExecutor ExtractPCM", func(t *testing.T) {
+		tmp := t.TempDir()
+		mp3Path := filepath.Join(tmp, "01 - Beat.mp3")
+		if err := os.WriteFile(mp3Path, []byte("mp3"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		pcm := render.SynthesizeBeatPCM(120, 8.0)
+		ex := &render.FakeMediaExecutor{
+			ExtractPCMFunc: func(_ context.Context, _ string, _, _ float64) (io.ReadCloser, func() error, error) {
+				return io.NopCloser(bytes.NewReader(pcm)), func() error { return nil }, nil
+			},
+		}
+		plan := MixPlan{
+			Config: Config{
+				TrackMedia:   "auto",
+				BeatReactive: true,
+			},
+		}
+		resolved, err := plan.ResolveSegments(context.Background(), []Track{
+			{Path: mp3Path, FileName: "01 - Beat.mp3", Duration: 12.0, DisplayTitle: "Beat"},
+		}, ResolveSegmentsOptions{
+			TempDir:   tmp,
+			ArtProbed: true,
+			Executor:  ex,
+		})
+		if err != nil {
+			t.Fatalf("ResolveSegments(BeatReactive) error: %v", err)
+		}
+		if len(ex.CallsFor("ExtractPCM")) == 0 {
+			t.Fatal("expected BeatReactive ResolveSegments to call ExtractPCM")
+		}
+		if resolved.Layer0.TrackBPM < 115 || resolved.Layer0.TrackBPM > 125 {
+			t.Fatalf("Layer0.TrackBPM = %.2f, want ~120 (115..125)", resolved.Layer0.TrackBPM)
+		}
+		if resolved.Segments[0].TrackBPM < 115 || resolved.Segments[0].TrackBPM > 125 {
+			t.Fatalf("Segments[0].TrackBPM = %.2f, want ~120 (115..125)", resolved.Segments[0].TrackBPM)
+		}
+	})
 }
 
 func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
@@ -1620,6 +1780,18 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 			}
 			return nil, nil
 		}
+		ex := &render.FakeMediaExecutor{
+			RunFunc: runner,
+			PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+				mu.Lock()
+				ffmpegCmds = append(ffmpegCmds, args)
+				if strings.Contains(strings.Join(args, " "), "fade=t=") {
+					sawDipFade = true
+				}
+				mu.Unlock()
+				return writeFrames(ctx, io.Discard)
+			},
+		}
 
 		cfg := Config{
 			BG:              "",
@@ -1632,7 +1804,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 			TrackTransition: "dip",
 		}
 
-		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, runner)
+		est, err := EstimateConfig(context.Background(), MixPlan{Config: cfg}, tracks, nil, okLookPath, ex)
 		if err != nil {
 			t.Fatalf("EstimateConfig segmented error: %v", err)
 		}
@@ -1641,7 +1813,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 		}
 
 		var events []TelemetryEvent
-		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
+		if err := RunWithTracks(context.Background(), MixPlan{Config: cfg}, tracks, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, ex); err != nil {
 			t.Fatalf("RunWithTracks segmented error: %v", err)
 		}
 
@@ -1689,7 +1861,7 @@ func TestSegmentedEstimateAndRunWithTracks(t *testing.T) {
 			return nil, nil
 		}
 		var events []TelemetryEvent
-		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, func(ev TelemetryEvent) { events = append(events, ev) }, okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("Run TrackMedia=off error: %v", err)
 		}
 		if sawSegConcat {

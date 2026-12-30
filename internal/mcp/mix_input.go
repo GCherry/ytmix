@@ -287,7 +287,7 @@ func buildMixPlanInput(
 type resolveMixTracksOptions struct {
 	RequirePath bool
 	LookPath    func(string) (string, error)
-	Runner      CommandRunner
+	Executor    mixer.MediaExecutor
 	HasFFprobe  bool
 }
 
@@ -304,7 +304,7 @@ func resolveMixTracks(ctx context.Context, in mixArgs, opts resolveMixTracksOpti
 		if opts.LookPath != nil && !opts.HasFFprobe {
 			return nil, errors.New(`required binary "ffprobe" not found on PATH`)
 		}
-		return probe.ProbeTracks(ctx, audioDir, in.Shuffle, nil, opts.Runner)
+		return probe.ProbeTracks(ctx, audioDir, in.Shuffle, nil, render.CommandFunc(opts.Executor))
 	}
 
 	tracks := make([]probe.Track, len(in.Tracks))
@@ -378,14 +378,14 @@ func resolveMixTracks(ctx context.Context, in mixArgs, opts resolveMixTracksOpti
 		if opts.LookPath != nil && !opts.HasFFprobe {
 			return nil, errors.New(`required binary "ffprobe" not found on PATH`)
 		}
-		if opts.Runner == nil {
-			return nil, errors.New("ffprobe runner is required when explicit tracks omit durationSec")
+		if opts.Executor == nil {
+			return nil, errors.New("ffprobe media executor is required when explicit tracks omit durationSec")
 		}
 		namedFiles := make([]probe.NamedTrackFile, len(pending))
 		for i, p := range pending {
 			namedFiles[i] = p.namedTrackInput
 		}
-		probed, err := probe.ProbeNamedTrackFiles(ctx, namedFiles, opts.Runner)
+		probed, err := probe.ProbeNamedTrackFiles(ctx, namedFiles, render.CommandFunc(opts.Executor))
 		if err != nil {
 			return nil, err
 		}

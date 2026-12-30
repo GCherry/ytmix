@@ -38,9 +38,6 @@ var filterPathEscaper = strings.NewReplacer(
 	`'`, `\'`,
 )
 
-// StreamRunner executes an external command and delivers each stdout line to onStdoutLine.
-type StreamRunner func(ctx context.Context, onStdoutLine func(string), name string, args ...string) error
-
 // ProgressUpdate reports normalized Step 5 rendering progress in [0.0, 1.0].
 type ProgressUpdate struct {
 	Substage   string
@@ -206,8 +203,8 @@ type EncoderInfo struct {
 	Args []string
 }
 
-func probeEncoderArgs(ctx context.Context, runner func(ctx context.Context, name string, args ...string) ([]byte, error), extraArgs ...string) bool {
-	if runner == nil || ctx.Err() != nil {
+func probeEncoderArgs(ctx context.Context, ex MediaExecutor, extraArgs ...string) bool {
+	if ex == nil || ctx.Err() != nil {
 		return false
 	}
 	args := []string{
@@ -217,27 +214,27 @@ func probeEncoderArgs(ctx context.Context, runner func(ctx context.Context, name
 	}
 	args = append(args, extraArgs...)
 	args = append(args, "-f", "null", "-")
-	_, err := runner(ctx, "ffmpeg", args...)
+	_, err := ex.Run(ctx, "ffmpeg", args...)
 	return err == nil
 }
 
 // DetectEncoder probes hardware H.264 encoder usability via a 1-frame null encode
 // and returns structured encoder metadata with libx264 software fallback.
-func DetectEncoder(ctx context.Context, goos string, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) EncoderInfo {
+func DetectEncoder(ctx context.Context, goos string, ex MediaExecutor) EncoderInfo {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	switch goos {
 	case "darwin":
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox") {
+		if probeEncoderArgs(ctx, ex, "-c:v", "h264_videotoolbox") {
 			return EncoderInfo{
 				Name: "h264_videotoolbox",
 				Args: []string{"-c:v", "h264_videotoolbox", "-b:v", "6000k"},
 			}
 		}
 	case "windows", "linux":
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_nvenc") {
+		if probeEncoderArgs(ctx, ex, "-c:v", "h264_nvenc") {
 			return EncoderInfo{
 				Name: "h264_nvenc",
 				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"},
@@ -252,8 +249,8 @@ func DetectEncoder(ctx context.Context, goos string, runner func(ctx context.Con
 
 // DetectEncoderArgs probes hardware H.264 encoder usability via a 1-frame null encode
 // and falls back to libx264 software encoding when hardware acceleration is unavailable.
-func DetectEncoderArgs(ctx context.Context, goos string, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) []string {
-	return DetectEncoder(ctx, goos, runner).Args
+func DetectEncoderArgs(ctx context.Context, goos string, ex MediaExecutor) []string {
+	return DetectEncoder(ctx, goos, ex).Args
 }
 
 func videoToolboxFallbackBitrate(resolution string) string {
@@ -270,27 +267,27 @@ func videoToolboxFallbackBitrate(resolution string) string {
 // DetectPathDEncoder probes hardware H.264 encoder usability with high-quality Path D settings
 // (Apple Silicon VideoToolbox constant quality -q:v 80 with resolution-scaled bitrate fallback for Intel Macs,
 // NVENC -rc vbr -cq 18 -b:v 0, and libx264 -preset fast -crf 18 -profile:v high fallback).
-func DetectPathDEncoder(ctx context.Context, goos, resolution string, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) EncoderInfo {
+func DetectPathDEncoder(ctx context.Context, goos, resolution string, ex MediaExecutor) EncoderInfo {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	switch goos {
 	case "darwin":
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high") {
+		if probeEncoderArgs(ctx, ex, "-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high") {
 			return EncoderInfo{
 				Name: "h264_videotoolbox",
 				Args: []string{"-c:v", "h264_videotoolbox", "-q:v", "80", "-profile:v", "high"},
 			}
 		}
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_videotoolbox") {
+		if probeEncoderArgs(ctx, ex, "-c:v", "h264_videotoolbox") {
 			return EncoderInfo{
 				Name: "h264_videotoolbox",
 				Args: []string{"-c:v", "h264_videotoolbox", "-b:v", videoToolboxFallbackBitrate(resolution), "-profile:v", "high"},
 			}
 		}
 	case "windows", "linux":
-		if probeEncoderArgs(ctx, runner, "-c:v", "h264_nvenc") {
+		if probeEncoderArgs(ctx, ex, "-c:v", "h264_nvenc") {
 			return EncoderInfo{
 				Name: "h264_nvenc",
 				Args: []string{"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "18", "-b:v", "0"},
@@ -415,16 +412,11 @@ func runFFmpegRender(
 	targetDuration float64,
 	minFrac float64,
 	maxFrac float64,
-	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
-	streamRunner StreamRunner,
+	ex MediaExecutor,
 	onProgress ProgressFunc,
 ) error {
-	if streamRunner == nil {
-		if runner == nil {
-			return errors.New("render command runner is nil")
-		}
-		_, err := runner(ctx, "ffmpeg", args...)
-		return err
+	if ex == nil {
+		return errors.New("render media executor is nil")
 	}
 
 	progressArgs := make([]string, 0, len(args)+2)
@@ -433,7 +425,7 @@ func runFFmpegRender(
 
 	var sample ProgressSample
 	span := maxFrac - minFrac
-	return streamRunner(ctx, func(line string) {
+	return ex.Stream(ctx, func(line string) {
 		if !ParseProgressLine(line, &sample) || onProgress == nil {
 			return
 		}
@@ -458,24 +450,22 @@ func runFFmpegRender(
 
 // RenderOptions configures Step 5 FFmpeg Mix rendering across Paths A, B, C, and D.
 type RenderOptions struct {
-	BGPath          string
-	BGDurationSec   float64
-	MergedAudioPath string
-	ASSPath         string
-	FontsDir        string
-	TempDir         string
-	OutPath         string
-	OverlayTitles   bool
-	TotalDuration   float64
-	GOOS            string
-	Visualizer      VisualizerConfig
-	Encoder         *EncoderInfo
-	NormWeight      float64
-	Runner          func(ctx context.Context, name string, args ...string) ([]byte, error)
-	StreamRunner    StreamRunner
-	PipeRunner      FramePipeRunner
-	PCMExtractor    PCMExtractor
-	OnProgress      ProgressFunc
+	BGPath               string
+	BGDurationSec        float64
+	MergedAudioPath      string
+	ASSPath              string
+	FontsDir             string
+	TempDir              string
+	OutPath              string
+	OverlayTitles        bool
+	TotalDuration        float64
+	GOOS                 string
+	Visualizer           VisualizerConfig
+	Encoder              *EncoderInfo
+	NormWeight           float64
+	Executor             MediaExecutor
+	LegacyFFmpegFallback bool
+	OnProgress           ProgressFunc
 }
 
 func resolveEncoderArgs(
@@ -484,15 +474,15 @@ func resolveEncoderArgs(
 	goos string,
 	resolution string,
 	pathD bool,
-	runner func(ctx context.Context, name string, args ...string) ([]byte, error),
+	ex MediaExecutor,
 ) []string {
 	if override != nil && len(override.Args) > 0 {
 		return override.Args
 	}
 	if pathD {
-		return DetectPathDEncoder(ctx, goos, resolution, runner).Args
+		return DetectPathDEncoder(ctx, goos, resolution, ex).Args
 	}
-	return DetectEncoder(ctx, goos, runner).Args
+	return DetectEncoder(ctx, goos, ex).Args
 }
 
 // RenderWithOptions selects the Rendering Path and executes FFmpeg using explicit Visualizer options for Path D.
@@ -527,19 +517,19 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 			normWeight = opts.NormWeight
 		}
 		normLoopPath := filepath.Join(opts.TempDir, "norm_loop.mp4")
-		if err := runFFmpegRender(ctx, "norm_loop", BuildPathANormalizeArgs(opts.BGPath, normLoopPath), bgDuration, 0, normWeight, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		if err := runFFmpegRender(ctx, "norm_loop", BuildPathANormalizeArgs(opts.BGPath, normLoopPath), bgDuration, 0, normWeight, opts.Executor, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("normalize background loop (%s): %w", PathA, err)
 		}
-		if err := runFFmpegRender(ctx, "mux", BuildPathAMuxArgs(normLoopPath, opts.MergedAudioPath, opts.OutPath), opts.TotalDuration, normWeight, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		if err := runFFmpegRender(ctx, "mux", BuildPathAMuxArgs(normLoopPath, opts.MergedAudioPath, opts.OutPath), opts.TotalDuration, normWeight, 1.0, opts.Executor, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("mux background loop (%s): %w", PathA, err)
 		}
 	case PathB:
-		encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, "", false, opts.Runner)
-		if err := runFFmpegRender(ctx, "render", BuildPathBArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, encoderArgs), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, "", false, opts.Executor)
+		if err := runFFmpegRender(ctx, "render", BuildPathBArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, encoderArgs), opts.TotalDuration, 0, 1.0, opts.Executor, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("render overlay loop (%s): %w", PathB, err)
 		}
 	case PathC:
-		if err := runFFmpegRender(ctx, "render", BuildPathCArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, opts.OverlayTitles), opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+		if err := runFFmpegRender(ctx, "render", BuildPathCArgsWithFonts(opts.BGPath, opts.MergedAudioPath, opts.ASSPath, opts.FontsDir, opts.OutPath, opts.OverlayTitles), opts.TotalDuration, 0, 1.0, opts.Executor, opts.OnProgress); err != nil {
 			return "", fmt.Errorf("render still image (%s): %w", PathC, err)
 		}
 	case PathD:
@@ -552,29 +542,29 @@ func RenderWithOptions(ctx context.Context, opts RenderOptions) (Path, error) {
 		}
 		if vizCfg.Preset == "black" {
 			args := BuildPathDBlackArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg)
-			if err := runFFmpegRender(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+			if err := runFFmpegRender(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Executor, opts.OnProgress); err != nil {
 				return "", fmt.Errorf("render blackout screen (%s): %w", PathD, err)
 			}
-		} else if opts.PipeRunner != nil {
-			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Runner)
+		} else if !opts.LegacyFFmpegFallback {
+			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Executor)
 			args, err := BuildPathDRawVideoArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoderArgs)
 			if err != nil {
 				return "", err
 			}
 			res := resolveResolutionOrDefault(vizCfg.Resolution)
 			writeFrames := func(pctx context.Context, w io.Writer) error {
-				return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, 0, opts.TotalDuration, vizCfg, res.Width, res.Height, 30, opts.PCMExtractor)
+				return streamAudioToVisualizerPipe(pctx, w, opts.MergedAudioPath, 0, opts.TotalDuration, vizCfg, res.Width, res.Height, 30, opts.Executor)
 			}
-			if err := runFFmpegFramePipe(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.PipeRunner, opts.OnProgress, writeFrames); err != nil {
+			if err := runFFmpegFramePipe(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Executor, opts.OnProgress, writeFrames); err != nil {
 				return "", fmt.Errorf("render auto visualizer %q (%s): %w", vizCfg.Preset, PathD, err)
 			}
 		} else {
-			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Runner)
+			encoderArgs := resolveEncoderArgs(ctx, opts.Encoder, opts.GOOS, vizCfg.Resolution, true, opts.Executor)
 			args, err := BuildPathDArgs(opts.MergedAudioPath, opts.ASSPath, opts.OutPath, opts.OverlayTitles, opts.TotalDuration, vizCfg, encoderArgs)
 			if err != nil {
 				return "", err
 			}
-			if err := runFFmpegRender(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Runner, opts.StreamRunner, opts.OnProgress); err != nil {
+			if err := runFFmpegRender(ctx, "render", args, opts.TotalDuration, 0, 1.0, opts.Executor, opts.OnProgress); err != nil {
 				return "", fmt.Errorf("render auto visualizer %q (%s): %w", vizCfg.Preset, PathD, err)
 			}
 		}

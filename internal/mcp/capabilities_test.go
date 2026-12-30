@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/render"
 )
 
 func TestGetCapabilities(t *testing.T) {
@@ -26,86 +29,95 @@ func TestGetCapabilities(t *testing.T) {
 `)
 
 	tests := []struct {
-		name            string
-		goos            string
-		lookPath        func(string) (string, error)
-		runner          CommandRunner
-		wantStatus      string
-		wantFFmpeg      bool
-		wantFFprobe     bool
-		wantEncoder     string
-		wantPathDEnc    string
-		want3DScope     bool
-		want3DScopeMiss string
-		wantBars        bool
+		name           string
+		goos           string
+		lookPath       func(string) (string, error)
+		executor       mixer.MediaExecutor
+		wantStatus     string
+		wantFFmpeg     bool
+		wantFFprobe    bool
+		wantEncoder    string
+		wantPathDEnc   string
+		want3DScope    bool
+		wantBlackAvail bool
+		wantBlackMiss  string
+		wantBars       bool
 	}{
 		{
-			name:     "linux with ffmpeg nvenc, ffprobe, and missing a3dscope filter",
+			name:     "linux with ffmpeg nvenc, ffprobe, and missing a3dscope filter still exposes Pure-Go 3dscope",
 			goos:     "linux",
 			lookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name != "ffmpeg" {
-					return nil, errors.New("unexpected binary")
-				}
-				joined := strings.Join(args, " ")
-				if strings.Contains(joined, "-filters") {
-					return allFiltersOutput, nil
-				}
-				if strings.Contains(joined, "h264_nvenc") {
-					return nil, nil
-				}
-				return nil, errors.New("unsupported")
+			executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name != "ffmpeg" {
+						return nil, errors.New("unexpected binary")
+					}
+					joined := strings.Join(args, " ")
+					if strings.Contains(joined, "-filters") {
+						return allFiltersOutput, nil
+					}
+					if strings.Contains(joined, "h264_nvenc") {
+						return nil, nil
+					}
+					return nil, errors.New("unsupported")
+				},
 			},
-			wantStatus:      "ok",
-			wantFFmpeg:      true,
-			wantFFprobe:     true,
-			wantEncoder:     "h264_nvenc",
-			wantPathDEnc:    "h264_nvenc",
-			want3DScope:     false,
-			want3DScopeMiss: "a3dscope",
-			wantBars:        true,
+			wantStatus:     "ok",
+			wantFFmpeg:     true,
+			wantFFprobe:    true,
+			wantEncoder:    "h264_nvenc",
+			wantPathDEnc:   "h264_nvenc",
+			want3DScope:    true,
+			wantBlackAvail: true,
+			wantBars:       true,
 		},
 		{
-			name:     "windows falls back to libx264 when nvenc fails",
+			name:     "windows falls back to libx264 when nvenc fails and marks black unavailable without color",
 			goos:     "windows",
 			lookPath: func(bin string) (string, error) { return "C:\\ffmpeg\\" + bin + ".exe", nil },
-			runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				joined := strings.Join(args, " ")
-				if strings.Contains(joined, "-filters") {
-					return append(append([]byte(nil), allFiltersOutput...), []byte(" .. a3dscope A->V 3D\n")...), nil
-				}
-				return nil, errors.New("nvenc unavailable")
+			executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					joined := strings.Join(args, " ")
+					if strings.Contains(joined, "-filters") {
+						return []byte(" .. showfreqs A->V Freqs\n"), nil
+					}
+					return nil, errors.New("nvenc unavailable")
+				},
 			},
-			wantStatus:   "ok",
-			wantFFmpeg:   true,
-			wantFFprobe:  true,
-			wantEncoder:  "libx264",
-			wantPathDEnc: "libx264",
-			want3DScope:  true,
-			wantBars:     true,
+			wantStatus:     "ok",
+			wantFFmpeg:     true,
+			wantFFprobe:    true,
+			wantEncoder:    "libx264",
+			wantPathDEnc:   "libx264",
+			want3DScope:    true,
+			wantBlackAvail: false,
+			wantBlackMiss:  "color",
+			wantBars:       true,
 		},
 		{
 			name:     "darwin selects h264_videotoolbox",
 			goos:     "darwin",
 			lookPath: func(bin string) (string, error) { return "/opt/homebrew/bin/" + bin, nil },
-			runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				joined := strings.Join(args, " ")
-				if strings.Contains(joined, "-filters") {
-					return allFiltersOutput, nil
-				}
-				if strings.Contains(joined, "h264_videotoolbox") {
-					return nil, nil
-				}
-				return nil, errors.New("unsupported")
+			executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					joined := strings.Join(args, " ")
+					if strings.Contains(joined, "-filters") {
+						return allFiltersOutput, nil
+					}
+					if strings.Contains(joined, "h264_videotoolbox") {
+						return nil, nil
+					}
+					return nil, errors.New("unsupported")
+				},
 			},
-			wantStatus:      "ok",
-			wantFFmpeg:      true,
-			wantFFprobe:     true,
-			wantEncoder:     "h264_videotoolbox",
-			wantPathDEnc:    "h264_videotoolbox",
-			want3DScope:     false,
-			want3DScopeMiss: "a3dscope",
-			wantBars:        true,
+			wantStatus:     "ok",
+			wantFFmpeg:     true,
+			wantFFprobe:    true,
+			wantEncoder:    "h264_videotoolbox",
+			wantPathDEnc:   "h264_videotoolbox",
+			want3DScope:    true,
+			wantBlackAvail: true,
+			wantBars:       true,
 		},
 		{
 			name: "missing ffmpeg marks status degraded and encoders unavailable",
@@ -116,17 +128,20 @@ func TestGetCapabilities(t *testing.T) {
 				}
 				return "/usr/bin/" + bin, nil
 			},
-			runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-				t.Fatal("runner must not be called when ffmpeg is missing")
-				return nil, nil
+			executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+					t.Fatal("executor must not be called when ffmpeg is missing")
+					return nil, nil
+				},
 			},
-			wantStatus:   "degraded",
-			wantFFmpeg:   false,
-			wantFFprobe:  true,
-			wantEncoder:  "unavailable",
-			wantPathDEnc: "unavailable",
-			want3DScope:  false,
-			wantBars:     false,
+			wantStatus:     "degraded",
+			wantFFmpeg:     false,
+			wantFFprobe:    true,
+			wantEncoder:    "unavailable",
+			wantPathDEnc:   "unavailable",
+			want3DScope:    false,
+			wantBlackAvail: false,
+			wantBars:       false,
 		},
 		{
 			name: "missing ffprobe marks status degraded while still probing ffmpeg",
@@ -137,20 +152,22 @@ func TestGetCapabilities(t *testing.T) {
 				}
 				return "/usr/bin/" + bin, nil
 			},
-			runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					return allFiltersOutput, nil
-				}
-				return nil, errors.New("no nvenc")
+			executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil
+					}
+					return nil, errors.New("no nvenc")
+				},
 			},
-			wantStatus:      "degraded",
-			wantFFmpeg:      true,
-			wantFFprobe:     false,
-			wantEncoder:     "libx264",
-			wantPathDEnc:    "libx264",
-			want3DScope:     false,
-			want3DScopeMiss: "a3dscope",
-			wantBars:        true,
+			wantStatus:     "degraded",
+			wantFFmpeg:     true,
+			wantFFprobe:    false,
+			wantEncoder:    "libx264",
+			wantPathDEnc:   "libx264",
+			want3DScope:    true,
+			wantBlackAvail: true,
+			wantBars:       true,
 		},
 	}
 
@@ -159,7 +176,7 @@ func TestGetCapabilities(t *testing.T) {
 			reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 			RegisterCapabilitiesTool(reg, CapabilitiesDeps{
 				LookPath: tc.lookPath,
-				Runner:   tc.runner,
+				Executor: tc.executor,
 				GOOS:     tc.goos,
 			})
 
@@ -240,11 +257,14 @@ func TestGetCapabilities(t *testing.T) {
 			for _, v := range got.Visualizers {
 				byID[v.ID] = v
 			}
-			if byID["3dscope"].Available != tc.want3DScope || byID["3dscope"].MissingFilter != tc.want3DScopeMiss {
-				t.Fatalf("3dscope = %+v, want avail=%v miss=%q", byID["3dscope"], tc.want3DScope, tc.want3DScopeMiss)
+			if byID["3dscope"].Available != tc.want3DScope || byID["3dscope"].MissingFilter != "" || byID["3dscope"].Filter != "pure-go" {
+				t.Fatalf("3dscope = %+v, want avail=%v filter=pure-go miss=\"\"", byID["3dscope"], tc.want3DScope)
 			}
-			if byID["bars"].Available != tc.wantBars {
-				t.Fatalf("bars = %+v, want avail=%v", byID["bars"], tc.wantBars)
+			if byID["black"].Available != tc.wantBlackAvail || byID["black"].MissingFilter != tc.wantBlackMiss || byID["black"].Filter != "color=c=black" {
+				t.Fatalf("black = %+v, want avail=%v filter=color=c=black miss=%q", byID["black"], tc.wantBlackAvail, tc.wantBlackMiss)
+			}
+			if byID["bars"].Available != tc.wantBars || byID["bars"].Filter != "pure-go" {
+				t.Fatalf("bars = %+v, want avail=%v filter=pure-go", byID["bars"], tc.wantBars)
 			}
 			if fromText.Encoder.Name != got.Encoder.Name || len(fromText.Visualizers) != len(got.Visualizers) {
 				t.Fatalf("text JSON and structuredContent diverged")
@@ -268,12 +288,14 @@ func TestGetCapabilities(t *testing.T) {
 		RegisterCapabilitiesTool(reg, CapabilitiesDeps{
 			GOOS:     "linux",
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				runnerCalls++
-				if strings.Contains(strings.Join(args, " "), "-filters") {
-					return allFiltersOutput, nil
-				}
-				return nil, errors.New("no nvenc")
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					runnerCalls++
+					if strings.Contains(strings.Join(args, " "), "-filters") {
+						return allFiltersOutput, nil
+					}
+					return nil, errors.New("no nvenc")
+				},
 			},
 		})
 
@@ -284,7 +306,7 @@ func TestGetCapabilities(t *testing.T) {
 			}
 		}
 		if runnerCalls == 0 {
-			t.Fatal("expected initial probe to call runner")
+			t.Fatal("expected initial probe to call executor")
 		}
 		firstCalls := runnerCalls
 		_ = reg.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_capabilities","arguments":{}}}`))

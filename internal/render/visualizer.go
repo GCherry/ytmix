@@ -77,13 +77,14 @@ type VisualizerRect struct {
 
 // VisualizerSpec describes one built-in Path D Auto Visualizer preset.
 type VisualizerSpec struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Filter      string   `json:"filter"`
-	Required    []string `json:"-"`
-	Category    string   `json:"category"`
-	Description string   `json:"description"`
-	IsDark      bool     `json:"isDark"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Filter         string   `json:"filter"`
+	Required       []string `json:"-"`
+	LegacyRequired []string `json:"-"`
+	Category       string   `json:"category"`
+	Description    string   `json:"description"`
+	IsDark         bool     `json:"isDark"`
 }
 
 // ThemeSpec describes a color palette for Path D Auto Visualizer presets.
@@ -133,121 +134,122 @@ func DefaultVisualizerConfig() VisualizerConfig {
 
 var visualizerCatalog = []VisualizerSpec{
 	{
-		ID:          "black",
-		Name:        "Pure Blackout Screen",
-		Filter:      "color=c=black",
-		Required:    []string{"color"},
-		Category:    "dark",
-		Description: "True #000000 pitch-black screen (2 fps)",
-		IsDark:      true,
+		ID:             "black",
+		Name:           "Pure Blackout Screen",
+		Filter:         "color=c=black",
+		Required:       []string{"color"},
+		LegacyRequired: []string{"color"},
+		Category:       "dark",
+		Description:    "True #000000 pitch-black screen (2 fps)",
+		IsDark:         true,
 	},
 	{
-		ID:          "ember",
-		Name:        "Dim Ember Pulse",
-		Filter:      "showwaves+gblur",
-		Required:    []string{"showwaves", "gblur", "scale"},
-		Category:    "dark",
-		Description: "Soft warm fireplace ember breath",
-		IsDark:      true,
+		ID:             "ember",
+		Name:           "Dim Ember Pulse",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showwaves", "gblur", "scale"},
+		Category:       "dark",
+		Description:    "Soft warm fireplace ember breath",
+		IsDark:         true,
 	},
 	{
-		ID:          "night-line",
-		Name:        "Midnight Whisper Line",
-		Filter:      "showwaves+pad",
-		Required:    []string{"showwaves", "pad"},
-		Category:    "dark",
-		Description: "Ultra-dim thin hairline on OLED black",
-		IsDark:      true,
+		ID:             "night-line",
+		Name:           "Midnight Whisper Line",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showwaves", "pad"},
+		Category:       "dark",
+		Description:    "Ultra-dim thin hairline on OLED black",
+		IsDark:         true,
 	},
 	{
-		ID:          "night-fog",
-		Name:        "Sub-Bass Night Fog",
-		Filter:      "showfreqs+gblur",
-		Required:    []string{"showfreqs", "gblur", "scale"},
-		Category:    "dark",
-		Description: "Blurred low ambient horizon glow",
-		IsDark:      true,
+		ID:             "night-fog",
+		Name:           "Sub-Bass Night Fog",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showfreqs", "gblur", "scale"},
+		Category:       "dark",
+		Description:    "Blurred low ambient horizon glow",
+		IsDark:         true,
 	},
 	{
-		ID:          "lunar-halo",
-		Name:        "Dim Lunar Halo",
-		Filter:      "avectorscope+gblur",
-		Required:    []string{"avectorscope", "gblur", "pad"},
-		Category:    "dark",
-		Description: "Faint slow-breathing halo in pitch black",
-		IsDark:      true,
+		ID:             "lunar-halo",
+		Name:           "Dim Lunar Halo",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"avectorscope", "gblur", "pad"},
+		Category:       "dark",
+		Description:    "Faint slow-breathing halo in pitch black",
+		IsDark:         true,
 	},
 	{
-		ID:          "bars",
-		Name:        "Spectrum Bars",
-		Filter:      "showfreqs",
-		Required:    []string{"showfreqs"},
-		Category:    "spectrum",
-		Description: "Classic vertical EQ bars (log freq)",
+		ID:             "bars",
+		Name:           "Spectrum Bars",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showfreqs"},
+		Category:       "spectrum",
+		Description:    "Classic vertical EQ bars (log freq)",
 	},
 	{
-		ID:          "waves",
-		Name:        "Smooth Waveform",
-		Filter:      "showwaves",
-		Required:    []string{"showwaves"},
-		Category:    "wave",
-		Description: "Centered horizontal sound wave",
+		ID:             "waves",
+		Name:           "Smooth Waveform",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showwaves"},
+		Category:       "wave",
+		Description:    "Centered horizontal sound wave",
 	},
 	{
-		ID:          "cqt",
-		Name:        "Musical Piano Spectrum",
-		Filter:      "showcqt",
-		Required:    []string{"showcqt"},
-		Category:    "spectrum",
-		Description: "Pitch-spaced bars + harmonic ribbon",
+		ID:             "cqt",
+		Name:           "Musical Piano Spectrum",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showcqt"},
+		Category:       "spectrum",
+		Description:    "Pitch-spaced bars + harmonic ribbon",
 	},
 	{
-		ID:          "radial",
-		Name:        "Radial / Stereo Burst",
-		Filter:      "avectorscope",
-		Required:    []string{"avectorscope", "pad"},
-		Category:    "wave",
-		Description: "Circular polar stereo bloom",
+		ID:             "radial",
+		Name:           "Radial / Stereo Burst",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"avectorscope", "pad"},
+		Category:       "wave",
+		Description:    "Circular polar stereo bloom",
 	},
 	{
-		ID:          "spectrogram",
-		Name:        "Scrolling Spectrogram",
-		Filter:      "showspectrum",
-		Required:    []string{"showspectrum"},
-		Category:    "spectrum",
-		Description: "Flowing frequency heatmap waterfall",
+		ID:             "spectrogram",
+		Name:           "Scrolling Spectrogram",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showspectrum"},
+		Category:       "spectrum",
+		Description:    "Flowing frequency heatmap waterfall",
 	},
 	{
-		ID:          "3dscope",
-		Name:        "3D Depth Ribbon",
-		Filter:      "a3dscope",
-		Required:    []string{"a3dscope"},
-		Category:    "wave",
-		Description: "Receding 3D waveform corridor",
+		ID:             "3dscope",
+		Name:           "3D Depth Ribbon",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"a3dscope"},
+		Category:       "wave",
+		Description:    "Receding 3D waveform corridor",
 	},
 	{
-		ID:          "histogram",
-		Name:        "Audio Histogram",
-		Filter:      "ahistogram",
-		Required:    []string{"ahistogram"},
-		Category:    "meters",
-		Description: "Stereo amplitude density + waterfall",
+		ID:             "histogram",
+		Name:           "Audio Histogram",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"ahistogram"},
+		Category:       "meters",
+		Description:    "Stereo amplitude density + waterfall",
 	},
 	{
-		ID:          "phase",
-		Name:        "Stereo Phase Meter",
-		Filter:      "aphasemeter",
-		Required:    []string{"aphasemeter", "anullsink"},
-		Category:    "meters",
-		Description: "L/R correlation trace + median line",
+		ID:             "phase",
+		Name:           "Stereo Phase Meter",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"aphasemeter", "anullsink"},
+		Category:       "meters",
+		Description:    "L/R correlation trace + median line",
 	},
 	{
-		ID:          "vu",
-		Name:        "Studio VU Meters",
-		Filter:      "showvolume",
-		Required:    []string{"showvolume", "pad"},
-		Category:    "meters",
-		Description: "Dual-channel L/R console peak bars",
+		ID:             "vu",
+		Name:           "Studio VU Meters",
+		Filter:         "pure-go",
+		LegacyRequired: []string{"showvolume", "pad"},
+		Category:       "meters",
+		Description:    "Dual-channel L/R console peak bars",
 	},
 }
 
@@ -906,24 +908,25 @@ func isFilterFlagsField(s string) bool {
 }
 
 // DetectFilters executes `ffmpeg -hide_banner -filters` once and returns available filter names.
-func DetectFilters(ctx context.Context, runner func(ctx context.Context, name string, args ...string) ([]byte, error)) (map[string]bool, error) {
+func DetectFilters(ctx context.Context, ex MediaExecutor) (map[string]bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if runner == nil {
-		return nil, errors.New("filter detection runner is nil")
+	if ex == nil {
+		return nil, errors.New("filter detection executor is nil")
 	}
-	out, err := runner(ctx, "ffmpeg", "-hide_banner", "-filters")
+	out, err := ex.Run(ctx, "ffmpeg", "-hide_banner", "-filters")
 	if err != nil {
 		return nil, fmt.Errorf("detect ffmpeg filters: %w", err)
 	}
 	return ParseFiltersOutput(out), nil
 }
 
-// PresetAvailable reports whether all FFmpeg filters required by presetID exist in available.
+// PresetAvailable reports whether presetID is available for the default Pure-Go Path D pipeline
+// (requiring "color" for "black", and any non-nil FFmpeg filter probe map for the 13 Pure-Go presets).
 func PresetAvailable(presetID string, available map[string]bool) (bool, string) {
 	spec, ok := LookupVisualizer(presetID)
 	if !ok {
@@ -933,6 +936,26 @@ func PresetAvailable(presetID string, available map[string]bool) (bool, string) 
 		if !available[req] {
 			return false, req
 		}
+	}
+	if available == nil {
+		return false, ""
+	}
+	return true, ""
+}
+
+// LegacyPresetAvailable reports whether all legacy FFmpeg filtergraph filters required by presetID exist in available.
+func LegacyPresetAvailable(presetID string, available map[string]bool) (bool, string) {
+	spec, ok := LookupVisualizer(presetID)
+	if !ok {
+		return false, ""
+	}
+	for _, req := range spec.LegacyRequired {
+		if !available[req] {
+			return false, req
+		}
+	}
+	if available == nil {
+		return false, ""
 	}
 	return true, ""
 }
@@ -1251,15 +1274,16 @@ func BuildPathDArgs(mergedAudioPath, assPath, outPath string, overlayTitles bool
 
 // PreviewOptions configures single-frame PNG preview generation for Path D Auto Visualizer presets.
 type PreviewOptions struct {
-	AudioInput    string
-	IsLavfi       bool
-	ASSPath       string
-	FontsDir      string
-	OutPNGPath    string
-	OverlayTitles bool
-	OffsetSec     float64
-	TotalDuration float64
-	Config        VisualizerConfig
+	AudioInput           string
+	IsLavfi              bool
+	ASSPath              string
+	FontsDir             string
+	OutPNGPath           string
+	OverlayTitles        bool
+	OffsetSec            float64
+	TotalDuration        float64
+	Config               VisualizerConfig
+	LegacyFFmpegFallback bool
 }
 
 // BuildPathDPreviewArgs constructs the FFmpeg CLI arguments to render a single PNG preview frame

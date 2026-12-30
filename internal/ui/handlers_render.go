@@ -191,9 +191,9 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if localAllowed && safeAudioDir != "" {
 		if resolveIsSegmented(req.Segmented, req.TrackOverrides, nil) {
-			tracks, err = probe.ProbeTracksWithArt(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
+			tracks, err = probe.ProbeTracksWithArt(r.Context(), safeAudioDir, req.Shuffle, nil, render.CommandFunc(s.cfg.Executor))
 		} else {
-			tracks, err = probe.ProbeTracks(r.Context(), safeAudioDir, req.Shuffle, nil, s.cfg.Runner)
+			tracks, err = probe.ProbeTracks(r.Context(), safeAudioDir, req.Shuffle, nil, render.CommandFunc(s.cfg.Executor))
 		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -315,7 +315,7 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 	pathKind := plan.Path
 	if pathKind == render.PathD {
-		if err := plan.ValidateVisualizerFilters(r.Context(), s.cfg.Runner, s.detectFilters(r.Context())); err != nil {
+		if err := plan.ValidateVisualizerFilters(r.Context(), s.cfg.Executor, s.detectFilters(r.Context())); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

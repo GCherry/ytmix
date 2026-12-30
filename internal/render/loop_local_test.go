@@ -6,7 +6,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,8 +122,7 @@ func TestGenerateLocalBeatMotionLoopMockPipe(t *testing.T) {
 	}
 	_ = f.Close()
 
-	var capturedArgs []string
-	var totalBytes int
+	execFake := &FakeMediaExecutor{}
 	outW, outH, err := GenerateLocalBeatMotionLoop(context.Background(), LocalAnimateLoopOptions{
 		InputPath:       imgPath,
 		OutputPath:      filepath.Join(tmp, "out.mp4"),
@@ -138,15 +136,7 @@ func TestGenerateLocalBeatMotionLoopMockPipe(t *testing.T) {
 		FollowTrackBeat: true,
 		TrackBPM:        120,
 		EncoderArgs:     []string{"-c:v", "libx264"},
-		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
-			capturedArgs = append([]string(nil), args...)
-			var buf bytes.Buffer
-			if err := writeFrames(ctx, &buf); err != nil {
-				return err
-			}
-			totalBytes = buf.Len()
-			return nil
-		},
+		Executor:        execFake,
 	})
 	if err != nil {
 		t.Fatalf("GenerateLocalBeatMotionLoop: %v", err)
@@ -154,11 +144,15 @@ func TestGenerateLocalBeatMotionLoopMockPipe(t *testing.T) {
 	if outW != 180 || outH != 180 {
 		t.Fatalf("expected square 180x180 preserved aspect output, got %dx%d", outW, outH)
 	}
-	wantBytes := 180 * 180 * 4 * 30
-	if totalBytes != wantBytes {
-		t.Fatalf("piped %d RGBA bytes, want %d", totalBytes, wantBytes)
+	pipeCalls := execFake.CallsFor("PipeFrames")
+	if len(pipeCalls) != 1 {
+		t.Fatalf("expected 1 PipeFrames call, got %d", len(pipeCalls))
 	}
-	joined := strings.Join(capturedArgs, " ")
+	wantBytes := int64(180 * 180 * 4 * 30)
+	if pipeCalls[0].FrameBytes != wantBytes {
+		t.Fatalf("piped %d RGBA bytes, want %d", pipeCalls[0].FrameBytes, wantBytes)
+	}
+	joined := strings.Join(pipeCalls[0].Args, " ")
 	for _, want := range []string{"-f rawvideo", "-pix_fmt rgba", "-s 180x180", "-r 10", "-i pipe:0", "-an"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in ffmpeg pipe args: %s", want, joined)
@@ -186,7 +180,7 @@ func TestScaleCoverRGBALanczos3CoverZeroBars(t *testing.T) {
 	}
 }
 
-func TestGenerateLocalAnimatedLoopPrefersFramePipeRunnerWhenRunnerSet(t *testing.T) {
+func TestGenerateLocalAnimatedLoopDefaultAndLegacyOptIn(t *testing.T) {
 	tmp := t.TempDir()
 	imgPath := filepath.Join(tmp, "art.png")
 	f, err := os.Create(imgPath)
@@ -199,8 +193,7 @@ func TestGenerateLocalAnimatedLoopPrefersFramePipeRunnerWhenRunnerSet(t *testing
 	}
 	_ = f.Close()
 
-	runnerCalled := false
-	pipeCalled := false
+	execFake := &FakeMediaExecutor{}
 	err = GenerateLocalAnimatedLoop(context.Background(), LocalAnimateLoopOptions{
 		InputPath:      imgPath,
 		OutputPath:     filepath.Join(tmp, "out.mp4"),
@@ -211,23 +204,89 @@ func TestGenerateLocalAnimatedLoopPrefersFramePipeRunnerWhenRunnerSet(t *testing
 		EffectStyle:    LoopStyleRainMist,
 		PreserveAspect: true,
 		EncoderArgs:    []string{"-c:v", "libx264"},
-		Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			runnerCalled = true
-			return nil, nil
-		},
-		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, _ ...string) error {
-			pipeCalled = true
-			var buf bytes.Buffer
-			return writeFrames(ctx, &buf)
-		},
+		Executor:       execFake,
 	})
 	if err != nil {
-		t.Fatalf("GenerateLocalAnimatedLoop: %v", err)
+		t.Fatalf("GenerateLocalAnimatedLoop default: %v", err)
 	}
-	if !pipeCalled {
-		t.Fatal("expected FramePipeRunner to be invoked even when Runner is non-nil")
+	if len(execFake.CallsFor("PipeFrames")) != 1 || len(execFake.CallsFor("Run")) != 0 {
+		t.Fatalf("expected default Pure-Go PipeFrames=1 Run=0, got pipe=%d run=%d", len(execFake.CallsFor("PipeFrames")), len(execFake.CallsFor("Run")))
 	}
-	if runnerCalled {
-		t.Fatal("expected zoompan Runner NOT to be called when FramePipeRunner is provided")
+
+	legacyFake := &FakeMediaExecutor{}
+	err = GenerateLocalAnimatedLoop(context.Background(), LocalAnimateLoopOptions{
+		InputPath:            imgPath,
+		OutputPath:           filepath.Join(tmp, "legacy.mp4"),
+		Width:                320,
+		Height:               180,
+		FPS:                  10,
+		DurationSec:          3.0,
+		EffectStyle:          LoopStyleRainMist,
+		PreserveAspect:       true,
+		EncoderArgs:          []string{"-c:v", "libx264"},
+		Executor:             legacyFake,
+		LegacyFFmpegFallback: true,
+	})
+	if err != nil {
+		t.Fatalf("GenerateLocalAnimatedLoop legacy: %v", err)
+	}
+	runCalls := legacyFake.CallsFor("Run")
+	if len(runCalls) != 1 || len(legacyFake.CallsFor("PipeFrames")) != 0 {
+		t.Fatalf("expected legacy opt-in Run=1 PipeFrames=0, got run=%d pipe=%d", len(runCalls), len(legacyFake.CallsFor("PipeFrames")))
+	}
+	if !strings.Contains(strings.Join(runCalls[0].Args, " "), "zoompan=") {
+		t.Fatalf("expected zoompan filter in legacy args: %v", runCalls[0].Args)
+	}
+}
+
+func TestDecodeStaticImageFallbackUsesMediaExecutor(t *testing.T) {
+	tmp := t.TempDir()
+	webpPath := filepath.Join(tmp, "cover.webp")
+	if err := os.WriteFile(webpPath, []byte("not-a-stdlib-image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, makeTestArtwork(160, 120)); err != nil {
+		t.Fatal(err)
+	}
+	fakeExec := &FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "ffmpeg" {
+				t.Fatalf("expected ffmpeg fallback call, got %q", name)
+			}
+			return pngBuf.Bytes(), nil
+		},
+	}
+
+	outW, outH, err := GenerateLocalBeatMotionLoop(context.Background(), LocalAnimateLoopOptions{
+		InputPath:      webpPath,
+		OutputPath:     filepath.Join(tmp, "out.mp4"),
+		Width:          320,
+		Height:         180,
+		FPS:            10,
+		DurationSec:    3.0,
+		EffectStyle:    LoopStyleWarmGlow,
+		PreserveAspect: true,
+		EncoderArgs:    []string{"-c:v", "libx264"},
+		Executor:       fakeExec,
+	})
+	if err != nil {
+		t.Fatalf("GenerateLocalBeatMotionLoop webp fallback: %v", err)
+	}
+	if outW != 180 || outH != 180 {
+		t.Fatalf("got %dx%d, want 180x180", outW, outH)
+	}
+	runCalls := fakeExec.CallsFor("Run")
+	if len(runCalls) != 1 {
+		t.Fatalf("expected exactly 1 MediaExecutor.Run call for decode fallback, got %d", len(runCalls))
+	}
+	joined := strings.Join(runCalls[0].Args, " ")
+	for _, want := range []string{"-i " + webpPath, "-frames:v 1", "-f image2pipe", "-vcodec png", "pipe:1"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in decode fallback args: %s", want, joined)
+		}
+	}
+	if len(fakeExec.CallsFor("PipeFrames")) != 1 {
+		t.Fatalf("expected 1 PipeFrames call, got %d", len(fakeExec.CallsFor("PipeFrames")))
 	}
 }

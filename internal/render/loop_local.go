@@ -13,7 +13,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -109,7 +108,7 @@ func resolveLocalLoopDimensions(srcW, srcH, reqW, reqH int, preserveAspect bool)
 
 // decodeStaticImageRGBA loads a static image from disk into *image.RGBA using Go stdlib decoders
 // (PNG, JPEG, GIF) with an FFmpeg PNG-pipe fallback for WebP or other FFmpeg-supported formats.
-func decodeStaticImageRGBA(ctx context.Context, path string) (*image.RGBA, error) {
+func decodeStaticImageRGBA(ctx context.Context, path string, ex MediaExecutor) (*image.RGBA, error) {
 	// #nosec G304 -- caller validates/confines input path before invoking render.
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -118,20 +117,17 @@ func decodeStaticImageRGBA(ctx context.Context, path string) (*image.RGBA, error
 	img, _, decErr := image.Decode(bytes.NewReader(raw))
 	if decErr != nil {
 		// Fallback via ffmpeg for WebP or exotic image formats without adding CGo/extra decoders.
-		// #nosec G204 -- ADR-0001: intentional ffmpeg subprocess wrapper with discrete arg slices.
-		cmd := exec.CommandContext(ctx, "ffmpeg",
+		ex = execOrDefault(ex)
+		outBytes, runErr := ex.Run(ctx, "ffmpeg",
 			"-y", "-hide_banner", "-loglevel", "error",
 			"-i", path,
 			"-frames:v", "1",
 			"-f", "image2pipe", "-vcodec", "png", "pipe:1",
 		)
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		if runErr := cmd.Run(); runErr != nil {
-			return nil, fmt.Errorf("decode static image (%v); ffmpeg fallback failed: %w: %s", decErr, runErr, strings.TrimSpace(errBuf.String()))
+		if runErr != nil {
+			return nil, fmt.Errorf("decode static image (%v); ffmpeg fallback failed: %w", decErr, runErr)
 		}
-		img, err = png.Decode(&outBuf)
+		img, err = png.Decode(bytes.NewReader(outBytes))
 		if err != nil {
 			return nil, fmt.Errorf("decode ffmpeg png fallback: %w", err)
 		}
@@ -724,7 +720,8 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 		return 0, 0, errors.New("animated loop output path is required")
 	}
 
-	srcImg, err := decodeStaticImageRGBA(ctx, opts.InputPath)
+	ex := execOrDefault(opts.Executor)
+	srcImg, err := decodeStaticImageRGBA(ctx, opts.InputPath, ex)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -760,7 +757,7 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 	if len(encoderArgs) == 0 {
 		enc := opts.Encoder
 		if enc == nil {
-			detected := DetectEncoder(ctx, opts.GOOS, opts.Runner)
+			detected := DetectEncoder(ctx, opts.GOOS, ex)
 			enc = &detected
 		}
 		encoderArgs = enc.Args
@@ -782,10 +779,6 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 	args = append(args, bt709ColorArgs...)
 	args = append(args, "-video_track_timescale", "90000", "-movflags", "+faststart", "-an", opts.OutputPath)
 
-	pipeRunner := opts.FramePipeRunner
-	if pipeRunner == nil {
-		pipeRunner = ExecFramePipeRunner
-	}
 	writeFrames := func(runCtx context.Context, w io.Writer) error {
 		for f := 0; f < totalFrames; f++ {
 			if err := runCtx.Err(); err != nil {
@@ -799,7 +792,7 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 		return nil
 	}
 
-	if err := pipeRunner(ctx, nil, writeFrames, "ffmpeg", args...); err != nil {
+	if err := ex.PipeFrames(ctx, nil, writeFrames, "ffmpeg", args...); err != nil {
 		return 0, 0, fmt.Errorf("generate local beat-motion loop failed: %w", err)
 	}
 	return outW, outH, nil

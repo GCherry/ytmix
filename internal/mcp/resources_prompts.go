@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -20,10 +21,10 @@ const (
 	promptCleanYouTubeRelease = "clean-youtube-release"
 )
 
-// ResourcesPromptsDeps supplies host binary lookup and command execution for static MCP discovery resources and prompts.
+// ResourcesPromptsDeps supplies host binary lookup and media execution for static MCP discovery resources and prompts.
 type ResourcesPromptsDeps struct {
 	LookPath func(string) (string, error)
-	Runner   CommandRunner
+	Executor mixer.MediaExecutor
 }
 
 // PresetsResource is the JSON payload returned by the ytmix://presets MCP resource.
@@ -49,7 +50,7 @@ type presetsFilterCache struct {
 	filtersProbed bool
 }
 
-func (c *presetsFilterCache) detectFilters(ctx context.Context, runner CommandRunner) (map[string]bool, bool) {
+func (c *presetsFilterCache) detectFilters(ctx context.Context, ex mixer.MediaExecutor) (map[string]bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -59,7 +60,7 @@ func (c *presetsFilterCache) detectFilters(ctx context.Context, runner CommandRu
 
 	var availFilters map[string]bool
 	var filtersProbed bool
-	if filters, err := render.DetectFilters(ctx, runner); err == nil {
+	if filters, err := render.DetectFilters(ctx, ex); err == nil {
 		availFilters = filters
 		filtersProbed = true
 	}
@@ -204,10 +205,10 @@ func readPresetsResource(ctx context.Context, uri string, deps ResourcesPromptsD
 
 	var availFilters map[string]bool
 	var filtersProbed bool
-	if hasFFmpeg && deps.Runner != nil {
+	if hasFFmpeg && deps.Executor != nil {
 		if cache != nil {
-			availFilters, filtersProbed = cache.detectFilters(ctx, deps.Runner)
-		} else if filters, err := render.DetectFilters(ctx, deps.Runner); err == nil {
+			availFilters, filtersProbed = cache.detectFilters(ctx, deps.Executor)
+		} else if filters, err := render.DetectFilters(ctx, deps.Executor); err == nil {
 			availFilters = filters
 			filtersProbed = true
 		}

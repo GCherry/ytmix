@@ -157,13 +157,15 @@ func TestRenderLifecycleProgressConflictAndCompletion(t *testing.T) {
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		Runner: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				return []byte(`{"format":{"duration":"90.0"}}`), nil
-			}
-			return nil, nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"90.0"}}`), nil
+				}
+				return nil, nil
+			},
 		},
-		RunFn: func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunFn: func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			sink(mixer.TelemetryEvent{
 				Kind:              mixer.EventStep,
 				Step:              2,
@@ -325,50 +327,52 @@ func TestStartRenderExplicitTracksDisplayTitleOverridesAndOrder(t *testing.T) {
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			switch name {
-			case "ffprobe":
-				target := args[len(args)-1]
-				if target == trackB {
-					return []byte(`{"format":{"duration":"45.0","tags":{"title":"ID3 Should Be Overridden"}}}`), nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name {
+				case "ffprobe":
+					target := args[len(args)-1]
+					if target == trackB {
+						return []byte(`{"format":{"duration":"45.0","tags":{"title":"ID3 Should Be Overridden"}}}`), nil
+					}
+					return []byte(`{"format":{"duration":"60.0"}}`), nil
+				case "ffmpeg":
+					outArg := args[len(args)-1]
+					if strings.HasSuffix(outArg, ".m4a") {
+						return nil, os.WriteFile(outArg, []byte("m4a"), 0644)
+					}
+					return nil, nil
+				default:
+					return nil, errors.New("unexpected binary " + name)
 				}
-				return []byte(`{"format":{"duration":"60.0"}}`), nil
-			case "ffmpeg":
-				outArg := args[len(args)-1]
-				if strings.HasSuffix(outArg, ".m4a") {
-					return nil, os.WriteFile(outArg, []byte("m4a"), 0644)
-				}
-				return nil, nil
-			default:
-				return nil, errors.New("unexpected binary " + name)
-			}
-		},
-		StreamRunner: func(_ context.Context, onLine func(string), _ string, args ...string) error {
-			for i, a := range args {
-				if a == "-vf" && i+1 < len(args) {
-					// Read the generated titles.ass before mixer cleans up tempDir.
-					const prefix = "subtitles='"
-					if idx := strings.Index(args[i+1], prefix); idx >= 0 {
-						rest := args[i+1][idx+len(prefix):]
-						if before, _, ok := strings.Cut(rest, "'"); ok {
-							assPath := strings.ReplaceAll(before, `\:`, `:`)
-							if b, err := os.ReadFile(assPath); err == nil {
-								capturedASS = string(b)
+			},
+			StreamFunc: func(_ context.Context, onLine func(string), _ string, args ...string) error {
+				for i, a := range args {
+					if a == "-vf" && i+1 < len(args) {
+						// Read the generated titles.ass before mixer cleans up tempDir.
+						const prefix = "subtitles='"
+						if idx := strings.Index(args[i+1], prefix); idx >= 0 {
+							rest := args[i+1][idx+len(prefix):]
+							if before, _, ok := strings.Cut(rest, "'"); ok {
+								assPath := strings.ReplaceAll(before, `\:`, `:`)
+								if b, err := os.ReadFile(assPath); err == nil {
+									capturedASS = string(b)
+								}
 							}
 						}
 					}
 				}
-			}
-			outArg := args[len(args)-1]
-			if err := os.WriteFile(outArg, []byte("mp4"), 0644); err != nil {
-				return err
-			}
-			if onLine != nil {
-				onLine("out_time_us=100000000")
-				onLine("speed=2.0x")
-				onLine("progress=end")
-			}
-			return nil
+				outArg := args[len(args)-1]
+				if err := os.WriteFile(outArg, []byte("mp4"), 0644); err != nil {
+					return err
+				}
+				if onLine != nil {
+					onLine("out_time_us=100000000")
+					onLine("speed=2.0x")
+					onLine("progress=end")
+				}
+				return nil
+			},
 		},
 	})
 	defer mgr.Close()
@@ -444,27 +448,29 @@ func TestRenderCancellationFailureAndGracefulShutdown(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-				if name == "ffmpeg" {
-					outArg := args[len(args)-1]
-					if strings.HasSuffix(outArg, ".m4a") {
-						return nil, os.WriteFile(outArg, []byte("m4a"), 0644)
-					}
-				}
-				return nil, nil
-			},
-			StreamRunner: func(ctx context.Context, _ func(string), _ string, args ...string) error {
-				for _, a := range args {
-					if strings.Contains(a, "merged_audio.m4a") {
-						select {
-						case renderStarted <- filepath.Dir(a):
-						default:
+			Executor: &render.FakeMediaExecutor{
+				RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+					if name == "ffmpeg" {
+						outArg := args[len(args)-1]
+						if strings.HasSuffix(outArg, ".m4a") {
+							return nil, os.WriteFile(outArg, []byte("m4a"), 0644)
 						}
-						break
 					}
-				}
-				<-ctx.Done()
-				return ctx.Err()
+					return nil, nil
+				},
+				StreamFunc: func(ctx context.Context, _ func(string), _ string, args ...string) error {
+					for _, a := range args {
+						if strings.Contains(a, "merged_audio.m4a") {
+							select {
+							case renderStarted <- filepath.Dir(a):
+							default:
+							}
+							break
+						}
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				},
 			},
 		})
 		defer mgr.Close()
@@ -543,7 +549,7 @@ func TestRenderCancellationFailureAndGracefulShutdown(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-			RunWithTracksFn: func(ctx context.Context, _ mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			RunWithTracksFn: func(ctx context.Context, _ mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 				if failOnce {
 					failOnce = false
 					return errors.New("ffmpeg exploded")
@@ -603,7 +609,7 @@ func TestRenderJobRingEvictionUnregistersResources(t *testing.T) {
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		MaxJobs:  2,
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			return os.WriteFile(plan.Config.Timestamps, []byte("00:00 Track\n"), 0644)
 		},
 	})
@@ -659,11 +665,19 @@ func TestStartRenderValidationErrors(t *testing.T) {
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			if strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte(" .. showfreqs A->V Freqs\n"), nil // lacks a3dscope
-			}
-			return nil, nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"10.0"}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil // lacks both a3dscope and color
+				}
+				return nil, nil
+			},
+		},
+		RunFn: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			return os.WriteFile(plan.Config.Timestamps, []byte("00:00 Track\n"), 0644)
 		},
 	})
 	defer mgr.Close()
@@ -692,12 +706,50 @@ func TestStartRenderValidationErrors(t *testing.T) {
 		{"tracks": []map[string]any{{"path": notMP3, "durationSec": 10}}},
 		{"tracks": []map[string]any{{"path": filepath.Join(dir, "missing.mp3"), "durationSec": 10}}},
 		{"audioDir": filepath.Join(dir, "missing_dir")},
-		{"audioDir": dir, "visualizer": "3dscope"},
+		{"audioDir": dir, "visualizer": "black"},
 	} {
 		res, rpcErr, raw := callToolRPC(t, reg, "start_render", toolErrParams)
 		if rpcErr != nil || !res.IsError {
 			t.Fatalf("expected ErrorToolResult for %v, got rpcErr=%v raw=%s", toolErrParams, rpcErr, raw)
 		}
+	}
+
+	// Pure-Go 3dscope starts even when ffmpeg -filters lacks a3dscope.
+	res3D, rpcErr, raw3D := callToolRPC(t, reg, "start_render", map[string]any{
+		"audioDir":   dir,
+		"visualizer": "3dscope",
+		"outDir":     filepath.Join(dir, "out-3dscope"),
+	})
+	if rpcErr != nil || res3D.IsError {
+		t.Fatalf("expected Pure-Go 3dscope start_render to succeed without a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErr, res3D, raw3D)
+	}
+	var start3D StartRenderResult
+	if err := json.Unmarshal([]byte(res3D.Content[0].Text), &start3D); err != nil {
+		t.Fatal(err)
+	}
+	waitForJobStatus(t, reg, start3D.JobID, RenderJobComplete)
+
+	// Under LegacyFFmpegFallback, missing a3dscope is still rejected.
+	regLegacy := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
+	mgrLegacy := RegisterRenderTools(regLegacy, RenderDeps{
+		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. color |->V c\n .. showfreqs A->V Freqs\n"), nil // lacks a3dscope
+				}
+				return nil, nil
+			},
+		},
+		LegacyFFmpegFallback: true,
+	})
+	defer mgrLegacy.Close()
+	resLegacy, rpcErr, rawLegacy := callToolRPC(t, regLegacy, "start_render", map[string]any{
+		"audioDir":   dir,
+		"visualizer": "3dscope",
+	})
+	if rpcErr != nil || !resLegacy.IsError || !strings.Contains(resLegacy.Content[0].Text, "a3dscope") {
+		t.Fatalf("expected legacy 3dscope start_render to reject missing a3dscope, got rpcErr=%v res=%+v raw=%s", rpcErr, resLegacy, rawLegacy)
 	}
 
 	for _, toolName := range []string{"get_render_status", "cancel_render"} {
@@ -811,12 +863,14 @@ func TestVerifyMix(t *testing.T) {
 			reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 			mgr := RegisterRenderTools(reg, RenderDeps{
 				LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-				Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
-					if name != "ffprobe" {
-						return nil, errors.New("unexpected command " + name)
-					}
-					gotArgs = append([]string(nil), args...)
-					return []byte(tc.ffprobeJSON), nil
+				Executor: &render.FakeMediaExecutor{
+					RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+						if name != "ffprobe" {
+							return nil, errors.New("unexpected command " + name)
+						}
+						gotArgs = append([]string(nil), args...)
+						return []byte(tc.ffprobeJSON), nil
+					},
 				},
 			})
 			defer mgr.Close()
@@ -936,20 +990,22 @@ func TestStartRenderTrackMedia(t *testing.T) {
 	}
 
 	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
-	stubRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-		joined := strings.Join(args, " ")
-		if name == "ffprobe" {
-			return []byte(`{"format":{"duration":"90.0","tags":{"title":"Intro"}}}`), nil
-		}
-		if strings.Contains(joined, "-filters") {
-			return []byte("Filters:\n .. color |->V\n .. showfreqs A->V\n .. gblur V->V\n .. scale V->V\n .. pad V->V\n"), nil
-		}
-		return nil, errors.New("no hw encoder")
+	stubExec := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if name == "ffprobe" {
+				return []byte(`{"format":{"duration":"90.0","tags":{"title":"Intro"}}}`), nil
+			}
+			if strings.Contains(joined, "-filters") {
+				return []byte("Filters:\n .. color |->V\n .. showfreqs A->V\n .. gblur V->V\n .. scale V->V\n .. pad V->V\n"), nil
+			}
+			return nil, errors.New("no hw encoder")
+		},
 	}
 
 	t.Run("start_render schema exposes per-Track media options", func(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
-		mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Runner: stubRunner})
+		mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Executor: stubExec})
 		defer mgr.Close()
 
 		listResp := reg.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
@@ -988,7 +1044,7 @@ func TestStartRenderTrackMedia(t *testing.T) {
 
 	t.Run("rejects invalid per-Track media arguments", func(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
-		mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Runner: stubRunner})
+		mgr := RegisterRenderTools(reg, RenderDeps{LookPath: okLookPath, Executor: stubExec})
 		defer mgr.Close()
 
 		for _, args := range []map[string]any{
@@ -1011,8 +1067,8 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: okLookPath,
-			Runner:   stubRunner,
-			RunFn: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			Executor: stubExec,
+			RunFn: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 				gotCfg = plan.Config
 				close(done)
 				return nil
@@ -1104,8 +1160,8 @@ func TestStartRenderTrackMedia(t *testing.T) {
 		reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 		mgr := RegisterRenderTools(reg, RenderDeps{
 			LookPath: okLookPath,
-			Runner:   stubRunner,
-			RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, tracks []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			Executor: stubExec,
+			RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, tracks []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 				gotCfg = plan.Config
 				gotTracks = tracks
 				close(done)
@@ -1148,11 +1204,13 @@ func TestStartRenderTrackMedia(t *testing.T) {
 func TestStartRenderForwardsLoopAndGeometryOptions(t *testing.T) {
 	okLookPath := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
 	allFiltersOutput := []byte("Filters:\n .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n .. showwaves A->V w\n .. scale V->V s\n")
-	stubRunner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
-			return allFiltersOutput, nil
-		}
-		return nil, errors.New("no hwaccel")
+	stubExec := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ffmpeg" && strings.Contains(strings.Join(args, " "), "-filters") {
+				return allFiltersOutput, nil
+			}
+			return nil, errors.New("no hwaccel")
+		},
 	}
 	dir := t.TempDir()
 	mp3 := filepath.Join(dir, "01.mp3")
@@ -1169,8 +1227,8 @@ func TestStartRenderForwardsLoopAndGeometryOptions(t *testing.T) {
 	reg := NewRegistry(ServerInfo{Name: "ytmix", Version: "0.1.0"})
 	mgr := RegisterRenderTools(reg, RenderDeps{
 		LookPath: okLookPath,
-		Runner:   stubRunner,
-		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+		Executor: stubExec,
+		RunWithTracksFn: func(_ context.Context, plan mixer.MixPlan, _ []mixer.Track, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 			gotCfg = plan.Config
 			close(done)
 			return nil

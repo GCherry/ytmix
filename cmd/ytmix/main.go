@@ -341,7 +341,7 @@ func parseCLIOptions(args []string, helpOut io.Writer) (mixer.Config, CLIOptions
 }
 
 // RunEstimate executes a zero-side-effect dry-run estimate without creating output directories or running FFmpeg render.
-func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath func(string) (string, error), runner mixer.CommandRunner) error {
+func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath func(string) (string, error), ex mixer.MediaExecutor) error {
 	built, err := mixer.BuildPlan(mixer.PlanInput{
 		Config:   plan.Config,
 		LookPath: lookPath,
@@ -349,16 +349,17 @@ func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath 
 	if err != nil {
 		return err
 	}
-	if built.Path == render.PathD && runner != nil {
-		if err := built.ValidateVisualizerFilters(ctx, runner, nil); err != nil {
+	built.LegacyFFmpegFallback = plan.LegacyFFmpegFallback
+	if built.Path == render.PathD && ex != nil {
+		if err := built.ValidateVisualizerFilters(ctx, ex, nil); err != nil {
 			return err
 		}
 	}
 	var tracks []mixer.Track
 	if built.Segmented {
-		tracks, err = probe.ProbeTracksWithArt(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, runner)
+		tracks, err = probe.ProbeTracksWithArt(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, render.CommandFunc(ex))
 	} else {
-		tracks, err = probe.ProbeTracks(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, runner)
+		tracks, err = probe.ProbeTracks(ctx, built.Config.AudioDir, built.Config.Shuffle, nil, render.CommandFunc(ex))
 	}
 	if err != nil {
 		return err
@@ -367,7 +368,7 @@ func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath 
 		ArtProbed:            built.Segmented,
 		SkipFilterValidation: true,
 		LookPath:             lookPath,
-		Runner:               runner,
+		Executor:             ex,
 	})
 	if err != nil {
 		return err
@@ -377,12 +378,12 @@ func RunEstimate(ctx context.Context, plan mixer.MixPlan, w io.Writer, lookPath 
 }
 
 // PrintVisualizers prints all built-in Path D Auto Visualizer presets (with live FFmpeg filter availability) and Color Themes.
-func PrintVisualizers(ctx context.Context, w io.Writer, lookPath func(string) (string, error), runner mixer.CommandRunner) error {
+func PrintVisualizers(ctx context.Context, w io.Writer, lookPath func(string) (string, error), ex mixer.MediaExecutor) error {
 	var avail map[string]bool
 	hasFFmpeg := false
-	if lookPath != nil && runner != nil {
+	if lookPath != nil && ex != nil {
 		if _, err := lookPath("ffmpeg"); err == nil {
-			if detected, err := render.DetectFilters(ctx, runner); err == nil {
+			if detected, err := render.DetectFilters(ctx, ex); err == nil {
 				avail = detected
 				hasFFmpeg = true
 			}
@@ -479,15 +480,14 @@ type cliDeps struct {
 	isTTY            bool
 	goos             string
 	lookPath         func(string) (string, error)
-	runner           mixer.CommandRunner
-	streamRunner     mixer.StreamRunner
-	printVisualizers func(context.Context, io.Writer, func(string) (string, error), mixer.CommandRunner) error
+	executor         mixer.MediaExecutor
+	printVisualizers func(context.Context, io.Writer, func(string) (string, error), mixer.MediaExecutor) error
 	printFonts       func(io.Writer, string) error
-	runEstimate      func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error
-	runMix           func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error
+	runEstimate      func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.MediaExecutor) error
+	runMix           func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error
 	playSound        func(context.Context, sound.Spec, sound.Kind, sound.Options) error
 	runUI            func(context.Context, UIConfig, io.Writer) error
-	runMCP           func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error
+	runMCP           func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mixer.MediaExecutor, string) error
 }
 
 func defaultCLIDeps() cliDeps {
@@ -498,8 +498,7 @@ func defaultCLIDeps() cliDeps {
 		isTTY:            isCharDevice(os.Stdout),
 		goos:             runtime.GOOS,
 		lookPath:         exec.LookPath,
-		runner:           mixer.ExecCommandRunner,
-		streamRunner:     mixer.ExecStreamRunner,
+		executor:         mixer.DefaultMediaExecutor,
 		printVisualizers: PrintVisualizers,
 		printFonts:       PrintFonts,
 		runEstimate:      RunEstimate,
@@ -588,7 +587,7 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 2
 		}
-		if err := deps.runMCP(ctx, deps.stdin, deps.stdout, deps.stderr, deps.lookPath, deps.runner, deps.goos); err != nil && !errors.Is(err, context.Canceled) {
+		if err := deps.runMCP(ctx, deps.stdin, deps.stdout, deps.stderr, deps.lookPath, deps.executor, deps.goos); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 1
 		}
@@ -620,7 +619,7 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 		return 2
 	}
 	if opts.ListVisualizers {
-		if err := deps.printVisualizers(ctx, deps.stdout, deps.lookPath, deps.runner); err != nil {
+		if err := deps.printVisualizers(ctx, deps.stdout, deps.lookPath, deps.executor); err != nil {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 1
 		}
@@ -635,7 +634,7 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 	}
 	plan := mixer.MixPlan{Config: cfg}
 	if opts.Estimate {
-		if err := deps.runEstimate(ctx, plan, deps.stdout, deps.lookPath, deps.runner); err != nil {
+		if err := deps.runEstimate(ctx, plan, deps.stdout, deps.lookPath, deps.executor); err != nil {
 			fmt.Fprintf(deps.stderr, "Error: %v\n", err)
 			return 1
 		}
@@ -650,7 +649,7 @@ func run(ctx context.Context, args []string, deps cliDeps) int {
 		LookPath: deps.lookPath,
 	}
 
-	if err := deps.runMix(ctx, plan, mixer.NewCLITelemetry(deps.stdout, deps.isTTY), deps.lookPath, deps.runner, deps.streamRunner); err != nil {
+	if err := deps.runMix(ctx, plan, mixer.NewCLITelemetry(deps.stdout, deps.isTTY), deps.lookPath, deps.executor); err != nil {
 		if deps.isTTY {
 			fmt.Fprintln(deps.stdout)
 		}
@@ -698,9 +697,7 @@ func runUIServer(ctx context.Context, uiCfg UIConfig, out io.Writer) error {
 		AllowDirs:       uiCfg.AllowDirs,
 		IncludeHomeRoot: true,
 		LookPath:        exec.LookPath,
-		Runner:          mixer.ExecCommandRunner,
-		StreamRunner:    mixer.ExecStreamRunner,
-		FramePipeRunner: render.ExecFramePipeRunner,
+		Executor:        mixer.DefaultMediaExecutor,
 		GOOS:            runtime.GOOS,
 	})
 	if err != nil {
@@ -777,7 +774,7 @@ func runMCPServer(
 	out io.Writer,
 	errOut io.Writer,
 	lookPath func(string) (string, error),
-	runner mcp.CommandRunner,
+	ex mixer.MediaExecutor,
 	goos string,
 ) error {
 	srv := mcp.NewServer(mcp.ServerConfig{
@@ -791,29 +788,27 @@ func runMCPServer(
 	})
 	mcp.RegisterCapabilitiesTool(srv.Registry, mcp.CapabilitiesDeps{
 		LookPath: lookPath,
-		Runner:   runner,
+		Executor: ex,
 		GOOS:     goos,
 	})
 	mcp.RegisterInspectTools(srv.Registry, mcp.InspectDeps{
-		Runner: runner,
+		Executor: ex,
 	})
 	mcp.RegisterPlanTools(srv.Registry, mcp.PlanDeps{
 		LookPath: lookPath,
-		Runner:   runner,
+		Executor: ex,
 	})
 	mcp.RegisterResourcesAndPrompts(srv.Registry, mcp.ResourcesPromptsDeps{
 		LookPath: lookPath,
-		Runner:   runner,
+		Executor: ex,
 	})
 	mcp.RegisterLoopTools(srv.Registry, mcp.LoopDeps{
-		Runner:          runner,
-		FramePipeRunner: render.ExecFramePipeRunner,
-		GOOS:            goos,
+		Executor: ex,
+		GOOS:     goos,
 	})
 	mgr := mcp.RegisterRenderTools(srv.Registry, mcp.RenderDeps{
-		LookPath:     lookPath,
-		Runner:       runner,
-		StreamRunner: mixer.ExecStreamRunner,
+		LookPath: lookPath,
+		Executor: ex,
 	})
 	defer mgr.Close()
 	return srv.Serve(ctx)

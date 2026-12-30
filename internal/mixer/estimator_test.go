@@ -273,13 +273,15 @@ func TestEstimateTracksSharedEntrypoint(t *testing.T) {
 
 func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 	var probes atomic.Int32
-	runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		probes.Add(1)
-		joined := strings.Join(args, " ")
-		if strings.Contains(joined, "-q:v 80") {
-			return nil, errors.New("intel mac: -q:v unsupported")
-		}
-		return nil, nil
+	ex := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			probes.Add(1)
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "-q:v 80") {
+				return nil, errors.New("intel mac: -q:v unsupported")
+			}
+			return nil, nil
+		},
 	}
 
 	cache := NewEncoderCache(context.Background(), "darwin")
@@ -294,7 +296,7 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 		{render.Resolution4K, "36000k"},
 	}
 	for _, tc := range wantBitrates {
-		info := cache.DetectPathDEncoder(context.Background(), tc.res, runner)
+		info := cache.DetectPathDEncoder(context.Background(), tc.res, ex)
 		if info.Name != "h264_videotoolbox" {
 			t.Fatalf("res=%s: encoder=%q, want h264_videotoolbox", tc.res, info.Name)
 		}
@@ -303,7 +305,7 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 		}
 		// Mutating returned Args must not corrupt cached entry.
 		info.Args[0] = "MUTATED"
-		again := cache.DetectPathDEncoder(context.Background(), tc.res, runner)
+		again := cache.DetectPathDEncoder(context.Background(), tc.res, ex)
 		if again.Args[0] == "MUTATED" {
 			t.Fatalf("res=%s: cached Args slice was not cloned", tc.res)
 		}
@@ -322,7 +324,7 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 			wg.Add(1)
 			go func(res, bitrate string) {
 				defer wg.Done()
-				info := raceCache.DetectPathDEncoder(context.Background(), res, runner)
+				info := raceCache.DetectPathDEncoder(context.Background(), res, ex)
 				if !slices.Contains(info.Args, bitrate) {
 					t.Errorf("concurrent res=%s: args=%v missing bitrate %s", res, info.Args, bitrate)
 				}
@@ -343,11 +345,11 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 	}
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	gotCancelled := cancelCache.DetectPathDEncoder(cancelledCtx, render.Resolution4K, runner)
+	gotCancelled := cancelCache.DetectPathDEncoder(cancelledCtx, render.Resolution4K, ex)
 	if gotCancelled.Name != "libx264" {
 		t.Fatalf("expected libx264 on cancelled ctx, got %q", gotCancelled.Name)
 	}
-	gotHealthy := cancelCache.DetectPathDEncoder(context.Background(), render.Resolution4K, runner)
+	gotHealthy := cancelCache.DetectPathDEncoder(context.Background(), render.Resolution4K, ex)
 	if gotHealthy.Name != "h264_videotoolbox" || !slices.Contains(gotHealthy.Args, "36000k") {
 		t.Fatalf("expected cancelled probe not to poison cache, got %+v", gotHealthy)
 	}
@@ -355,25 +357,27 @@ func TestEncoderCacheResolutionKeyingAndConcurrency(t *testing.T) {
 	releaseProbe := make(chan struct{})
 	probeStarted := make(chan struct{})
 	waiterCache := NewEncoderCache(context.Background(), "darwin")
-	slowRunner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-		select {
-		case <-probeStarted:
-		default:
-			close(probeStarted)
-		}
-		<-releaseProbe
-		return nil, nil
+	slowEx := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			select {
+			case <-probeStarted:
+			default:
+				close(probeStarted)
+			}
+			<-releaseProbe
+			return nil, nil
+		},
 	}
 	var leaderWG sync.WaitGroup
 	leaderWG.Add(1)
 	go func() {
 		defer leaderWG.Done()
-		_ = waiterCache.DetectPathDEncoder(context.Background(), render.Resolution4K, slowRunner)
+		_ = waiterCache.DetectPathDEncoder(context.Background(), render.Resolution4K, slowEx)
 	}()
 	<-probeStarted
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
 	cancelWaiter()
-	gotWaiter := waiterCache.DetectPathDEncoder(waiterCtx, render.Resolution4K, slowRunner)
+	gotWaiter := waiterCache.DetectPathDEncoder(waiterCtx, render.Resolution4K, slowEx)
 	if gotWaiter.Name != "libx264" {
 		t.Fatalf("expected cancelled in-flight waiter to return libx264 immediately, got %q", gotWaiter.Name)
 	}
@@ -398,17 +402,19 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 
 	var bgProbed int
 	var hwEncProbed bool
-	runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-		joined := strings.Join(args, " ")
-		if name == "ffprobe" {
-			bgProbed++
-			return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
-		}
-		if name == "ffmpeg" && strings.Contains(joined, "h264_") {
-			hwEncProbed = true
-			return nil, errors.New("no hwaccel")
-		}
-		return nil, nil
+	ex := &render.FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if name == "ffprobe" {
+				bgProbed++
+				return []byte(`{"format":{"duration":"6.0"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30/1"}]}`), nil
+			}
+			if name == "ffmpeg" && strings.Contains(joined, "h264_") {
+				hwEncProbed = true
+				return nil, errors.New("no hwaccel")
+			}
+			return nil, nil
+		},
 	}
 
 	t.Run("SkipFileCheck true still probes real video Background Visual when BGMeta is nil", func(t *testing.T) {
@@ -420,7 +426,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		estCtx, err := estimateWithPlan(context.Background(), planA, tracks, EstimateOptions{
 			SkipFileCheck:        true,
 			SkipFilterValidation: true,
-			Runner:               runner,
+			Executor:             ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -438,7 +444,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		segCtx, err := estimateWithPlan(context.Background(), planSegVideo, tracks, EstimateOptions{
 			SkipFileCheck:        true,
 			SkipFilterValidation: true,
-			Runner:               runner,
+			Executor:             ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -466,7 +472,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 			BackdropLoopPath:   loopMP4,
 			BackdropLoopActive: true,
 			LookPath:           okLookPath,
-			Runner:             runner,
+			Executor:           ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -483,7 +489,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 			BackdropLoopPath:   loopMP4,
 			BackdropLoopActive: true,
 			LookPath:           okLookPath,
-			Runner:             runner,
+			Executor:           ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -501,7 +507,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		estStatic, err := planSeg.Estimate(context.Background(), tracks, EstimateOptions{
 			SkipFileCheck: true,
 			LookPath:      okLookPath,
-			Runner:        runner,
+			Executor:      ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -510,7 +516,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 			BackdropLoopPath:   loopMP4,
 			BackdropLoopActive: true,
 			LookPath:           okLookPath,
-			Runner:             runner,
+			Executor:           ex,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -526,7 +532,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		estStatic, err := planStatic.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Runner: runner})
+		estStatic, err := planStatic.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Executor: ex})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -534,7 +540,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		estBeat, err := planBeat.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Runner: runner})
+		estBeat, err := planBeat.Estimate(context.Background(), tracks, EstimateOptions{SkipFileCheck: true, LookPath: okLookPath, Executor: ex})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -549,7 +555,7 @@ func TestMixPlanEstimateDeepenedSeam(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		estAnim, err := planAnim.Estimate(context.Background(), tracks, EstimateOptions{LookPath: okLookPath, Runner: runner})
+		estAnim, err := planAnim.Estimate(context.Background(), tracks, EstimateOptions{LookPath: okLookPath, Executor: ex})
 		if err != nil {
 			t.Fatal(err)
 		}

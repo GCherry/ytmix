@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GCherry/ytmix/internal/mcp"
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/render"
 	"github.com/GCherry/ytmix/internal/sound"
 )
 
@@ -227,7 +227,7 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, runner); err != nil {
+		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("RunEstimate Path A error: %v", err)
 		}
 		if ffmpegRenderCalled {
@@ -298,7 +298,7 @@ func TestRunEstimate(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, runner); err != nil {
+		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: cfg}, &out, okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("RunEstimate Path D error: %v", err)
 		}
 		if _, err := os.Stat(outDir); !os.IsNotExist(err) {
@@ -322,7 +322,7 @@ func TestRunEstimate(t *testing.T) {
 		}
 	})
 
-	t.Run("Path D dry-run fails upfront before ffprobe when required visualizer filter is missing", func(t *testing.T) {
+	t.Run("Path D dry-run accepts Pure-Go 3dscope without a3dscope, rejects black without color, and enforces LegacyFFmpegFallback", func(t *testing.T) {
 		workDir := t.TempDir()
 		audioDir := filepath.Join(workDir, "tracks")
 		if err := os.Mkdir(audioDir, 0755); err != nil {
@@ -332,29 +332,65 @@ func TestRunEstimate(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		probed := false
-		runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "ffprobe" {
-				probed = true
-				return []byte(`{"format":{"duration":"10.0"}}`), nil
-			}
-			if strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte(" .. showfreqs A->V Freqs\n"), nil
-			}
-			return nil, nil
-		}
-
 		var out bytes.Buffer
-		err := RunEstimate(context.Background(), mixer.MixPlan{Config: mixer.Config{
+		ex3D := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					return []byte(`{"format":{"duration":"10.0"}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return nil, nil
+			},
+		}
+		if err := RunEstimate(context.Background(), mixer.MixPlan{Config: mixer.Config{
 			AudioDir:   audioDir,
 			OutDir:     filepath.Join(workDir, "missing"),
 			Visualizer: "3dscope",
-		}}, &out, okLookPath, runner)
-		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
-			t.Fatalf("expected missing a3dscope error, got: %v", err)
+		}}, &out, okLookPath, ex3D); err != nil {
+			t.Fatalf("expected Pure-Go 3dscope --estimate to succeed without a3dscope, got: %v", err)
+		}
+
+		probed := false
+		exBlack := &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "ffprobe" {
+					probed = true
+					return []byte(`{"format":{"duration":"10.0"}}`), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. showfreqs A->V Freqs\n"), nil
+				}
+				return nil, nil
+			},
+		}
+		err := RunEstimate(context.Background(), mixer.MixPlan{Config: mixer.Config{
+			AudioDir:   audioDir,
+			OutDir:     filepath.Join(workDir, "missing"),
+			Visualizer: "black",
+		}}, &out, okLookPath, exBlack)
+		if err == nil || !strings.Contains(err.Error(), "color") {
+			t.Fatalf("expected missing color error for black preset, got: %v", err)
 		}
 		if probed {
-			t.Fatal("expected missing filter preflight to fail before probing tracks")
+			t.Fatal("expected missing color preflight to fail before probing tracks")
+		}
+
+		probed = false
+		err = RunEstimate(context.Background(), mixer.MixPlan{
+			Config: mixer.Config{
+				AudioDir:   audioDir,
+				OutDir:     filepath.Join(workDir, "missing"),
+				Visualizer: "3dscope",
+			},
+			LegacyFFmpegFallback: true,
+		}, &out, okLookPath, exBlack)
+		if err == nil || !strings.Contains(err.Error(), "a3dscope") {
+			t.Fatalf("expected missing a3dscope error under LegacyFFmpegFallback, got: %v", err)
+		}
+		if probed {
+			t.Fatal("expected legacy missing filter preflight to fail before probing tracks")
 		}
 	})
 
@@ -405,7 +441,7 @@ func TestRunEstimate(t *testing.T) {
 			AudioDir:   audioDir,
 			OutDir:     outDir,
 			TrackMedia: "auto",
-		}}, &out, okLookPath, runner)
+		}}, &out, okLookPath, &render.FakeMediaExecutor{RunFunc: runner})
 		if err != nil {
 			t.Fatalf("RunEstimate segmented error: %v", err)
 		}
@@ -436,18 +472,23 @@ func TestPrintVisualizers(t *testing.T) {
 		context.Background(),
 		&out,
 		func(name string) (string, error) { return "/usr/bin/" + name, nil },
-		func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return []byte(" .. color |->V c\n .. showwaves A->V w\n TS gblur V->V b\n .. scale V->V s\n .. pad V->V p\n .. showfreqs A->V f\n"), nil
+		&render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				return []byte(" .. showfreqs A->V f\n"), nil
+			},
 		},
 	)
 	if err != nil {
 		t.Fatalf("PrintVisualizers error: %v", err)
 	}
 	text := out.String()
-	for _, want := range []string{"black", "ember", "bars", "3dscope", "studio-mint", "oled-ember", "1080p", "1440p", "4k", "ready", "unavailable (missing a3dscope)"} {
+	for _, want := range []string{"black", "ember", "bars", "3dscope", "pure-go", "color=c=black", "studio-mint", "oled-ember", "1080p", "1440p", "4k", "ready", "unavailable (missing color)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("PrintVisualizers missing %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "unavailable (missing a3dscope)") {
+		t.Fatalf("expected Pure-Go 3dscope to report ready even without a3dscope:\n%s", text)
 	}
 }
 
@@ -564,11 +605,13 @@ func TestRunMCPServer(t *testing.T) {
 		&out,
 		&errOut,
 		func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
-		func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			if strings.Contains(strings.Join(args, " "), "-filters") {
-				return []byte(" .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n"), nil
-			}
-			return nil, errors.New("no hwaccel")
+		&render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if strings.Contains(strings.Join(args, " "), "-filters") {
+					return []byte(" .. color |->V c\n .. showfreqs A->V f\n TS gblur V->V b\n"), nil
+				}
+				return nil, errors.New("no hwaccel")
+			},
 		},
 		"linux",
 	)
@@ -775,7 +818,7 @@ func TestRunCLI(t *testing.T) {
 		}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runMix: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.CommandRunner, _ mixer.StreamRunner) error {
+			runMix: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 				gotMixCfg = plan.Config
 				return nil
 			},
@@ -791,7 +834,7 @@ func TestRunCLI(t *testing.T) {
 			stdout: &out,
 			stderr: &errOut,
 			isTTY:  true,
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				return errors.New("mix boom")
 			},
 		})
@@ -817,7 +860,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"--list-visualizers"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			printVisualizers: func(context.Context, io.Writer, func(string) (string, error), mixer.CommandRunner) error {
+			printVisualizers: func(context.Context, io.Writer, func(string) (string, error), mixer.MediaExecutor) error {
 				return errors.New("write failed")
 			},
 		})
@@ -832,7 +875,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"--estimate", "--out-dir", "preview"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runEstimate: func(_ context.Context, plan mixer.MixPlan, w io.Writer, _ func(string) (string, error), _ mixer.CommandRunner) error {
+			runEstimate: func(_ context.Context, plan mixer.MixPlan, w io.Writer, _ func(string) (string, error), _ mixer.MediaExecutor) error {
 				estCfg = plan.Config
 				_, err := io.WriteString(w, "estimate ok\n")
 				return err
@@ -846,7 +889,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"--estimate"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runEstimate: func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.CommandRunner) error {
+			runEstimate: func(context.Context, mixer.MixPlan, io.Writer, func(string) (string, error), mixer.MediaExecutor) error {
 				return errors.New("estimate boom")
 			},
 		})
@@ -887,7 +930,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"mcp"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error {
+			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mixer.MediaExecutor, string) error {
 				return context.Canceled
 			},
 		})
@@ -899,7 +942,7 @@ func TestRunCLI(t *testing.T) {
 		code = run(context.Background(), []string{"mcp"}, cliDeps{
 			stdout: &out,
 			stderr: &errOut,
-			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error {
+			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mixer.MediaExecutor, string) error {
 				return errors.New("mcp boom")
 			},
 		})
@@ -1031,7 +1074,7 @@ func TestCLISoundNotifications(t *testing.T) {
 		mixCalled := false
 		code := run(context.Background(), []string{"--sound", "bogus"}, cliDeps{
 			stderr: &stderr,
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				mixCalled = true
 				return nil
 			},
@@ -1048,7 +1091,7 @@ func TestCLISoundNotifications(t *testing.T) {
 		for _, args := range [][]string{nil, {"--sound", "none"}} {
 			soundCalled := false
 			code := run(context.Background(), args, cliDeps{
-				runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+				runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 					return nil
 				},
 				playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {
@@ -1070,7 +1113,7 @@ func TestCLISoundNotifications(t *testing.T) {
 		var gotKind sound.Kind
 		called := false
 		code := run(context.Background(), []string{"--sound", "chime"}, cliDeps{
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				return nil
 			},
 			playSound: func(_ context.Context, spec sound.Spec, kind sound.Kind, _ sound.Options) error {
@@ -1091,7 +1134,7 @@ func TestCLISoundNotifications(t *testing.T) {
 	t.Run("custom wav path plays KindComplete", func(t *testing.T) {
 		var gotSpec sound.Spec
 		code := run(context.Background(), []string{"--sound", customWAV}, cliDeps{
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				return nil
 			},
 			playSound: func(_ context.Context, spec sound.Spec, _ sound.Kind, _ sound.Options) error {
@@ -1111,7 +1154,7 @@ func TestCLISoundNotifications(t *testing.T) {
 		var gotKind sound.Kind
 		called := false
 		code := run(context.Background(), []string{"--sound", "ding"}, cliDeps{
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				return errors.New("ffmpeg failed")
 			},
 			playSound: func(_ context.Context, _ sound.Spec, kind sound.Kind, _ sound.Options) error {
@@ -1131,7 +1174,7 @@ func TestCLISoundNotifications(t *testing.T) {
 	t.Run("context canceled suppresses error cue", func(t *testing.T) {
 		called := false
 		code := run(context.Background(), []string{"--sound", "chime"}, cliDeps{
-			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.CommandRunner, mixer.StreamRunner) error {
+			runMix: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
 				return context.Canceled
 			},
 			playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {
@@ -1150,7 +1193,7 @@ func TestCLISoundNotifications(t *testing.T) {
 	t.Run("mcp subcommand remains silent", func(t *testing.T) {
 		called := false
 		code := run(context.Background(), []string{"mcp"}, cliDeps{
-			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mcp.CommandRunner, string) error {
+			runMCP: func(context.Context, io.Reader, io.Writer, io.Writer, func(string) (string, error), mixer.MediaExecutor, string) error {
 				return nil
 			},
 			playSound: func(context.Context, sound.Spec, sound.Kind, sound.Options) error {

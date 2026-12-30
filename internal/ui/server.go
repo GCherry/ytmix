@@ -41,9 +41,7 @@ type Config struct {
 	AllowDirs           []string
 	IncludeHomeRoot     bool
 	LookPath            func(string) (string, error)
-	Runner              mixer.CommandRunner
-	StreamRunner        mixer.StreamRunner
-	FramePipeRunner     render.FramePipeRunner
+	Executor            mixer.MediaExecutor
 	PickPath            PickPathFunc
 	FontLister          func(goos string) subtitle.FontCatalog
 	GOOS                string
@@ -129,14 +127,8 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.LookPath == nil {
 		return nil, errors.New("lookPath function is required")
 	}
-	if cfg.Runner == nil {
-		cfg.Runner = mixer.ExecCommandRunner
-		if cfg.StreamRunner == nil {
-			cfg.StreamRunner = mixer.ExecStreamRunner
-		}
-		if cfg.FramePipeRunner == nil {
-			cfg.FramePipeRunner = render.ExecFramePipeRunner
-		}
+	if cfg.Executor == nil {
+		cfg.Executor = mixer.DefaultMediaExecutor
 	}
 	if cfg.GOOS == "" {
 		cfg.GOOS = runtime.GOOS
@@ -183,11 +175,10 @@ func NewServer(cfg Config) (*Server, error) {
 		baseCtx:       baseCtx,
 		cancel:        cancel,
 		renderJobs: mixjob.NewManager(mixjob.ManagerConfig{
-			MaxJobs:      cfg.MaxJobs,
-			LookPath:     cfg.LookPath,
-			Runner:       cfg.Runner,
-			StreamRunner: cfg.StreamRunner,
-			OnEvict:      store.evictRenderJob,
+			MaxJobs:  cfg.MaxJobs,
+			LookPath: cfg.LookPath,
+			Executor: cfg.Executor,
+			OnEvict:  store.evictRenderJob,
 		}),
 		store:        store,
 		mux:          http.NewServeMux(),
@@ -313,11 +304,11 @@ func (s *Server) serveEmbeddedAsset(w http.ResponseWriter, name, contentType str
 }
 
 func (s *Server) detectEncoder(ctx context.Context) render.EncoderInfo {
-	return s.encoderCache.DetectEncoder(ctx, s.cfg.Runner)
+	return s.encoderCache.DetectEncoder(ctx, s.cfg.Executor)
 }
 
 func (s *Server) detectPathDEncoder(ctx context.Context, resolution string) render.EncoderInfo {
-	return s.encoderCache.DetectPathDEncoder(ctx, resolution, s.cfg.Runner)
+	return s.encoderCache.DetectPathDEncoder(ctx, resolution, s.cfg.Executor)
 }
 
 func (s *Server) detectFilters(ctx context.Context) map[string]bool {
@@ -326,7 +317,7 @@ func (s *Server) detectFilters(ctx context.Context) map[string]bool {
 		if probeCtx == nil {
 			probeCtx = ctx
 		}
-		filters, err := render.DetectFilters(probeCtx, s.cfg.Runner)
+		filters, err := render.DetectFilters(probeCtx, s.cfg.Executor)
 		if err != nil {
 			return
 		}

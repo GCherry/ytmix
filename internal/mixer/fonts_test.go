@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GCherry/ytmix/internal/render"
 )
 
 func TestRunMaterializesBundledFontsAndPassesFontsDir(t *testing.T) {
@@ -42,7 +44,7 @@ func TestRunMaterializesBundledFontsAndPassesFontsDir(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("Run error: %v", err)
 		}
 		if !sawFontsDir {
@@ -71,7 +73,7 @@ func TestRunMaterializesBundledFontsAndPassesFontsDir(t *testing.T) {
 		}
 
 		var stdout bytes.Buffer
-		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, runner, nil); err != nil {
+		if err := Run(context.Background(), MixPlan{Config: cfg}, NewCLITelemetry(&stdout, false), okLookPath, &render.FakeMediaExecutor{RunFunc: runner}); err != nil {
 			t.Fatalf("Run error: %v", err)
 		}
 	})

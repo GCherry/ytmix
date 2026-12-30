@@ -11,16 +11,15 @@ import (
 
 	"github.com/GCherry/ytmix/internal/loopgen"
 	"github.com/GCherry/ytmix/internal/mixer"
-	"github.com/GCherry/ytmix/internal/render"
 )
 
 // LoopDeps provides optional dependencies for loop estimation and generation MCP tools.
 type LoopDeps struct {
-	Runner              CommandRunner
-	FramePipeRunner     render.FramePipeRunner
-	GOOS                string
-	LoopCacheDir        string
-	ProvidersConfigPath string
+	Executor             mixer.MediaExecutor
+	LegacyFFmpegFallback bool
+	GOOS                 string
+	LoopCacheDir         string
+	ProvidersConfigPath  string
 }
 
 type estimateTrackLoopInput struct {
@@ -182,11 +181,11 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 			SourceName:        filepath.Base(srcPath),
 			ConfirmCostUSD:    in.ConfirmCostUSD,
 		}, mixer.LoopOptions{
-			CacheDir:            deps.LoopCacheDir,
-			ProvidersConfigPath: deps.ProvidersConfigPath,
-			GOOS:                deps.GOOS,
-			Runner:              mixer.CommandRunner(deps.Runner),
-			FramePipeRunner:     deps.FramePipeRunner,
+			CacheDir:             deps.LoopCacheDir,
+			ProvidersConfigPath:  deps.ProvidersConfigPath,
+			GOOS:                 deps.GOOS,
+			Executor:             deps.Executor,
+			LegacyFFmpegFallback: deps.LegacyFFmpegFallback,
 		}, nil)
 		if err != nil {
 			return CallToolResult{}, err

@@ -87,7 +87,7 @@ func TestGenerateLoopProbesRealClipDurationAndFrameCount(t *testing.T) {
 		SourceName:  "clip.mp4",
 	}, LoopOptions{
 		CacheDir: t.TempDir(),
-		Runner:   fakeRunner,
+		Executor: &render.FakeMediaExecutor{RunFunc: fakeRunner},
 		GOOS:     "linux",
 	}, nil)
 	if err != nil {
@@ -117,13 +117,15 @@ func TestGenerateLoopProbesRealClipDurationAndFrameCount(t *testing.T) {
 		SourceName:  "clip.mp4",
 	}, LoopOptions{
 		CacheDir: filepath.Dir(filepath.Dir(res.CachedPath)),
-		Runner: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			called = true
-			return nil, nil
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+				called = true
+				return nil, nil
+			},
 		},
 	}, nil)
 	if err != nil || !res2.FromCache || called {
-		t.Fatalf("expected cache hit without runner invocation, got res2=%+v err=%v called=%v", res2, err, called)
+		t.Fatalf("expected cache hit without executor invocation, got res2=%+v err=%v called=%v", res2, err, called)
 	}
 }
 
@@ -163,7 +165,7 @@ func TestGenerateLoopLocalRealFFmpeg(t *testing.T) {
 	}
 }
 
-func TestGenerateLoopInvokesFramePipeRunnerWithRunnerSetAndPreservesCardDims(t *testing.T) {
+func TestGenerateLoopInvokesPipeFramesAndPreservesCardDims(t *testing.T) {
 	tmp := t.TempDir()
 	img := image.NewRGBA(image.Rect(0, 0, 160, 120))
 	for y := 0; y < 120; y++ {
@@ -193,20 +195,22 @@ func TestGenerateLoopInvokesFramePipeRunnerWithRunnerSetAndPreservesCardDims(t *
 	opts := LoopOptions{
 		CacheDir: cacheDir,
 		GOOS:     "linux",
-		Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			if strings.Contains(strings.Join(args, " "), "zoompan") {
-				zoompanCalled = true
-			}
-			return nil, nil
-		},
-		FramePipeRunner: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
-			pipeCalled = true
-			var raw bytes.Buffer
-			if err := writeFrames(ctx, &raw); err != nil {
-				return err
-			}
-			// #nosec G304 -- test writes mock MP4 bytes to staged output path.
-			return os.WriteFile(args[len(args)-1], []byte("mock-square-mp4"), 0o600)
+		Executor: &render.FakeMediaExecutor{
+			RunFunc: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if strings.Contains(strings.Join(args, " "), "zoompan") {
+					zoompanCalled = true
+				}
+				return nil, nil
+			},
+			PipeFramesFunc: func(ctx context.Context, _ func(string), writeFrames func(context.Context, io.Writer) error, _ string, args ...string) error {
+				pipeCalled = true
+				var raw bytes.Buffer
+				if err := writeFrames(ctx, &raw); err != nil {
+					return err
+				}
+				// #nosec G304 -- test writes mock MP4 bytes to staged output path.
+				return os.WriteFile(args[len(args)-1], []byte("mock-square-mp4"), 0o600)
+			},
 		},
 	}
 
@@ -215,7 +219,7 @@ func TestGenerateLoopInvokesFramePipeRunnerWithRunnerSetAndPreservesCardDims(t *
 		t.Fatalf("GenerateLoop: %v", err)
 	}
 	if !pipeCalled || zoompanCalled {
-		t.Fatalf("expected FramePipeRunner=true zoompan=false, got pipe=%v zoompan=%v", pipeCalled, zoompanCalled)
+		t.Fatalf("expected PipeFrames=true zoompan=false, got pipe=%v zoompan=%v", pipeCalled, zoompanCalled)
 	}
 	if res.Width != 1080 || res.Height != 1080 {
 		t.Fatalf("expected square 1080x1080 Art Card dimensions, got %dx%d", res.Width, res.Height)
@@ -264,9 +268,8 @@ func TestGenerateLoopArtCardSquareRealFFmpeg(t *testing.T) {
 			SourceBytes:     pngBuf.Bytes(),
 			SourceName:      "wide.png",
 		}, LoopOptions{
-			CacheDir:        cacheDir,
-			Runner:          ExecCommandRunner,
-			FramePipeRunner: render.ExecFramePipeRunner,
+			CacheDir: cacheDir,
+			Executor: DefaultMediaExecutor,
 		}, nil)
 		if err != nil {
 			t.Fatalf("GenerateLoop(art card, %s): %v", style, err)

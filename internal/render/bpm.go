@@ -29,16 +29,14 @@ type BPMResult struct {
 	HighConfidence bool    `json:"highConfidence"`
 }
 
-// DetectTrackBPM decodes up to 45 seconds of audioPath via extractor (defaulting to ExecPCMExtractor)
+// DetectTrackBPM decodes up to 45 seconds of audioPath via ex (defaulting to DefaultMediaExecutor)
 // and estimates its tempo, downbeat phase, and confidence in pure Go.
-func DetectTrackBPM(ctx context.Context, audioPath string, extractor PCMExtractor) (BPMResult, error) {
+func DetectTrackBPM(ctx context.Context, audioPath string, ex MediaExecutor) (BPMResult, error) {
 	if strings.TrimSpace(audioPath) == "" {
 		return BPMResult{}, errors.New("audio path is required for BPM detection")
 	}
-	if extractor == nil {
-		extractor = ExecPCMExtractor
-	}
-	r, waitFn, err := extractor(ctx, audioPath, 0, bpmMaxAnalyzeSeconds)
+	ex = execOrDefault(ex)
+	r, waitFn, err := ex.ExtractPCM(ctx, audioPath, 0, bpmMaxAnalyzeSeconds)
 	if err != nil {
 		return BPMResult{}, fmt.Errorf("extract PCM for BPM detection: %w", err)
 	}
