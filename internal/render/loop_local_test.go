@@ -238,3 +238,55 @@ func TestGenerateLocalAnimatedLoopDefaultAndLegacyOptIn(t *testing.T) {
 		t.Fatalf("expected zoompan filter in legacy args: %v", runCalls[0].Args)
 	}
 }
+
+func TestDecodeStaticImageFallbackUsesMediaExecutor(t *testing.T) {
+	tmp := t.TempDir()
+	webpPath := filepath.Join(tmp, "cover.webp")
+	if err := os.WriteFile(webpPath, []byte("not-a-stdlib-image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, makeTestArtwork(160, 120)); err != nil {
+		t.Fatal(err)
+	}
+	fakeExec := &FakeMediaExecutor{
+		RunFunc: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "ffmpeg" {
+				t.Fatalf("expected ffmpeg fallback call, got %q", name)
+			}
+			return pngBuf.Bytes(), nil
+		},
+	}
+
+	outW, outH, err := GenerateLocalBeatMotionLoop(context.Background(), LocalAnimateLoopOptions{
+		InputPath:      webpPath,
+		OutputPath:     filepath.Join(tmp, "out.mp4"),
+		Width:          320,
+		Height:         180,
+		FPS:            10,
+		DurationSec:    3.0,
+		EffectStyle:    LoopStyleWarmGlow,
+		PreserveAspect: true,
+		EncoderArgs:    []string{"-c:v", "libx264"},
+		Executor:       fakeExec,
+	})
+	if err != nil {
+		t.Fatalf("GenerateLocalBeatMotionLoop webp fallback: %v", err)
+	}
+	if outW != 180 || outH != 180 {
+		t.Fatalf("got %dx%d, want 180x180", outW, outH)
+	}
+	runCalls := fakeExec.CallsFor("Run")
+	if len(runCalls) != 1 {
+		t.Fatalf("expected exactly 1 MediaExecutor.Run call for decode fallback, got %d", len(runCalls))
+	}
+	joined := strings.Join(runCalls[0].Args, " ")
+	for _, want := range []string{"-i " + webpPath, "-frames:v 1", "-f image2pipe", "-vcodec png", "pipe:1"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in decode fallback args: %s", want, joined)
+		}
+	}
+	if len(fakeExec.CallsFor("PipeFrames")) != 1 {
+		t.Fatalf("expected 1 PipeFrames call, got %d", len(fakeExec.CallsFor("PipeFrames")))
+	}
+}

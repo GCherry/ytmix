@@ -215,7 +215,7 @@ func resolveTrackSegmentsWithPlan(
 		if len(tracks) > 0 {
 			audioForL0 = tracks[0].Path
 		}
-		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, ex)
+		loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, layer0.BGPath, audioForL0, layer0.TrackBPM, string(render.LayerFullscreen), tempDir, ex, plan.LegacyFFmpegFallback)
 		if animErr != nil {
 			return ResolvedTrackSegments{}, fmt.Errorf("animate Layer 0 Mix Backdrop: %w", animErr)
 		}
@@ -525,7 +525,7 @@ func resolveTrackSegmentsWithPlan(
 			}
 		}
 		if cfg.AnimateLoops && tempDir != "" && layerMode != render.LayerBackdrop && mediaPath != "" && mediaKind == render.BackgroundKindImage {
-			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, ex)
+			loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, mediaPath, tr.Path, trackBPM, string(layerMode), tempDir, ex, plan.LegacyFFmpegFallback)
 			if animErr != nil {
 				return ResolvedTrackSegments{}, fmt.Errorf("animate track %d (%s) visual: %w", i+1, tr.FileName, animErr)
 			}
@@ -595,6 +595,7 @@ func animateStaticVisualForConfig(
 	trackBPM float64,
 	layerMode, workDir string,
 	ex MediaExecutor,
+	legacyFallback bool,
 ) (LoopResult, error) {
 	absPath, err := filepath.Abs(imagePath)
 	if err != nil {
@@ -624,10 +625,11 @@ func animateStaticVisualForConfig(
 		SourceName:      filepath.Base(absPath),
 		ConfirmCostUSD:  cfg.LoopMaxCostUSD,
 	}, LoopOptions{
-		WorkDir:             workDir,
-		CacheDir:            cfg.LoopCacheDir,
-		ProvidersConfigPath: cfg.ProvidersConfigPath,
-		GOOS:                runtime.GOOS,
-		Executor:            ex,
+		WorkDir:              workDir,
+		CacheDir:             cfg.LoopCacheDir,
+		ProvidersConfigPath:  cfg.ProvidersConfigPath,
+		GOOS:                 runtime.GOOS,
+		Executor:             ex,
+		LegacyFFmpegFallback: legacyFallback,
 	}, nil)
 }

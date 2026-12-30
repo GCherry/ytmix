@@ -294,7 +294,7 @@ func runPipeline(ctx context.Context, plan MixPlan, tracks []Track, artProbed bo
 				if len(tracks) > 0 {
 					audioForBG = tracks[0].Path
 				}
-				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, ex)
+				loopRes, animErr := animateStaticVisualForConfig(ctx, cfg, cfg.BG, audioForBG, 0, string(render.LayerFullscreen), tempDir, ex, plan.LegacyFFmpegFallback)
 				if animErr != nil {
 					return fmt.Errorf("animate Background Visual: %w", animErr)
 				}
