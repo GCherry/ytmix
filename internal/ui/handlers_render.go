@@ -357,7 +357,7 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, mixjob.ErrClosed):
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 		default:
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("preserve prior render artifacts: %v", err))
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("start render job: %v", err))
 		}
 		return
 	}
@@ -860,7 +860,7 @@ func streamSSEEvents[T any](
 				return
 			}
 			flusher.Flush()
-			if ev.name == "complete" || ev.name == "error" {
+			if evName := sanitizeSSEEventName(ev.name); evName == "complete" || evName == "error" {
 				return
 			}
 		}
@@ -943,9 +943,12 @@ func (s *Server) openJobArtifact(workspaceDir, filePath string) (*os.File, error
 	return f, err
 }
 
+func sanitizeSSEEventName(name string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(name)
+}
+
 func writeSSEEvent(w io.Writer, ev sseEvent) error {
-	name := strings.NewReplacer("\r", "", "\n", "").Replace(ev.name)
-	if _, err := fmt.Fprintf(w, "event: %s\n", name); err != nil {
+	if _, err := fmt.Fprintf(w, "event: %s\n", sanitizeSSEEventName(ev.name)); err != nil {
 		return err
 	}
 	data := strings.ReplaceAll(ev.data, "\r\n", "\n")

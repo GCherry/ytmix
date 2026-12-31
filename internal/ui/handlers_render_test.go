@@ -393,6 +393,82 @@ func TestWriteSSEEventMultiLineFraming(t *testing.T) {
 	}
 }
 
+func TestAddSessionProtectsActiveRenderSessionFromEviction(t *testing.T) {
+	st := newJobStore()
+	st.maxSessions = 2
+	activeID := "sess_1"
+	st.activeSessionFn = func() string { return activeID }
+
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	dir3 := t.TempDir()
+	st.addSession(&sessionState{id: "sess_1", tempDir: dir1})
+	st.addSession(&sessionState{id: "sess_2", tempDir: dir2})
+	st.addSession(&sessionState{id: "sess_3", tempDir: dir3})
+
+	st.mu.Lock()
+	_, has1 := st.sessions["sess_1"]
+	_, has2 := st.sessions["sess_2"]
+	_, has3 := st.sessions["sess_3"]
+	st.mu.Unlock()
+	if !has1 || !has2 || !has3 {
+		t.Fatalf("expected active oldest session sess_1 to halt ring eviction, got has1=%v has2=%v has3=%v", has1, has2, has3)
+	}
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatalf("expected active session tempDir preserved, got err=%v", err)
+	}
+
+	// Once the active render clears, adding another session evicts oldest sessions normally.
+	activeID = ""
+	st.addSession(&sessionState{id: "sess_4", tempDir: t.TempDir()})
+	st.mu.Lock()
+	_, has1After := st.sessions["sess_1"]
+	_, has2After := st.sessions["sess_2"]
+	st.mu.Unlock()
+	if has1After || has2After {
+		t.Fatalf("expected sess_1 and sess_2 evicted after active render cleared, got has1=%v has2=%v", has1After, has2After)
+	}
+}
+
+func TestServeJobArtifactRejectsCancelledJobWithConflict(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: t.TempDir(),
+		LookPath:     okLookPath,
+		Executor:     stubPipelineRunner(t, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	srv.renderJobs.Close()
+	started := make(chan struct{})
+	srv.renderJobs = mixjob.NewManager(mixjob.ManagerConfig{
+		MaxJobs:  5,
+		LookPath: okLookPath,
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	job, err := srv.renderJobs.Start(mixjob.StartSpec{ID: "job_cancel", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	job.Cancel()
+	<-job.Done()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.ID()+"/output", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for cancelled job artifact, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCopyFileToDirViaOSRoot(t *testing.T) {
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()

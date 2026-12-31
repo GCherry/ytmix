@@ -113,12 +113,13 @@ func newJobStore() *jobStore {
 }
 
 func (st *jobStore) addSession(sess *sessionState) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	// Lock order: jobStore.mu -> Manager.mu (acyclic; Manager.mu never nests jobStore.mu, Job.mu, or EventStream.mu).
 	var activeSessionID string
 	if st.activeSessionFn != nil {
 		activeSessionID = st.activeSessionFn()
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.sessions[sess.id] = sess
 	st.sessionRing = append(st.sessionRing, sess.id)
 	for len(st.sessionRing) > st.maxSessions {

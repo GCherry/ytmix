@@ -667,4 +667,35 @@ func TestHandleLoopJobEventsMultiLineErrorAndLifecycle(t *testing.T) {
 			t.Fatal("handleLoopJobEvents did not exit on live write error")
 		}
 	})
+
+	t.Run("live stream frames multi-line error and exits cleanly", func(t *testing.T) {
+		job := newLoopJob("loop_live_multiline", func() {})
+		srv.store.addLoopJob(job)
+
+		rec := newSSERecorder()
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest(http.MethodGet, "/api/loop-jobs/"+job.id+"/events", nil)
+			srv.Handler().ServeHTTP(rec, req)
+		}()
+
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+			if job.stream.SubscriberCount() > 0 {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		job.stream.Finish(sseEvent{name: "error", data: "live boom\r\nline 2"})
+
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handleLoopJobEvents did not exit on live terminal error event")
+		}
+		want := "event: error\ndata: live boom\ndata: line 2\n\n"
+		if !strings.Contains(rec.String(), want) || strings.Contains(rec.String(), "\r") {
+			t.Fatalf("unexpected live multi-line SSE output: %q", rec.String())
+		}
+	})
 }

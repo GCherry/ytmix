@@ -644,7 +644,16 @@ func (m *Manager) Start(spec StartSpec) (*Job, error) {
 
 	if spec.PreserveCollidingOutputs {
 		if err := preserveCollidingOutputs(candidates, outPath, tsPath); err != nil {
-			m.releaseActive(jobID)
+			m.mu.Lock()
+			wasClosed := m.closed
+			if m.activeJobID == jobID {
+				m.activeJobID = ""
+				m.activeSessionID = ""
+			}
+			m.mu.Unlock()
+			if wasClosed {
+				return nil, ErrClosed
+			}
 			return nil, err
 		}
 	}

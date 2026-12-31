@@ -176,6 +176,12 @@ All checks run in `/home/antigravity/GCherry/ytmix` on `refactor/deepen-mixjob-p
   - `internal/mixer` (`-run '^TestGenerateLoop.*RealFFmpeg'`): `ok` (`394.748s`)
   - `internal/mixer` (`-v -run '^(TestE2ESegmentedPerTrackMedia|TestE2ESegmentedAnimatedLoopAndBeatReactive)$'`): `ok` (`125.141s`; `TestA` `14.83s`, `TestB` `3.96s`, animated loop + beat-reactive `105.24s`)
   - `internal/mixer` (`-v -run 'TestE2EPipeline'`): `ok` (`250.069s`; all 7 subtests: Path A `5.45s`, Path B `7.72s`, Path C `5.56s`, Path D bars `21.89s`, Path D black `2.18s`, Path D ember `102.47s`, Path D waves 1440p `100.44s`)
+- **Post-Review (`L2` Round 1) fixes re-verified** (fixed TOCTOU `st.activeSessionFn()` read inside `jobStore.mu` in `internal/ui/jobs.go`, concurrent `Close()` `ErrClosed` return in `internal/mixjob/mixjob.go`, generalized `"start render job: %v"` error in `handleRender`, shared `sanitizeSSEEventName` in `handlers_render.go`, and added `TestAddSessionProtectsActiveRenderSessionFromEviction`, `TestServeJobArtifactRejectsCancelledJobWithConflict`, and live multi-line terminal error subtest in `handlers_loop_test.go`):
+  - `test -z "$(gofmt -l .)"` — **Passed** (exit `0`, `GOFMT_OK`).
+  - `go vet ./...` — **Passed** (exit `0`).
+  - `golangci-lint run` — **Passed** (exit `0`, `0 issues.`).
+  - `go test -race -count=1 ./internal/mixjob ./internal/ui` — **Passed** (exit `0`; `internal/mixjob` `1.082s`, `internal/ui` `12.203s`).
+  - `python3 /home/antigravity/GCherry/chill-hq/bin/guard.py --check-probes --root /home/antigravity/GCherry/ytmix --base origin/main` — **Passed** (exit `0`).
 
 ## Final Recap
 
