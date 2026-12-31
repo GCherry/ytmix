@@ -1,9 +1,13 @@
 package loopgen
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -316,4 +320,238 @@ func TestFalQueueProviderHappyPath(t *testing.T) {
 	if !sawVideoURL || !sawAudioURL {
 		t.Fatalf("expected fal payload to serialize video_url and audio_url, got video=%v audio=%v", sawVideoURL, sawAudioURL)
 	}
+}
+
+func TestClampDurationSecCanonicalDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		in   float64
+		want float64
+	}{
+		{"zero defaults to 6s", 0, DefaultLoopDurationSec},
+		{"negative defaults to 6s", -1, DefaultLoopDurationSec},
+		{"NaN defaults to 6s", math.NaN(), DefaultLoopDurationSec},
+		{"Inf defaults to 6s", math.Inf(1), DefaultLoopDurationSec},
+		{"below min clamps to 3s", 2.0, MinLoopDurationSec},
+		{"above max clamps to 10s", 12.0, MaxLoopDurationSec},
+		{"fractional rounded", 5.714, 5.71},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClampDurationSec(tc.in); got != tc.want {
+				t.Fatalf("ClampDurationSec(%v) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+	if est := EstimateCost(GenerateRequest{}); est.DurationSec != DefaultLoopDurationSec {
+		t.Fatalf("EstimateCost default DurationSec = %v, want %v", est.DurationSec, DefaultLoopDurationSec)
+	}
+}
+
+func TestCacheKeyDigestParityAndStreamingStore(t *testing.T) {
+	shaHex := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:])
+	}
+
+	img := []byte("img-bytes")
+	vid := []byte("vid-bytes")
+	aud := []byte("aud-bytes")
+	req := GenerateRequest{
+		ProviderID:    FalProviderID,
+		ModelID:       DefaultFalModel,
+		Prompt:        "ambient rain",
+		EffectStyle:   "rain-mist",
+		LayerMode:     "card",
+		DurationSec:   0, // must normalize to 6.0s
+		Resolution:    "1080p",
+		RefAudioBytes: aud,
+	}
+
+	// Static image + audio digest parity.
+	if got, want := ComputeCacheKeyWithDigests(req, MediaDigests{
+		SourceImageSHA256: shaHex(img),
+		RefAudioSHA256:    shaHex(aud),
+	}), ComputeCacheKey(req, img, nil); got != want {
+		t.Fatalf("image digest key mismatch: got %s want %s", got, want)
+	}
+
+	// Reference video (empty source image) + audio digest parity.
+	if got, want := ComputeCacheKeyWithDigests(req, MediaDigests{
+		RefVideoSHA256: shaHex(vid),
+		RefAudioSHA256: shaHex(aud),
+	}), ComputeCacheKey(req, nil, vid); got != want {
+		t.Fatalf("video digest key mismatch: got %s want %s", got, want)
+	}
+
+	cache, err := NewCache(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewCache: %v", err)
+	}
+	key := ComputeCacheKeyWithDigests(req, MediaDigests{SourceImageSHA256: shaHex(img)})
+	saved, err := cache.StoreReader(key, bytes.NewReader([]byte("initial-mp4")), CacheMetadata{ProviderID: LocalProviderID, DurationSec: DefaultLoopDurationSec})
+	if err != nil {
+		t.Fatalf("StoreReader: %v", err)
+	}
+
+	// Empty reader must fail without clobbering existing cached loop.mp4.
+	if _, err := cache.StoreReader(key, bytes.NewReader(nil), CacheMetadata{ProviderID: LocalProviderID}); err == nil {
+		t.Fatal("expected error when storing empty reader")
+	}
+	gotBytes, err := os.ReadFile(saved)
+	if err != nil || string(gotBytes) != "initial-mp4" {
+		t.Fatalf("existing cached loop.mp4 was corrupted after empty StoreReader: %q err=%v", string(gotBytes), err)
+	}
+
+	// StoreFile streams from disk atomically.
+	srcPath := filepath.Join(t.TempDir(), "out.mp4")
+	if err := os.WriteFile(srcPath, []byte("streamed-file-mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key2 := ComputeCacheKeyWithDigests(req, MediaDigests{SourceImageSHA256: shaHex([]byte("img-2"))})
+	saved2, err := cache.StoreFile(key2, srcPath, CacheMetadata{ProviderID: LocalProviderID})
+	if err != nil {
+		t.Fatalf("StoreFile: %v", err)
+	}
+	gotBytes2, err := os.ReadFile(saved2)
+	if err != nil || string(gotBytes2) != "streamed-file-mp4" {
+		t.Fatalf("StoreFile content mismatch: %q err=%v", string(gotBytes2), err)
+	}
+}
+
+func TestProvidersStreamToOutputVideoWriter(t *testing.T) {
+	t.Run("gemini URI and inline stream plus HTTP 500 guard", func(t *testing.T) {
+		var dlStatus atomic.Int32
+		dlStatus.Store(http.StatusOK)
+		cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if code := int(dlStatus.Load()); code != http.StatusOK {
+				http.Error(w, "error-body-must-not-stream", code)
+				return
+			}
+			_, _ = w.Write([]byte("gemini-streamed-mp4"))
+		}))
+		defer cdn.Close()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "inter_stream",
+				"status": "completed",
+				"output_video": map[string]any{
+					"uri": cdn.URL + "/loop.mp4",
+				},
+			})
+		}))
+		defer srv.Close()
+
+		prov := NewGeminiOmniProvider()
+		prov.BaseURL = srv.URL
+		var dst bytes.Buffer
+		res, err := prov.Generate(context.Background(), GenerateRequest{
+			SourceImageBytes:  []byte("png"),
+			APIKey:            "test-key",
+			OutputVideoWriter: &dst,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Gemini stream Generate: %v", err)
+		}
+		if res.VideoBytes != nil || dst.String() != "gemini-streamed-mp4" || res.DurationSec != DefaultLoopDurationSec {
+			t.Fatalf("unexpected Gemini stream result: bytes=%v dst=%q dur=%v", res.VideoBytes, dst.String(), res.DurationSec)
+		}
+
+		// HTTP 500 must fail without writing error body into OutputVideoWriter.
+		dlStatus.Store(http.StatusInternalServerError)
+		var errDst bytes.Buffer
+		if _, err := prov.Generate(context.Background(), GenerateRequest{
+			SourceImageBytes:  []byte("png"),
+			APIKey:            "test-key",
+			OutputVideoWriter: &errDst,
+		}, nil); err == nil {
+			t.Fatal("expected error on Gemini download HTTP 500")
+		}
+		if errDst.Len() != 0 {
+			t.Fatalf("expected empty writer on HTTP 500, got %q", errDst.String())
+		}
+
+		// Inline base64 streaming path.
+		inlineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "inter_inline_stream",
+				"status": "completed",
+				"output_video": map[string]any{
+					"data": base64.StdEncoding.EncodeToString([]byte("gemini-inline-streamed")),
+				},
+			})
+		}))
+		defer inlineSrv.Close()
+		provInline := NewGeminiOmniProvider()
+		provInline.BaseURL = inlineSrv.URL
+		var inlineDst bytes.Buffer
+		resInline, err := provInline.Generate(context.Background(), GenerateRequest{
+			SourceImageBytes:  []byte("png"),
+			APIKey:            "test-key",
+			OutputVideoWriter: &inlineDst,
+		}, nil)
+		if err != nil || resInline.VideoBytes != nil || inlineDst.String() != "gemini-inline-streamed" {
+			t.Fatalf("unexpected Gemini inline stream result: err=%v bytes=%v dst=%q", err, resInline.VideoBytes, inlineDst.String())
+		}
+	})
+
+	t.Run("fal URI stream plus HTTP 500 guard", func(t *testing.T) {
+		var srvURL string
+		var dlStatus atomic.Int32
+		dlStatus.Store(http.StatusOK)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"request_id":   "req-stream",
+					"status_url":   srvURL + "/status",
+					"response_url": srvURL + "/result",
+				})
+			case r.URL.Path == "/status":
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETED"})
+			case r.URL.Path == "/result":
+				_ = json.NewEncoder(w).Encode(map[string]any{"video": map[string]any{"url": srvURL + "/video.mp4"}})
+			case r.URL.Path == "/video.mp4":
+				if code := int(dlStatus.Load()); code != http.StatusOK {
+					http.Error(w, "fal-error-body", code)
+					return
+				}
+				_, _ = w.Write([]byte("fal-streamed-mp4"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		srvURL = srv.URL
+
+		prov := NewFalQueueProvider()
+		prov.BaseURL = srv.URL
+		prov.PollInterval = 5 * time.Millisecond
+		var dst bytes.Buffer
+		res, err := prov.Generate(context.Background(), GenerateRequest{
+			SourceImageBytes:  []byte("png"),
+			APIKey:            "fal-key",
+			OutputVideoWriter: &dst,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Fal stream Generate: %v", err)
+		}
+		if res.VideoBytes != nil || dst.String() != "fal-streamed-mp4" || res.DurationSec != DefaultLoopDurationSec {
+			t.Fatalf("unexpected Fal stream result: bytes=%v dst=%q dur=%v", res.VideoBytes, dst.String(), res.DurationSec)
+		}
+
+		dlStatus.Store(http.StatusInternalServerError)
+		var errDst bytes.Buffer
+		if _, err := prov.Generate(context.Background(), GenerateRequest{
+			SourceImageBytes:  []byte("png"),
+			APIKey:            "fal-key",
+			OutputVideoWriter: &errDst,
+		}, nil); err == nil {
+			t.Fatal("expected error on Fal download HTTP 500")
+		}
+		if errDst.Len() != 0 {
+			t.Fatalf("expected empty writer on Fal HTTP 500, got %q", errDst.String())
+		}
+	})
 }

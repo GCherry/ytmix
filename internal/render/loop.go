@@ -19,6 +19,8 @@ const (
 	MinLoopDurationSec = 3.0
 	// MaxLoopDurationSec is the upper bound for seamless loops (10s).
 	MaxLoopDurationSec = 10.0
+	// DefaultLoopDurationSec is the canonical un-snapped default seamless loop duration (6s).
+	DefaultLoopDurationSec = 6.0
 )
 
 // LoopNormalizeOptions configures deterministic FFmpeg loop normalization, optional duplicate
@@ -293,7 +295,7 @@ func BuildLocalAnimateLoopArgs(opts LocalAnimateLoopOptions) ([]string, error) {
 		if opts.FollowTrackBeat && opts.TrackBPM > 0 {
 			_, dur = SnapLoopDuration(opts.TrackBPM, MinLoopDurationSec, MaxLoopDurationSec)
 		} else {
-			dur = 6.0
+			dur = DefaultLoopDurationSec
 		}
 	}
 	dur = clampFloat(dur, MinLoopDurationSec, MaxLoopDurationSec)

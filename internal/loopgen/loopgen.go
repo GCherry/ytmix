@@ -2,6 +2,7 @@ package loopgen
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"strings"
 )
@@ -9,6 +10,14 @@ import (
 const (
 	// LocalProviderID is the canonical provider ID for zero-cost local FFmpeg Beat-Motion & Seam Repair.
 	LocalProviderID = "local"
+	// MinLoopDurationSec is the lower bound for seamless loops (3s).
+	MinLoopDurationSec = 3.0
+	// MaxLoopDurationSec is the upper bound for seamless loops (10s).
+	MaxLoopDurationSec = 10.0
+	// DefaultLoopDurationSec is the canonical un-snapped default seamless loop duration (6s).
+	DefaultLoopDurationSec = 6.0
+
+	maxProviderVideoBytes int64 = 128 << 20
 )
 
 // MotionPreset selects subtle-motion prompt scaffolding for AI video generation.
@@ -57,6 +66,8 @@ type GenerateRequest struct {
 	FollowTrackBeat   bool         `json:"followTrackBeat"`
 	TrackBPM          float64      `json:"trackBpm"`
 	APIKey            string       `json:"-"`
+	// OutputVideoWriter, when non-nil, receives downloaded/decoded MP4 bytes directly instead of buffering GenerateResult.VideoBytes.
+	OutputVideoWriter io.Writer `json:"-"`
 }
 
 // CostEstimate describes the pre-flight USD cost estimate before dispatching a generation job.
@@ -165,16 +176,16 @@ func NormalizeMotionPreset(p MotionPreset, subtlety int) MotionPreset {
 	}
 }
 
-// ClampDurationSec clamps loop duration to [3.0, 10.0] seconds with a 5.0s default.
+// ClampDurationSec clamps loop duration to [MinLoopDurationSec, MaxLoopDurationSec] (3.0..10.0s) with a 6.0s default.
 func ClampDurationSec(d float64) float64 {
 	if math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 {
-		return 5.0
+		return DefaultLoopDurationSec
 	}
-	if d < 3.0 {
-		return 3.0
+	if d < MinLoopDurationSec {
+		return MinLoopDurationSec
 	}
-	if d > 10.0 {
-		return 10.0
+	if d > MaxLoopDurationSec {
+		return MaxLoopDurationSec
 	}
 	return math.Round(d*100) / 100
 }

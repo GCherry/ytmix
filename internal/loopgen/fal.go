@@ -48,8 +48,8 @@ func (p *FalQueueProvider) Capabilities() ProviderCapabilities {
 		SupportsNativeLoopFlag: true,
 		SupportsReferenceVideo: true,
 		SupportsAudioReference: true,
-		MinDurationSec:         3,
-		MaxDurationSec:         10,
+		MinDurationSec:         int(MinLoopDurationSec),
+		MaxDurationSec:         int(MaxLoopDurationSec),
 		RequiresAPIKey:         true,
 	}
 }
@@ -303,13 +303,29 @@ fetchResult:
 	if err != nil {
 		return GenerateResult{}, fmt.Errorf("download fal video failed: %s", RedactSecrets(err.Error(), apiKey))
 	}
-	videoBytes, err := io.ReadAll(io.LimitReader(dlResp.Body, 128<<20))
-	_ = dlResp.Body.Close()
-	if err != nil {
-		return GenerateResult{}, fmt.Errorf("read fal video stream: %w", err)
-	}
 	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		_ = dlResp.Body.Close()
 		return GenerateResult{}, fmt.Errorf("fal video download HTTP %d", dlResp.StatusCode)
+	}
+	var videoBytes []byte
+	if req.OutputVideoWriter != nil {
+		n, copyErr := io.Copy(req.OutputVideoWriter, io.LimitReader(dlResp.Body, maxProviderVideoBytes+1))
+		_ = dlResp.Body.Close()
+		if copyErr != nil {
+			return GenerateResult{}, fmt.Errorf("stream fal video download: %w", copyErr)
+		}
+		if n == 0 {
+			return GenerateResult{}, errors.New("fal video download is empty")
+		}
+		if n > maxProviderVideoBytes {
+			return GenerateResult{}, fmt.Errorf("fal video download exceeds %d bytes", maxProviderVideoBytes)
+		}
+	} else {
+		videoBytes, err = io.ReadAll(io.LimitReader(dlResp.Body, maxProviderVideoBytes))
+		_ = dlResp.Body.Close()
+		if err != nil {
+			return GenerateResult{}, fmt.Errorf("read fal video stream: %w", err)
+		}
 	}
 
 	est := p.EstimateCost(req)

@@ -102,7 +102,7 @@ func TestSnapLoopDuration(t *testing.T) {
 		{name: "120 BPM snaps to 8 or 16 beats", bpm: 120, minSec: 3, maxSec: 10, wantBeats: 8, wantDur: 4.0},
 		{name: "60 BPM snaps to 4 or 8 beats", bpm: 60, minSec: 3, maxSec: 10, wantBeats: 8, wantDur: 8.0},
 		{name: "160 BPM snaps to 16 beats (6.0s)", bpm: 160, minSec: 3, maxSec: 10, wantBeats: 16, wantDur: 6.0},
-		{name: "zero BPM falls back safely", bpm: 0, minSec: 3, maxSec: 10, wantBeats: 0, wantDur: 5.0},
+		{name: "zero BPM falls back safely", bpm: 0, minSec: 3, maxSec: 10, wantBeats: 0, wantDur: DefaultLoopDurationSec},
 		{name: "tight bounds respected", bpm: 120, minSec: 3, maxSec: 4.5, wantBeats: 8, wantDur: 4.0},
 	}
 
