@@ -178,13 +178,13 @@ func NewServer(cfg Config) (*Server, error) {
 			MaxJobs:  cfg.MaxJobs,
 			LookPath: cfg.LookPath,
 			Executor: cfg.Executor,
-			OnEvict:  store.evictRenderJob,
 		}),
 		store:        store,
 		mux:          http.NewServeMux(),
 		assetsFS:     sub,
 		encoderCache: mixer.NewEncoderCache(baseCtx, cfg.GOOS),
 	}
+	store.activeSessionFn = s.renderJobs.ActiveSessionID
 
 	s.addAllowedRoot("Workspace", absRoot)
 	if homeDir != "" {

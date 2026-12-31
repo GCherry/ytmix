@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GCherry/ytmix/internal/loopgen"
 	"github.com/GCherry/ytmix/internal/mixer"
@@ -566,4 +567,104 @@ func TestTrackLoopRegeneratePreservesSidecarFallbackSource(t *testing.T) {
 	if revResp.Source != "sidecar" || revResp.IsLoop || revResp.EffectStyle != "" {
 		t.Fatalf("expected reverted sidecar response with isLoop=false, got %+v", revResp)
 	}
+}
+
+func TestHandleLoopJobEventsMultiLineErrorAndLifecycle(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: t.TempDir(),
+		LookPath:     okLookPath,
+		Executor:     stubPipelineRunner(t, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	t.Run("rejects cross-origin request with 403", func(t *testing.T) {
+		job := newLoopJob("loop_csrf", func() {})
+		srv.store.addLoopJob(job)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/loop-jobs/"+job.id+"/events", nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := newSSERecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.code != http.StatusForbidden {
+			t.Fatalf("expected 403 for cross-site loop events request, got %d (%s)", rec.code, rec.String())
+		}
+	})
+
+	t.Run("frames multi-line raw error payload safely and exits on terminal event", func(t *testing.T) {
+		job := newLoopJob("loop_multiline", func() {})
+		job.stream.Emit(sseEvent{name: "progress", data: "{\"message\":\"line1\nline2\r\nline3\rline4\"}"})
+		job.stream.Finish(sseEvent{name: "error", data: "ffmpeg failed:\nline 2\r\nline 3\rline 4"})
+		srv.store.addLoopJob(job)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/loop-jobs/"+job.id+"/events", nil)
+		rec := newSSERecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		raw := rec.String()
+		if strings.Contains(raw, "\r") {
+			t.Fatalf("expected CR normalized out of SSE output, got %q", raw)
+		}
+		wantErrFrame := "event: error\n" +
+			"data: ffmpeg failed:\n" +
+			"data: line 2\n" +
+			"data: line 3\n" +
+			"data: line 4\n\n"
+		if !strings.Contains(raw, wantErrFrame) {
+			t.Fatalf("expected multi-line-safe SSE error frame:\n%s\ngot:\n%s", wantErrFrame, raw)
+		}
+		for _, line := range strings.Split(raw, "\n") {
+			if line != "" && !strings.HasPrefix(line, "event: ") && !strings.HasPrefix(line, "data: ") {
+				t.Fatalf("invalid unprefixed SSE line %q in:\n%s", line, raw)
+			}
+		}
+	})
+
+	t.Run("stops replay immediately on pre-canceled context", func(t *testing.T) {
+		job := newLoopJob("loop_ctx", func() {})
+		for i := range 5 {
+			job.stream.Emit(marshalSSEEvent("progress", map[string]int{"index": i}))
+		}
+		srv.store.addLoopJob(job)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/loop-jobs/"+job.id+"/events", nil).WithContext(ctx)
+		rec := newSSERecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.String() != "" {
+			t.Fatalf("expected 0 replay writes on pre-canceled context, got %q", rec.String())
+		}
+	})
+
+	t.Run("exits immediately on live write error", func(t *testing.T) {
+		job := newLoopJob("loop_live_err", func() {})
+		srv.store.addLoopJob(job)
+
+		fw := &failingSSEWriter{failAt: 1, writeErr: io.ErrClosedPipe}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest(http.MethodGet, "/api/loop-jobs/"+job.id+"/events", nil)
+			srv.Handler().ServeHTTP(fw, req)
+		}()
+
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+			if job.stream.SubscriberCount() > 0 {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		job.stream.Finish(marshalSSEEvent("complete", map[string]string{"status": "ok"}))
+
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handleLoopJobEvents did not exit on live write error")
+		}
+	})
 }

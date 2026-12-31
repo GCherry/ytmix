@@ -331,8 +331,6 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		plan.TimestampsPath = preparedCfg.Timestamps
 		plan.OutputsPrepared = true
 	}
-	outPath = plan.OutPath
-	tsPath = plan.TimestampsPath
 
 	jobID, err := mixjob.NewOpaqueID("job")
 	if err != nil {
@@ -340,38 +338,19 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uiJob := newRenderJob(jobID, jobDir, outPath, outName, tsPath, tsName, string(pathKind), nil)
-	sessionID := req.SessionID
-	registered := false
-
 	_, err = s.renderJobs.Start(mixjob.StartSpec{
-		ID:                jobID,
-		Plan:              plan,
-		Tracks:            tracks,
-		UseExplicitTracks: true,
-		TrackCount:        len(tracks),
-		Prepare: func(mj *mixjob.Job) error {
-			if err := s.store.preserveCollidingArtifacts(jobID, outPath, tsPath); err != nil {
-				return err
-			}
-			uiJob.cancel = mj.Cancel
-			s.store.registerRenderJob(uiJob, sessionID)
-			registered = true
-			return nil
-		},
-		OnEvent: func(ev mixer.TelemetryEvent, _ mixjob.Snapshot, emitProgress bool) {
-			emitRenderTelemetrySSE(uiJob, ev, emitProgress)
-		},
-		OnFinish: func(snap mixjob.Snapshot, runErr error) {
-			defer s.store.clearActiveSession(sessionID)
-			s.finishRenderJobSSE(uiJob, snap, runErr)
-		},
+		ID:                       jobID,
+		SessionID:                req.SessionID,
+		WorkspaceDir:             jobDir,
+		OutName:                  outName,
+		TimestampsName:           tsName,
+		PreserveCollidingOutputs: true,
+		Plan:                     plan,
+		Tracks:                   tracks,
+		UseExplicitTracks:        true,
+		TrackCount:               len(tracks),
 	})
 	if err != nil {
-		if registered {
-			s.store.clearActiveSession(sessionID)
-			s.store.evictRenderJob(jobID)
-		}
 		switch {
 		case errors.Is(err, mixjob.ErrBusy):
 			writeError(w, http.StatusConflict, err.Error())
@@ -748,9 +727,17 @@ func (s *Server) parseRenderRequest(w http.ResponseWriter, r *http.Request, jobD
 	return req, bgPath, http.StatusOK, nil
 }
 
-func emitRenderTelemetrySSE(job *renderJob, ev mixer.TelemetryEvent, emitProgress bool) {
+func marshalSSEEvent(name string, payload any) sseEvent {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		raw = []byte(`{}`)
+	}
+	return sseEvent{name: name, data: string(raw)}
+}
+
+func (s *Server) formatRenderSSEEvent(job *mixjob.Job, ev mixjob.Event) sseEvent {
 	switch ev.Kind {
-	case mixer.EventStep:
+	case mixjob.EventStep:
 		stepPayload := map[string]any{
 			"step":     ev.Step,
 			"total":    ev.TotalSteps,
@@ -764,16 +751,13 @@ func emitRenderTelemetrySSE(job *renderJob, ev mixer.TelemetryEvent, emitProgres
 				stepPayload["remainingSec"] = math.Round(ev.RemainingSec)
 			}
 		}
-		job.emit("step", stepPayload)
-	case mixer.EventProgress:
-		if !emitProgress {
-			return
-		}
+		return marshalSSEEvent("step", stepPayload)
+	case mixjob.EventProgress:
 		remSec := -1.0
 		if ev.EstimatedTotalSec > 0 && ev.RemainingSec >= 0 {
 			remSec = math.Round(ev.RemainingSec)
 		}
-		job.emitProgress(map[string]any{
+		return marshalSSEEvent("progress", map[string]any{
 			"step":              ev.Step,
 			"total":             ev.TotalSteps,
 			"progress":          ev.Progress,
@@ -784,59 +768,55 @@ func emitRenderTelemetrySSE(job *renderJob, ev mixer.TelemetryEvent, emitProgres
 			"remainingSec":      remSec,
 			"estimatedTotalSec": ev.EstimatedTotalSec,
 		})
-	case mixer.EventDone:
-		job.emit("log", map[string]any{"message": ev.Message})
-	}
-}
-
-func (s *Server) finishRenderJobSSE(job *renderJob, snap mixjob.Snapshot, err error) {
-	if err != nil {
-		job.finish(jobFailed, err.Error(), "error", map[string]any{
-			"jobId":   job.id,
-			"message": err.Error(),
+	case mixjob.EventLog:
+		return marshalSSEEvent("log", map[string]any{"message": ev.Message})
+	case mixjob.EventError:
+		return marshalSSEEvent("error", map[string]any{
+			"jobId":   job.ID(),
+			"message": ev.Error,
 		})
-		return
-	}
-
-	job.mu.Lock()
-	tsPath := job.tsPath
-	job.mu.Unlock()
-
-	var tsText string
-	if tsFile, openErr := s.openJobArtifact(job, tsPath); openErr == nil {
-		if tsBytes, readErr := io.ReadAll(tsFile); readErr == nil {
-			tsText = string(tsBytes)
+	case mixjob.EventComplete:
+		// Read live post-collision-snapshot paths so late reconnects still see preserved timestampsText.
+		curSnap := job.Snapshot()
+		var tsText string
+		if tsFile, openErr := s.openJobArtifact(curSnap.WorkspaceDir, curSnap.TimestampsPath); openErr == nil {
+			if tsBytes, readErr := io.ReadAll(tsFile); readErr == nil {
+				tsText = string(tsBytes)
+			}
+			_ = tsFile.Close()
 		}
-		_ = tsFile.Close()
-	}
 
-	jobStart := snap.StartedAt
-	if jobStart.IsZero() {
-		jobStart = job.startedAt
-	}
-	actualSec := time.Since(jobStart).Seconds()
+		var actualSec float64
+		if ev.Snapshot.FinishedAt != nil && !ev.Snapshot.StartedAt.IsZero() {
+			actualSec = max(0, ev.Snapshot.FinishedAt.Sub(ev.Snapshot.StartedAt).Seconds())
+		} else if !ev.Snapshot.StartedAt.IsZero() {
+			actualSec = max(0, time.Since(ev.Snapshot.StartedAt).Seconds())
+		}
 
-	job.finish(jobComplete, "", "complete", map[string]any{
-		"jobId":          job.id,
-		"renderingPath":  job.renderingPath,
-		"timestampsText": tsText,
-		"outputUrl":      fmt.Sprintf("/api/render/%s/output", job.id),
-		"timestampsUrl":  fmt.Sprintf("/api/render/%s/timestamps", job.id),
-		"outputName":     job.outName,
-		"timestampsName": job.tsName,
-		"estimatedSec":   snap.EstimatedTotalSec,
-		"actualSec":      actualSec,
-	})
+		return marshalSSEEvent("complete", map[string]any{
+			"jobId":          curSnap.ID,
+			"renderingPath":  curSnap.RenderingPath,
+			"timestampsText": tsText,
+			"outputUrl":      fmt.Sprintf("/api/render/%s/output", curSnap.ID),
+			"timestampsUrl":  fmt.Sprintf("/api/render/%s/timestamps", curSnap.ID),
+			"outputName":     curSnap.OutName,
+			"timestampsName": curSnap.TimestampsName,
+			"estimatedSec":   curSnap.EstimatedTotalSec,
+			"actualSec":      actualSec,
+		})
+	default:
+		return sseEvent{name: string(ev.Kind), data: `{}`}
+	}
 }
 
-func (s *Server) handleRenderEvents(w http.ResponseWriter, r *http.Request) {
-	jobID := r.PathValue("id")
-	job, ok := s.store.getJob(jobID)
-	if !ok {
-		writeError(w, http.StatusNotFound, "render job not found")
-		return
-	}
-
+func streamSSEEvents[T any](
+	w http.ResponseWriter,
+	r *http.Request,
+	source interface {
+		Subscribe() ([]T, <-chan T, bool, func())
+	},
+	toSSE func(T) sseEvent,
+) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
@@ -848,14 +828,14 @@ func (s *Server) handleRenderEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	history, ch, done := job.subscribe()
-	defer job.unsubscribe(ch)
+	history, ch, done, unsubscribe := source.Subscribe()
+	defer unsubscribe()
 
-	for _, ev := range history {
+	for _, item := range history {
 		if r.Context().Err() != nil {
 			return
 		}
-		if err := writeSSEEvent(w, ev); err != nil {
+		if err := writeSSEEvent(w, toSSE(item)); err != nil {
 			return
 		}
 	}
@@ -871,10 +851,11 @@ func (s *Server) handleRenderEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev, open := <-ch:
+		case item, open := <-ch:
 			if !open {
 				return
 			}
+			ev := toSSE(item)
 			if err := writeSSEEvent(w, ev); err != nil {
 				return
 			}
@@ -886,6 +867,23 @@ func (s *Server) handleRenderEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleRenderEvents(w http.ResponseWriter, r *http.Request) {
+	if err := requireSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	jobID := r.PathValue("id")
+	job, ok := s.renderJobs.Get(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "render job not found")
+		return
+	}
+
+	streamSSEEvents(w, r, job, func(ev mixjob.Event) sseEvent {
+		return s.formatRenderSSEEvent(job, ev)
+	})
+}
+
 func (s *Server) handleRenderOutput(w http.ResponseWriter, r *http.Request) {
 	s.serveJobArtifact(w, r, true)
 }
@@ -895,35 +893,31 @@ func (s *Server) handleRenderTimestamps(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) serveJobArtifact(w http.ResponseWriter, r *http.Request, isOutput bool) {
-	job, ok := s.store.getJob(r.PathValue("id"))
+	snap, ok := s.renderJobs.Snapshot(r.PathValue("id"))
 	if !ok {
 		writeError(w, http.StatusNotFound, "render job not found")
 		return
 	}
 
-	job.mu.Lock()
-	status := job.status
-	errMsg := job.errMsg
-	filePath := job.tsPath
-	fileName := job.tsName
-	contentType := "text/plain; charset=utf-8"
-	if isOutput {
-		filePath = job.outPath
-		fileName = job.outName
-		contentType = "video/mp4"
-	}
-	job.mu.Unlock()
-
-	if status == jobRunning {
+	if snap.Status == mixjob.StatusRunning {
 		writeError(w, http.StatusConflict, "render job is still in progress")
 		return
 	}
-	if status == jobFailed {
-		writeError(w, http.StatusConflict, fmt.Sprintf("render job failed: %s", errMsg))
+	if snap.Status == mixjob.StatusFailed || snap.Status == mixjob.StatusCancelled {
+		writeError(w, http.StatusConflict, fmt.Sprintf("render job failed: %s", snap.Error))
 		return
 	}
 
-	f, err := s.openJobArtifact(job, filePath)
+	filePath := snap.TimestampsPath
+	fileName := snap.TimestampsName
+	contentType := "text/plain; charset=utf-8"
+	if isOutput {
+		filePath = snap.OutPath
+		fileName = snap.OutName
+		contentType = "video/mp4"
+	}
+
+	f, err := s.openJobArtifact(snap.WorkspaceDir, filePath)
 	if err != nil {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("artifact not available: %v", err))
 		return
@@ -941,19 +935,22 @@ func (s *Server) serveJobArtifact(w http.ResponseWriter, r *http.Request, isOutp
 	http.ServeContent(w, r, fileName, info.ModTime(), f)
 }
 
-func (s *Server) openJobArtifact(job *renderJob, filePath string) (*os.File, error) {
-	if job.dir != "" && isPathWithinRoot(job.dir, filePath) {
-		return openFileInDir(job.dir, filePath)
+func (s *Server) openJobArtifact(workspaceDir, filePath string) (*os.File, error) {
+	if workspaceDir != "" && isPathWithinRoot(workspaceDir, filePath) {
+		return openFileInDir(workspaceDir, filePath)
 	}
 	f, _, _, err := s.openAllowedFile(filePath)
 	return f, err
 }
 
 func writeSSEEvent(w io.Writer, ev sseEvent) error {
-	if _, err := fmt.Fprintf(w, "event: %s\n", ev.name); err != nil {
+	name := strings.NewReplacer("\r", "", "\n", "").Replace(ev.name)
+	if _, err := fmt.Fprintf(w, "event: %s\n", name); err != nil {
 		return err
 	}
-	for line := range strings.SplitSeq(ev.data, "\n") {
+	data := strings.ReplaceAll(ev.data, "\r\n", "\n")
+	data = strings.ReplaceAll(data, "\r", "\n")
+	for line := range strings.SplitSeq(data, "\n") {
 		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
 			return err
 		}

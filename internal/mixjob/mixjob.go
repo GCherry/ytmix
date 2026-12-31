@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +37,35 @@ const (
 	StatusCancelled Status = "cancelled"
 )
 
+// EventKind identifies the type of replayable Mix job event emitted by EventStream.
+type EventKind string
+
+const (
+	EventStep     EventKind = "step"
+	EventProgress EventKind = "progress"
+	EventLog      EventKind = "log"
+	EventComplete EventKind = "complete"
+	EventError    EventKind = "error"
+)
+
+// Event is a transport-neutral lifecycle or telemetry event delivered via Job.Subscribe.
+type Event struct {
+	Kind              EventKind
+	Step              int
+	TotalSteps        int
+	Progress          int
+	Message           string
+	Detail            string
+	Substage          string
+	OutTimeSec        float64
+	TotalDurationSec  float64
+	Speed             string
+	RemainingSec      float64
+	EstimatedTotalSec float64
+	Error             string
+	Snapshot          Snapshot
+}
+
 // RunFunc executes the full Mix pipeline from plan.Config.AudioDir.
 type RunFunc func(ctx context.Context, plan mixer.MixPlan, sink mixer.TelemetrySink, lookPath func(string) (string, error), ex mixer.MediaExecutor) error
 
@@ -52,6 +84,10 @@ func NewOpaqueID(prefix string) (string, error) {
 // Snapshot is an immutable point-in-time view of a Mix render job and its reduced telemetry state.
 type Snapshot struct {
 	ID                string
+	SessionID         string
+	WorkspaceDir      string
+	OutName           string
+	TimestampsName    string
 	Status            Status
 	Step              int
 	TotalSteps        int
@@ -117,19 +153,27 @@ func (t *ProgressThrottle) Allow(step, progress int) bool {
 	return shouldEmit
 }
 
-// Job tracks the live state, cancellation handle, and completion signal of a single Mix render.
+// Job tracks the live state, replayable event stream, optional workspace directory,
+// cancellation handle, and completion signal of a single Mix render.
+// Lock order: Job.mu -> EventStream.mu (strictly one-way; Manager.mu never nests Job.mu).
 type Job struct {
 	id             string
+	sessionID      string
+	workspaceDir   string
+	outName        string
+	timestampsName string
 	renderingPath  string
 	segmented      bool
-	outPath        string
-	timestampsPath string
 	trackCount     int
 	startedAt      time.Time
 	cancel         context.CancelFunc
 	done           chan struct{}
+	stream         *EventStream[Event]
+	cleanupOnce    sync.Once
 
 	mu                sync.Mutex
+	outPath           string
+	timestampsPath    string
 	status            Status
 	step              int
 	totalSteps        int
@@ -153,9 +197,19 @@ func (j *Job) ID() string {
 	return j.id
 }
 
-// Done returns a channel that closes once the job finishes (including any OnFinish hook).
+// Done returns a channel that closes once the job finishes.
 func (j *Job) Done() <-chan struct{} {
 	return j.done
+}
+
+// Subscribe attaches a live subscriber to the job's replayable event stream.
+func (j *Job) Subscribe() (history []Event, ch <-chan Event, done bool, unsubscribe func()) {
+	return j.stream.Subscribe()
+}
+
+// SubscriberCount reports the number of currently attached live event subscribers.
+func (j *Job) SubscriberCount() int {
+	return j.stream.SubscriberCount()
 }
 
 // Cancel requests cancellation of the job's execution context.
@@ -178,6 +232,15 @@ func (j *Job) Snapshot() Snapshot {
 	return j.snapshotLocked()
 }
 
+func (j *Job) cleanup() {
+	j.cleanupOnce.Do(func() {
+		j.stream.Close()
+		if j.workspaceDir != "" {
+			os.RemoveAll(j.workspaceDir)
+		}
+	})
+}
+
 func (j *Job) snapshotLocked() Snapshot {
 	var estCopy *render.MixEstimate
 	if j.estimate != nil {
@@ -191,6 +254,10 @@ func (j *Job) snapshotLocked() Snapshot {
 	}
 	return Snapshot{
 		ID:                j.id,
+		SessionID:         j.sessionID,
+		WorkspaceDir:      j.workspaceDir,
+		OutName:           j.outName,
+		TimestampsName:    j.timestampsName,
 		Status:            j.status,
 		Step:              j.step,
 		TotalSteps:        j.totalSteps,
@@ -216,7 +283,7 @@ func (j *Job) snapshotLocked() Snapshot {
 	}
 }
 
-func (j *Job) applyTelemetry(ev mixer.TelemetryEvent) Snapshot {
+func (j *Job) applyTelemetry(ev mixer.TelemetryEvent, emitProgress bool) Snapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.status != StatusRunning {
@@ -245,6 +312,17 @@ func (j *Job) applyTelemetry(ev mixer.TelemetryEvent) Snapshot {
 				j.totalDurationSec = cp.MixDurationSec
 			}
 		}
+		j.stream.Emit(Event{
+			Kind:              EventStep,
+			Step:              ev.Step,
+			TotalSteps:        ev.TotalSteps,
+			Progress:          ev.Progress,
+			Message:           ev.Message,
+			Detail:            ev.Detail,
+			Substage:          ev.Substage,
+			RemainingSec:      ev.RemainingSec,
+			EstimatedTotalSec: ev.EstimatedTotalSec,
+		})
 	case mixer.EventProgress:
 		j.step = ev.Step
 		j.progress = ev.Progress
@@ -266,6 +344,22 @@ func (j *Job) applyTelemetry(ev mixer.TelemetryEvent) Snapshot {
 		if ev.EstimatedTotalSec > 0 {
 			j.estimatedTotalSec = ev.EstimatedTotalSec
 		}
+		if emitProgress {
+			j.stream.EmitProgress(Event{
+				Kind:              EventProgress,
+				Step:              ev.Step,
+				TotalSteps:        ev.TotalSteps,
+				Progress:          ev.Progress,
+				Message:           ev.Message,
+				Detail:            ev.Detail,
+				Substage:          ev.Substage,
+				OutTimeSec:        ev.OutTimeSec,
+				TotalDurationSec:  ev.TotalDurationSec,
+				Speed:             ev.Speed,
+				RemainingSec:      ev.RemainingSec,
+				EstimatedTotalSec: ev.EstimatedTotalSec,
+			})
+		}
 	case mixer.EventDone:
 		j.step = ev.Step
 		j.progress = ev.Progress
@@ -279,6 +373,15 @@ func (j *Job) applyTelemetry(ev mixer.TelemetryEvent) Snapshot {
 		if ev.EstimatedTotalSec > 0 {
 			j.estimatedTotalSec = ev.EstimatedTotalSec
 		}
+		j.stream.Emit(Event{
+			Kind:              EventLog,
+			Step:              ev.Step,
+			TotalSteps:        ev.TotalSteps,
+			Progress:          ev.Progress,
+			Message:           ev.Message,
+			TotalDurationSec:  ev.TotalDurationSec,
+			EstimatedTotalSec: ev.EstimatedTotalSec,
+		})
 	}
 	return j.snapshotLocked()
 }
@@ -312,7 +415,32 @@ func (j *Job) finish(err error, now time.Time) Snapshot {
 	}
 	fin := now
 	j.finishedAt = &fin
-	return j.snapshotLocked()
+	snap := j.snapshotLocked()
+	if err == nil {
+		j.stream.Finish(Event{
+			Kind:              EventComplete,
+			Step:              j.step,
+			TotalSteps:        j.totalSteps,
+			Progress:          j.progress,
+			Message:           j.message,
+			Detail:            j.detail,
+			TotalDurationSec:  j.totalDurationSec,
+			EstimatedTotalSec: j.estimatedTotalSec,
+			Snapshot:          snap,
+		})
+	} else {
+		j.stream.Finish(Event{
+			Kind:       EventError,
+			Step:       j.step,
+			TotalSteps: j.totalSteps,
+			Progress:   j.progress,
+			Message:    j.message,
+			Detail:     j.detail,
+			Error:      err.Error(),
+			Snapshot:   snap,
+		})
+	}
+	return snap
 }
 
 // ManagerConfig configures a shared Mix Job Manager.
@@ -328,28 +456,23 @@ type ManagerConfig struct {
 
 // StartSpec describes a single async Mix render job submitted to Manager.Start.
 type StartSpec struct {
-	ID                string
-	Plan              mixer.MixPlan
-	Tracks            []mixer.Track
-	UseExplicitTracks bool
-	TrackCount        int
-	Estimate          *render.MixEstimate
-	InitialMessage    string
-
-	// Prepare runs while the single active render slot is reserved and before the job is
-	// committed to the ring or launched. Returning an error rolls back the reservation.
-	Prepare func(job *Job) error
-
-	// OnEvent runs synchronously after each TelemetryEvent is reduced into Snapshot.
-	// For EventProgress, emitProgress reflects ProgressThrottle.Allow.
-	OnEvent func(ev mixer.TelemetryEvent, snap Snapshot, emitProgress bool)
-
-	// OnFinish runs after the terminal Snapshot is recorded and before Done() closes.
-	OnFinish func(snap Snapshot, err error)
+	ID                       string
+	SessionID                string
+	WorkspaceDir             string
+	OutName                  string
+	TimestampsName           string
+	PreserveCollidingOutputs bool
+	Plan                     mixer.MixPlan
+	Tracks                   []mixer.Track
+	UseExplicitTracks        bool
+	TrackCount               int
+	Estimate                 *render.MixEstimate
+	InitialMessage           string
 }
 
 // Manager coordinates single-active-Mix locking, bounded ring retention, telemetry snapshot
-// reduction, cancellation, and graceful shutdown draining for async Mix render jobs.
+// reduction, replayable event streaming, colliding-output snapshotting, cancellation, and
+// graceful shutdown draining for async Mix render jobs.
 type Manager struct {
 	maxJobs         int
 	lookPath        func(string) (string, error)
@@ -363,11 +486,12 @@ type Manager struct {
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu          sync.Mutex
-	closed      bool
-	jobs        map[string]*Job
-	jobRing     []string
-	activeJobID string
+	mu              sync.Mutex
+	closed          bool
+	jobs            map[string]*Job
+	jobRing         []string
+	activeJobID     string
+	activeSessionID string
 }
 
 // NewManager constructs a Manager with safe defaults.
@@ -430,6 +554,13 @@ func (m *Manager) ActiveJobID() string {
 	return m.activeJobID
 }
 
+// ActiveSessionID returns the SessionID associated with the currently running Mix render job, or "".
+func (m *Manager) ActiveSessionID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeSessionID
+}
+
 // Get returns a retained Job by ID.
 func (m *Manager) Get(jobID string) (*Job, bool) {
 	m.mu.Lock()
@@ -447,8 +578,10 @@ func (m *Manager) Snapshot(jobID string) (Snapshot, bool) {
 	return j.Snapshot(), true
 }
 
-// Start reserves the active render slot, executes any Prepare hook, commits the job to the
-// bounded ring (evicting oldest completed jobs), and starts the Mix render asynchronously.
+// Start reserves the active render slot, optionally preserves colliding outputs of prior
+// completed jobs into their WorkspaceDir, commits the job to the bounded ring (evicting
+// oldest completed jobs), and starts the Mix render asynchronously.
+// On error, caller retains ownership of spec.WorkspaceDir.
 func (m *Manager) Start(spec StartSpec) (*Job, error) {
 	jobID := strings.TrimSpace(spec.ID)
 	if jobID == "" {
@@ -486,8 +619,10 @@ func (m *Manager) Start(spec StartSpec) (*Job, error) {
 	if tsPath == "" {
 		tsPath = spec.Plan.Config.Timestamps
 	}
+	sessionID := strings.TrimSpace(spec.SessionID)
 
-	// Reserve the active slot before running Prepare or launching.
+	// Reserve the active slot (and snapshot candidate jobs) before running I/O outside Manager.mu.
+	var candidates []*Job
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -498,19 +633,38 @@ func (m *Manager) Start(spec StartSpec) (*Job, error) {
 		return nil, ErrBusy
 	}
 	m.activeJobID = jobID
+	m.activeSessionID = sessionID
+	if spec.PreserveCollidingOutputs {
+		candidates = make([]*Job, 0, len(m.jobs))
+		for _, j := range m.jobs {
+			candidates = append(candidates, j)
+		}
+	}
 	m.mu.Unlock()
+
+	if spec.PreserveCollidingOutputs {
+		if err := preserveCollidingOutputs(candidates, outPath, tsPath); err != nil {
+			m.releaseActive(jobID)
+			return nil, err
+		}
+	}
 
 	jobCtx, jobCancel := context.WithCancel(m.baseCtx)
 	job := &Job{
 		id:                jobID,
+		sessionID:         sessionID,
+		workspaceDir:      spec.WorkspaceDir,
+		outName:           spec.OutName,
+		timestampsName:    spec.TimestampsName,
 		renderingPath:     string(spec.Plan.Path),
 		segmented:         spec.Plan.Segmented || spec.Plan.Config.Segmented,
-		outPath:           outPath,
-		timestampsPath:    tsPath,
 		trackCount:        trackCount,
 		startedAt:         m.now(),
 		cancel:            jobCancel,
 		done:              make(chan struct{}),
+		stream:            NewEventStream[Event](),
+		outPath:           outPath,
+		timestampsPath:    tsPath,
 		status:            StatusRunning,
 		totalSteps:        5,
 		message:           initialMsg,
@@ -521,19 +675,12 @@ func (m *Manager) Start(spec StartSpec) (*Job, error) {
 		estimate:          estCopy,
 	}
 
-	if spec.Prepare != nil {
-		if err := spec.Prepare(job); err != nil {
-			m.releaseActive(jobID)
-			jobCancel()
-			return nil, err
-		}
-	}
-
-	var evictedIDs []string
+	var evicted []*Job
 	m.mu.Lock()
 	if m.closed {
 		if m.activeJobID == jobID {
 			m.activeJobID = ""
+			m.activeSessionID = ""
 		}
 		m.mu.Unlock()
 		jobCancel()
@@ -549,16 +696,17 @@ func (m *Manager) Start(spec StartSpec) (*Job, error) {
 			break
 		}
 		m.jobRing = m.jobRing[1:]
-		if _, ok := m.jobs[oldID]; ok {
+		if old, ok := m.jobs[oldID]; ok {
 			delete(m.jobs, oldID)
-			evictedIDs = append(evictedIDs, oldID)
+			evicted = append(evicted, old)
 		}
 	}
 	m.mu.Unlock()
 
-	if m.onEvict != nil {
-		for _, id := range evictedIDs {
-			m.onEvict(id)
+	for _, old := range evicted {
+		old.cleanup()
+		if m.onEvict != nil {
+			m.onEvict(old.id)
 		}
 	}
 
@@ -576,15 +724,11 @@ func (m *Manager) runJob(ctx context.Context, job *Job, spec StartSpec) {
 
 	throttle := NewProgressThrottle(m.now)
 	sink := func(ev mixer.TelemetryEvent) {
-		snap := job.applyTelemetry(ev)
-		if spec.OnEvent == nil {
-			return
-		}
 		emitProgress := true
 		if ev.Kind == mixer.EventProgress {
 			emitProgress = throttle.Allow(ev.Step, ev.Progress)
 		}
-		spec.OnEvent(ev, snap, emitProgress)
+		job.applyTelemetry(ev, emitProgress)
 	}
 
 	var err error
@@ -594,11 +738,9 @@ func (m *Manager) runJob(ctx context.Context, job *Job, spec StartSpec) {
 		err = m.runFn(ctx, spec.Plan, sink, m.lookPath, m.executor)
 	}
 
-	snap := job.finish(err, m.now())
-	if spec.OnFinish != nil {
-		spec.OnFinish(snap, err)
-	}
-	// Release active slot before closing Done so callers waiting on Done can immediately start another job.
+	// Finalize status before releasing the active slot so a subsequent Start with PreserveCollidingOutputs
+	// observes StatusComplete; release active slot before closing Done so waiters can start immediately.
+	job.finish(err, m.now())
 	m.releaseActive(job.id)
 	close(job.done)
 }
@@ -608,6 +750,7 @@ func (m *Manager) releaseActive(jobID string) {
 	defer m.mu.Unlock()
 	if m.activeJobID == jobID {
 		m.activeJobID = ""
+		m.activeSessionID = ""
 	}
 }
 
@@ -656,7 +799,8 @@ func (m *Manager) Cancel(ctx context.Context, jobID string, waitGrace time.Durat
 	return job.Snapshot(), false, nil
 }
 
-// Close cancels any running Mix render job and waits for all background render goroutines to exit.
+// Close cancels any running Mix render job, waits for all background render goroutines to exit,
+// closes all retained event streams, and removes retained job WorkspaceDir directories.
 func (m *Manager) Close() {
 	if m == nil {
 		return
@@ -669,4 +813,121 @@ func (m *Manager) Close() {
 		m.baseCancel()
 	}
 	m.wg.Wait()
+
+	m.mu.Lock()
+	jobs := make([]*Job, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		jobs = append(jobs, j)
+	}
+	m.jobs = make(map[string]*Job)
+	m.jobRing = nil
+	m.activeJobID = ""
+	m.activeSessionID = ""
+	m.mu.Unlock()
+
+	for _, j := range jobs {
+		j.cleanup()
+	}
+}
+
+func preserveCollidingOutputs(candidates []*Job, outPath, tsPath string) error {
+	for _, job := range candidates {
+		job.mu.Lock()
+		status := job.status
+		jobDir := job.workspaceDir
+		jobOut := job.outPath
+		jobTS := job.timestampsPath
+		job.mu.Unlock()
+
+		if status != StatusComplete || jobDir == "" {
+			continue
+		}
+
+		var snapOut, snapTS string
+		if sameCleanPath(jobOut, outPath) {
+			snap, err := snapshotArtifactToDir(jobOut, jobDir, "mix.mp4")
+			if err != nil {
+				return err
+			}
+			snapOut = snap
+		}
+		if sameCleanPath(jobTS, tsPath) {
+			snap, err := snapshotArtifactToDir(jobTS, jobDir, "timestamps.txt")
+			if err != nil {
+				return err
+			}
+			snapTS = snap
+		}
+
+		if snapOut != "" || snapTS != "" {
+			job.mu.Lock()
+			if snapOut != "" && sameCleanPath(job.outPath, outPath) {
+				job.outPath = snapOut
+			}
+			if snapTS != "" && sameCleanPath(job.timestampsPath, tsPath) {
+				job.timestampsPath = snapTS
+			}
+			job.mu.Unlock()
+		}
+	}
+	return nil
+}
+
+func sameCleanPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+func snapshotArtifactToDir(srcPath, dstDir, dstName string) (string, error) {
+	dstPath := filepath.Join(dstDir, dstName)
+	if sameCleanPath(srcPath, dstPath) {
+		return dstPath, nil
+	}
+	// Copy to an independent file inside jobDir rather than hardlinking, because
+	// ffmpeg -y and os.WriteFile truncate the target path in-place (O_TRUNC),
+	// which would overwrite a shared inode.
+	if err := copyFileToDir(srcPath, dstDir, dstName); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	return dstPath, nil
+}
+
+func copyFileToDir(srcPath, dstDir, dstName string) error {
+	srcDir := filepath.Dir(srcPath)
+	srcBase := filepath.Base(srcPath)
+	// #nosec G304 G703 -- srcDir/srcBase come from a validated prior Job artifact; confined via os.OpenRoot.
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcRoot.Close() }()
+
+	srcFile, err := srcRoot.Open(srcBase)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcFile.Close() }()
+
+	// #nosec G304 G703 -- dstDir is a server-owned temp WorkspaceDir and dstName is a fixed literal filename; confined via os.OpenRoot.
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	dstFile, err := dstRoot.OpenFile(dstName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dstFile, srcFile)
+	closeErr := dstFile.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
