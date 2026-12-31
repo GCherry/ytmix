@@ -12,11 +12,11 @@ status; write **Phase Summary**; record **Verification Plan** results. When all
 phases are done, fill **Final Recap** and **Deployment Plan**, then archive this
 file to `docs/plans/archive/` per the `real-work` skill (Section 3).
 
-**Repo:** `GCherry/ytmix` (`/home/antigravity/GCherry/ytmix`) — read [AGENTS.md](../../AGENTS.md) before building or testing.
+**Repo:** `GCherry/ytmix` (`/home/antigravity/GCherry/ytmix`) — read [AGENTS.md](../../../AGENTS.md) before building or testing.
 
 **Branch:** `refactor/deepen-mixjob-pubsub-sse` off `origin/main` (`71941a1`).
 
-**Domain docs:** [GLOSSARY.md](../../GLOSSARY.md), [ADR 0002](../adr/0002-embedded-http-ui-and-sse-telemetry.md).
+**Domain docs:** [GLOSSARY.md](../../../GLOSSARY.md), [ADR 0002](../../adr/0002-embedded-http-ui-and-sse-telemetry.md).
 
 **Related skills:** `coordinator`, `triage`, `real-work`, `codebase-design`, `tdd`, `code-review`.
 
@@ -187,7 +187,7 @@ All checks run in `/home/antigravity/GCherry/ytmix` on `refactor/deepen-mixjob-p
 
 - Added generic replayable `EventStream[T]` in `internal/mixjob/stream.go` (32-slot buffered channels, single-close deletion before `close(ch)` under `s.mu` + `sync.Once`, guaranteed terminal delivery via stale-item eviction under backpressure, latest-progress overwrite cleared on `Finish`).
 - Deepened `internal/mixjob/mixjob.go` with `EventKind`, `Event`, `Job.Subscribe()`, `Job.SubscriberCount()`, idempotent `Job.cleanup()`, `Manager.ActiveSessionID()`, optional `SessionID`/`WorkspaceDir`/`OutName`/`TimestampsName`/`PreserveCollidingOutputs` (`os.OpenRoot`-confined independent copies outside `Manager.mu`), `job.finish` strictly before `m.releaseActive`, and removed `StartSpec.{Prepare,OnEvent,OnFinish}`.
-- Deleted shadow `ui.renderJob` mirroring and 4-callback synchronization boilerplate across `internal/ui/{jobs,server,handlers_render,handlers_loop}.go`; migrated `ui.loopJob` onto `*mixjob.EventStream[sseEvent]`, consulted `activeSessionFn` outside `jobStore.mu` in `addSession`, and removed dead `outPath`/`tsPath` assignments.
+- Deleted shadow `ui.renderJob` mirroring and 4-callback synchronization boilerplate across `internal/ui/{jobs,server,handlers_render,handlers_loop}.go`; migrated `ui.loopJob` onto `*mixjob.EventStream[sseEvent]`, consulted `activeSessionFn` inside `jobStore.mu` in `addSession` (Round 1 fix, acyclic order `jobStore.mu -> Manager.mu`), returned `ErrClosed` if `Close()` raced during `preserveCollidingOutputs`, generalized the `handleRender` error message to `"start render job: %v"`, and removed dead `outPath`/`tsPath` assignments.
 - Unified Mix render SSE (`handleRenderEvents`) and async `Seamless Loop` SSE (`handleLoopJobEvents`) behind `streamSSEEvents[T]` and CR/LF-safe `writeSSEEvent` (normalizing `\r\n`/`\r` and stripping CR/LF from event names), enforced `requireSameOrigin(r)` on both endpoints, and read live post-collision `job.Snapshot()` paths on `EventComplete` so late subscribers retain preserved `timestampsText`.
 - Expanded tests in `internal/mixjob/mixjob_test.go`, `internal/ui/server_test.go`, `internal/ui/handlers_render_test.go`, and `internal/ui/handlers_loop_test.go` covering replay/backpressure/unsubscribe races, colliding-output snapshotting and rollback, CR/LF multi-line SSE framing, terminal stream exit, cross-origin `403`, and late-reconnect `timestampsText`. Zero new Go/JS dependencies and zero wire-contract regressions.
 
