@@ -101,6 +101,12 @@ func TestRegisterLoopToolsEstimate(t *testing.T) {
 	}); unkErr == nil {
 		t.Fatal("expected InvalidParams error for unknown field")
 	}
+	if _, caseErr, _ := callToolRPC(t, reg, "estimate_track_loop", map[string]any{
+		"providerId": "local",
+		"providerid": "gemini",
+	}); caseErr == nil {
+		t.Fatal("expected InvalidParams error for wrong-case duplicate key")
+	}
 }
 
 func TestLoopToolsSchemaCamelCaseAndGenerateParity(t *testing.T) {

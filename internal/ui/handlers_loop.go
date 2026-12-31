@@ -237,7 +237,7 @@ func parseLoopGeneratePayload(
 				tmpName := tmpID + ext
 				written, saveErr := saveUploadedPartInDir(tempDir, tmpName, part, maxUploadBytes)
 				_ = part.Close()
-				if written > maxUploadBytes || (saveErr != nil && (isPayloadTooLarge(saveErr) || strings.Contains(saveErr.Error(), "exceeds maximum allowed size"))) {
+				if written > maxUploadBytes || (saveErr != nil && isPayloadTooLarge(saveErr)) {
 					removeTempFileInDir(tempDir, tmpName)
 					return spec, "", "", http.StatusRequestEntityTooLarge, fmt.Errorf("uploaded reference media exceeds %d bytes", maxUploadBytes)
 				}
@@ -307,6 +307,9 @@ func parseLoopGeneratePayload(
 		return spec, uploadedTempPath, fileName, http.StatusOK, nil
 	}
 
+	if err := requireJSONContentType(r); err != nil {
+		return mixer.LoopSpec{}, "", "", http.StatusUnsupportedMediaType, err
+	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&spec); err != nil {
 		return mixer.LoopSpec{}, "", "", http.StatusBadRequest, errors.New("invalid JSON loop request")
 	}
@@ -545,17 +548,17 @@ func (s *Server) handleTrackLoopGenerate(w http.ResponseWriter, r *http.Request)
 	}
 
 	if r.URL.Query().Get("async") == "1" {
-		if cleanupUpload {
-			// Ensure promoted/temp upload stays alive only until async work finishes.
-			if uploadedTempPath == sourcePath {
-				cleanupUpload = false
-				origRunWork := runWork
-				tmpBase := filepath.Base(uploadedTempPath)
-				runWork = func(ctx context.Context, onProgress loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error) {
-					defer removeTempFileInDir(tempDir, tmpBase)
-					return origRunWork(ctx, onProgress)
-				}
+		if cleanupUpload && uploadedTempPath == sourcePath {
+			origRunWork := runWork
+			tmpBase := filepath.Base(uploadedTempPath)
+			runWork = func(ctx context.Context, onProgress loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error) {
+				defer removeTempFileInDir(tempDir, tmpBase)
+				return origRunWork(ctx, onProgress)
 			}
+			if s.launchAsyncLoopJob(w, runWork) {
+				cleanupUpload = false
+			}
+			return
 		}
 		s.launchAsyncLoopJob(w, runWork)
 		return
@@ -641,8 +644,7 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 	}
 
 	if r.URL.Query().Get("async") == "1" {
-		asyncStarted = true
-		s.launchAsyncLoopJob(w, runWork)
+		asyncStarted = s.launchAsyncLoopJob(w, runWork)
 		return
 	}
 	respDTO, code, err := runWork(r.Context(), nil)
@@ -653,11 +655,11 @@ func (s *Server) handleBackdropLoopGenerate(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, respDTO)
 }
 
-func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Context, loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error)) {
+func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Context, loopgen.ProgressFunc) (loopGenerateResponseDTO, int, error)) bool {
 	jobID, err := mixjob.NewOpaqueID("loop")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+		return false
 	}
 	jobCtx, jobCancel := context.WithCancel(s.baseCtx)
 	job := newRenderJob(jobID, "", "", "", "", "", "loop", jobCancel)
@@ -679,6 +681,7 @@ func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Conte
 		JobID:     jobID,
 		EventsURL: fmt.Sprintf("/api/loop-jobs/%s/events", jobID),
 	})
+	return true
 }
 
 func (s *Server) handleLoopJobEvents(w http.ResponseWriter, r *http.Request) {

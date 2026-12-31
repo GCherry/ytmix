@@ -67,6 +67,7 @@ type GenerateRequest struct {
 	TrackBPM          float64      `json:"trackBpm"`
 	APIKey            string       `json:"-"`
 	// OutputVideoWriter, when non-nil, receives downloaded/decoded MP4 bytes directly instead of buffering GenerateResult.VideoBytes.
+	// Callers must discard any partial bytes written if Generate returns a non-nil error.
 	OutputVideoWriter io.Writer `json:"-"`
 }
 

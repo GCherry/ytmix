@@ -260,6 +260,13 @@ func (c *Cache) StoreFile(key, srcPath string, meta CacheMetadata) (string, erro
 		return "", fmt.Errorf("open loop source file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat loop source file: %w", err)
+	}
+	if info.IsDir() {
+		return "", errors.New("loop source path is a directory")
+	}
 	return c.StoreReader(key, f, meta)
 }
 

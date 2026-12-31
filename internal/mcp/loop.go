@@ -89,6 +89,17 @@ var generateTrackLoopAliases = map[string]string{
 	"confirm_cost_usd":     "confirmCostUsd",
 }
 
+var estimateTrackLoopKeys = []string{
+	"providerId", "modelId", "durationSec", "resolution", "trackBpm",
+}
+
+var generateTrackLoopKeys = []string{
+	"sourcePath", "audioPath", "outputPath", "providerId", "modelId", "prompt",
+	"motionPreset", "effectStyle", "layerMode", "motionSubtlety", "durationSec",
+	"resolution", "lockStartEndFrame", "autoSeamPolish", "seamOverlapSec",
+	"followTrackBeat", "trackBpm", "includeAudioRef", "confirmCostUsd",
+}
+
 // RegisterLoopTools registers estimate_track_loop and generate_track_loop on r.
 func RegisterLoopTools(r *Registry, deps LoopDeps) {
 	if r == nil {
@@ -119,7 +130,7 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 		if ctx != nil && ctx.Err() != nil {
 			return CallToolResult{}, ctx.Err()
 		}
-		in, err := decodeLoopToolArgs[estimateTrackLoopInput](raw, estimateTrackLoopAliases)
+		in, err := decodeLoopToolArgs[estimateTrackLoopInput](raw, estimateTrackLoopKeys, estimateTrackLoopAliases)
 		if err != nil {
 			return CallToolResult{}, err
 		}
@@ -182,7 +193,7 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 		if ctx != nil && ctx.Err() != nil {
 			return CallToolResult{}, ctx.Err()
 		}
-		in, err := decodeLoopToolArgs[generateTrackLoopInput](raw, generateTrackLoopAliases)
+		in, err := decodeLoopToolArgs[generateTrackLoopInput](raw, generateTrackLoopKeys, generateTrackLoopAliases)
 		if err != nil {
 			return CallToolResult{}, err
 		}
@@ -240,7 +251,7 @@ func RegisterLoopTools(r *Registry, deps LoopDeps) {
 	})
 }
 
-func decodeLoopToolArgs[T any](raw json.RawMessage, legacyAliases map[string]string) (T, error) {
+func decodeLoopToolArgs[T any](raw json.RawMessage, canonicalKeys []string, legacyAliases map[string]string) (T, error) {
 	var zero T
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, nullID) {
@@ -260,10 +271,17 @@ func decodeLoopToolArgs[T any](raw json.RawMessage, legacyAliases map[string]str
 		return zero, InvalidParamsError("invalid tool arguments: unexpected trailing data")
 	}
 
+	allowed := make(map[string]bool, len(canonicalKeys))
+	for _, k := range canonicalKeys {
+		allowed[k] = true
+	}
 	normalized := make(map[string]json.RawMessage, len(rawMap))
 	for k, v := range rawMap {
 		if _, isLegacy := legacyAliases[k]; isLegacy {
 			continue
+		}
+		if !allowed[k] {
+			return zero, InvalidParamsError(fmt.Sprintf("invalid tool arguments: unknown field %q", k))
 		}
 		normalized[k] = v
 	}

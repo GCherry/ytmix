@@ -677,4 +677,14 @@ func TestLoopGenerateOversize413AndDefault6s(t *testing.T) {
 	if !strings.Contains(strings.Join(pipeArgs, " "), "-frames:v 180") {
 		t.Fatalf("expected 180 frames (6.0s @ 30fps), got: %v", pipeArgs)
 	}
+
+	// 3. Non-multipart loop/generate must enforce application/json (415 Unsupported Media Type).
+	badCTReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", strings.NewReader(`{"providerId":"local"}`))
+	badCTReq.RemoteAddr = "127.0.0.1:44321"
+	badCTReq.Header.Set("Content-Type", "text/plain")
+	badCTRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badCTRR, badCTReq)
+	if badCTRR.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain Content-Type on loop/generate, got %d (%s)", badCTRR.Code, badCTRR.Body.String())
+	}
 }

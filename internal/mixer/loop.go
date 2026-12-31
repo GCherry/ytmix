@@ -145,6 +145,12 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 	if err != nil {
 		return LoopResult{}, err
 	}
+	srcClosed := false
+	defer func() {
+		if !srcClosed {
+			_ = srcCloser.Close()
+		}
+	}()
 
 	ex := opts.Executor
 	if ex == nil {
@@ -197,14 +203,12 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 
 	stageDir, err := os.MkdirTemp(opts.WorkDir, "ytmix-loopgen-*")
 	if err != nil {
-		_ = srcCloser.Close()
 		return LoopResult{}, fmt.Errorf("create loop staging dir: %w", err)
 	}
 	defer os.RemoveAll(stageDir)
 
 	stageRoot, err := os.OpenRoot(stageDir)
 	if err != nil {
-		_ = srcCloser.Close()
 		return LoopResult{}, fmt.Errorf("open loop staging dir: %w", err)
 	}
 	defer func() { _ = stageRoot.Close() }()
@@ -213,12 +217,12 @@ func GenerateLoop(ctx context.Context, req LoopRequest, opts LoopOptions, onProg
 	stagedName := "source" + ext
 	stagedFile, err := stageRoot.OpenFile(stagedName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		_ = srcCloser.Close()
 		return LoopResult{}, fmt.Errorf("create staged loop source: %w", err)
 	}
 	srcHash := sha256.New()
 	written, copyErr := io.Copy(stagedFile, io.TeeReader(srcReader, srcHash))
 	stagedCloseErr := stagedFile.Close()
+	srcClosed = true
 	srcCloseErr := srcCloser.Close()
 	if copyErr != nil {
 		return LoopResult{}, fmt.Errorf("stage loop source: %w", copyErr)
