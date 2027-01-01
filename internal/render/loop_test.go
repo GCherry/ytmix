@@ -137,6 +137,17 @@ func TestBuildLocalAnimateLoopArgs(t *testing.T) {
 			t.Fatalf("expected %q in args: %s", want, joined)
 		}
 	}
+
+	defaultArgs, err := BuildLocalAnimateLoopArgs(LocalAnimateLoopOptions{
+		InputPath:  "cover.png",
+		OutputPath: "loop.mp4",
+	})
+	if err != nil {
+		t.Fatalf("unexpected default args error: %v", err)
+	}
+	if got := strings.Join(defaultArgs, " "); !strings.Contains(got, "-frames:v 180") {
+		t.Fatalf("expected default 6.0s loop (180 frames at 30 fps), got: %s", got)
+	}
 }
 
 func TestBuildBeatPulseFilter(t *testing.T) {

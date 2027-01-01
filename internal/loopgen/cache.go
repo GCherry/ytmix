@@ -1,6 +1,7 @@
 package loopgen
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,11 +12,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // DefaultMaxCacheBytes bounds total on-disk loop cache storage (2 GiB) before oldest entries are evicted.
 const DefaultMaxCacheBytes int64 = 2 << 30
+
+var atomicTmpSeq atomic.Uint64
 
 // CacheMetadata is persisted alongside loop.mp4 in the content-addressed cache directory.
 // It never stores API keys or credentials.
@@ -62,9 +66,16 @@ func NewCache(baseDir string) (*Cache, error) {
 	return &Cache{BaseDir: baseDir, MaxBytes: DefaultMaxCacheBytes}, nil
 }
 
-// ComputeCacheKey computes a deterministic SHA-256 hex digest over all request parameters and
-// source media bytes (excluding secrets) so unchanged loops never re-generate or re-bill.
-func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) string {
+// MediaDigests holds precomputed lowercase SHA-256 hex digests for streaming cache-key computation.
+type MediaDigests struct {
+	SourceImageSHA256 string
+	RefVideoSHA256    string
+	RefAudioSHA256    string
+}
+
+// ComputeCacheKeyWithDigests computes a deterministic SHA-256 hex digest over all request parameters
+// and precomputed media SHA-256 digests (excluding secrets) so unchanged loops never re-generate or re-bill.
+func ComputeCacheKeyWithDigests(req GenerateRequest, digests MediaDigests) string {
 	h := sha256.New()
 	writeField := func(k, v string) {
 		_, _ = io.WriteString(h, k)
@@ -85,17 +96,37 @@ func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) str
 	writeField("seam", fmt.Sprintf("%t:%.2f", req.AutoSeamPolish, req.SeamOverlapSec))
 	writeField("beat", fmt.Sprintf("%t:%.1f", req.FollowTrackBeat, req.TrackBPM))
 
+	srcDigest := strings.ToLower(strings.TrimSpace(digests.SourceImageSHA256))
+	if srcDigest == "" {
+		emptySum := sha256.Sum256(nil)
+		srcDigest = hex.EncodeToString(emptySum[:])
+	}
+	writeField("src_sha256", srcDigest)
+	if refDigest := strings.ToLower(strings.TrimSpace(digests.RefVideoSHA256)); refDigest != "" {
+		writeField("ref_sha256", refDigest)
+	}
+	if audDigest := strings.ToLower(strings.TrimSpace(digests.RefAudioSHA256)); audDigest != "" {
+		writeField("aud_sha256", audDigest)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeCacheKey computes a deterministic SHA-256 hex digest over all request parameters and
+// source media bytes (excluding secrets) so unchanged loops never re-generate or re-bill.
+func ComputeCacheKey(req GenerateRequest, sourceBytes, refVideoBytes []byte) string {
 	srcSum := sha256.Sum256(sourceBytes)
-	writeField("src_sha256", hex.EncodeToString(srcSum[:]))
+	digests := MediaDigests{
+		SourceImageSHA256: hex.EncodeToString(srcSum[:]),
+	}
 	if len(refVideoBytes) > 0 {
 		refSum := sha256.Sum256(refVideoBytes)
-		writeField("ref_sha256", hex.EncodeToString(refSum[:]))
+		digests.RefVideoSHA256 = hex.EncodeToString(refSum[:])
 	}
 	if len(req.RefAudioBytes) > 0 {
 		audSum := sha256.Sum256(req.RefAudioBytes)
-		writeField("aud_sha256", hex.EncodeToString(audSum[:]))
+		digests.RefAudioSHA256 = hex.EncodeToString(audSum[:])
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return ComputeCacheKeyWithDigests(req, digests)
 }
 
 func isValidCacheKey(key string) bool {
@@ -137,17 +168,17 @@ func (c *Cache) Lookup(key string) (string, CacheMetadata, bool) {
 	return filepath.Join(c.BaseDir, key, "loop.mp4"), meta, true
 }
 
-// Store writes loop.mp4 and meta.json into BaseDir/<key>/ using os.OpenRoot confinement,
-// then evicts oldest entries if total cache size exceeds MaxBytes.
-func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, error) {
+// StoreReader atomically streams loop.mp4 from r and writes meta.json into BaseDir/<key>/ using
+// os.OpenRoot confinement, then evicts oldest entries if total cache size exceeds MaxBytes.
+func (c *Cache) StoreReader(key string, r io.Reader, meta CacheMetadata) (string, error) {
 	if c == nil {
 		return "", errors.New("loop cache is nil")
 	}
 	if !isValidCacheKey(key) {
 		return "", fmt.Errorf("invalid loop cache key %q", key)
 	}
-	if len(mp4Bytes) == 0 {
-		return "", errors.New("cannot cache empty loop video")
+	if r == nil {
+		return "", errors.New("cannot cache nil loop video reader")
 	}
 	if err := os.MkdirAll(c.BaseDir, 0o700); err != nil {
 		return "", fmt.Errorf("ensure loop cache dir: %w", err)
@@ -162,8 +193,29 @@ func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, 
 	if err := root.Mkdir(key, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("create loop cache entry dir: %w", err)
 	}
-	if err := root.WriteFile(filepath.Join(key, "loop.mp4"), mp4Bytes, 0o600); err != nil {
-		return "", fmt.Errorf("write cached loop.mp4: %w", err)
+
+	tmpRel := filepath.Join(key, fmt.Sprintf("loop.%d.tmp", atomicTmpSeq.Add(1)))
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create temp cached loop.mp4: %w", err)
+	}
+	written, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = root.Remove(tmpRel)
+		return "", fmt.Errorf("stream cached loop.mp4: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = root.Remove(tmpRel)
+		return "", fmt.Errorf("close cached loop.mp4: %w", closeErr)
+	}
+	if written == 0 {
+		_ = root.Remove(tmpRel)
+		return "", errors.New("cannot cache empty loop video")
+	}
+	if err := root.Rename(tmpRel, filepath.Join(key, "loop.mp4")); err != nil {
+		_ = root.Remove(tmpRel)
+		return "", fmt.Errorf("commit cached loop.mp4: %w", err)
 	}
 
 	meta.CacheKey = key
@@ -185,6 +237,46 @@ func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, 
 	evictOldestEntries(root, key, maxBytes)
 
 	return filepath.Join(c.BaseDir, key, "loop.mp4"), nil
+}
+
+// StoreFile streams srcPath into BaseDir/<key>/loop.mp4 using os.OpenRoot confinement on both source and cache.
+func (c *Cache) StoreFile(key, srcPath string, meta CacheMetadata) (string, error) {
+	trimmed := strings.TrimSpace(srcPath)
+	if trimmed == "" {
+		return "", errors.New("loop source file path is required")
+	}
+	absSrc, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("resolve loop source file: %w", err)
+	}
+	// #nosec G304 G703 -- absSrc parent is opened via os.OpenRoot and read by literal base filename.
+	srcRoot, err := os.OpenRoot(filepath.Dir(absSrc))
+	if err != nil {
+		return "", fmt.Errorf("open loop source dir: %w", err)
+	}
+	defer func() { _ = srcRoot.Close() }()
+	f, err := srcRoot.Open(filepath.Base(absSrc))
+	if err != nil {
+		return "", fmt.Errorf("open loop source file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat loop source file: %w", err)
+	}
+	if info.IsDir() {
+		return "", errors.New("loop source path is a directory")
+	}
+	return c.StoreReader(key, f, meta)
+}
+
+// Store writes loop.mp4 and meta.json into BaseDir/<key>/ using os.OpenRoot confinement,
+// then evicts oldest entries if total cache size exceeds MaxBytes.
+func (c *Cache) Store(key string, mp4Bytes []byte, meta CacheMetadata) (string, error) {
+	if len(mp4Bytes) == 0 {
+		return "", errors.New("cannot cache empty loop video")
+	}
+	return c.StoreReader(key, bytes.NewReader(mp4Bytes), meta)
 }
 
 type cacheEntryStat struct {

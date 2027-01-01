@@ -50,8 +50,8 @@ func (p *GeminiOmniProvider) Capabilities() ProviderCapabilities {
 		SupportsNativeLoopFlag: false,
 		SupportsReferenceVideo: true,
 		SupportsAudioReference: false,
-		MinDurationSec:         3,
-		MaxDurationSec:         10,
+		MinDurationSec:         int(MinLoopDurationSec),
+		MaxDurationSec:         int(MaxLoopDurationSec),
 		RequiresAPIKey:         true,
 	}
 }
@@ -303,9 +303,23 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 	var videoBytes []byte
 	switch {
 	case b64Data != "":
-		videoBytes, err = base64.StdEncoding.DecodeString(b64Data)
-		if err != nil {
-			return GenerateResult{}, fmt.Errorf("decode gemini inline video bytes: %w", err)
+		if req.OutputVideoWriter != nil {
+			dec := base64.NewDecoder(base64.StdEncoding, strings.NewReader(b64Data))
+			n, copyErr := io.Copy(req.OutputVideoWriter, io.LimitReader(dec, maxProviderVideoBytes+1))
+			if copyErr != nil {
+				return GenerateResult{}, fmt.Errorf("decode gemini inline video stream: %w", copyErr)
+			}
+			if n == 0 {
+				return GenerateResult{}, errors.New("gemini inline video payload is empty")
+			}
+			if n > maxProviderVideoBytes {
+				return GenerateResult{}, fmt.Errorf("gemini inline video payload exceeds %d bytes", maxProviderVideoBytes)
+			}
+		} else {
+			videoBytes, err = base64.StdEncoding.DecodeString(b64Data)
+			if err != nil {
+				return GenerateResult{}, fmt.Errorf("decode gemini inline video bytes: %w", err)
+			}
 		}
 	case videoURI != "":
 		if onProgress != nil {
@@ -323,13 +337,28 @@ func (p *GeminiOmniProvider) Generate(ctx context.Context, req GenerateRequest, 
 		if err != nil {
 			return GenerateResult{}, fmt.Errorf("download gemini video failed: %s", RedactSecrets(err.Error(), apiKey))
 		}
-		videoBytes, err = io.ReadAll(io.LimitReader(dlResp.Body, 128<<20))
-		_ = dlResp.Body.Close()
-		if err != nil {
-			return GenerateResult{}, fmt.Errorf("read gemini video stream: %w", err)
-		}
 		if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+			_ = dlResp.Body.Close()
 			return GenerateResult{}, fmt.Errorf("gemini video download HTTP %d", dlResp.StatusCode)
+		}
+		if req.OutputVideoWriter != nil {
+			n, copyErr := io.Copy(req.OutputVideoWriter, io.LimitReader(dlResp.Body, maxProviderVideoBytes+1))
+			_ = dlResp.Body.Close()
+			if copyErr != nil {
+				return GenerateResult{}, fmt.Errorf("stream gemini video download: %w", copyErr)
+			}
+			if n == 0 {
+				return GenerateResult{}, errors.New("gemini video download is empty")
+			}
+			if n > maxProviderVideoBytes {
+				return GenerateResult{}, fmt.Errorf("gemini video download exceeds %d bytes", maxProviderVideoBytes)
+			}
+		} else {
+			videoBytes, err = io.ReadAll(io.LimitReader(dlResp.Body, maxProviderVideoBytes))
+			_ = dlResp.Body.Close()
+			if err != nil {
+				return GenerateResult{}, fmt.Errorf("read gemini video stream: %w", err)
+			}
 		}
 	default:
 		return GenerateResult{}, errors.New("gemini interaction completed without video data or uri")
