@@ -16,9 +16,9 @@ const (
 	bpmMaxTempo           = 160.0
 	bpmHighConfidenceMin  = 0.35
 	bpmMaxAnalyzeSeconds  = 45.0
-	bpmDefaultMinLoopSec  = 3.0
-	bpmDefaultMaxLoopSec  = 10.0
-	bpmDefaultFallbackSec = 5.0
+	bpmDefaultMinLoopSec  = MinLoopDurationSec
+	bpmDefaultMaxLoopSec  = MaxLoopDurationSec
+	bpmDefaultFallbackSec = DefaultLoopDurationSec
 )
 
 // BPMResult holds the pure-Go tempo, downbeat phase, and confidence estimate for a Track.
@@ -269,7 +269,7 @@ func SnapLoopDuration(bpm, minSec, maxSec float64) (int, float64) {
 	}
 
 	beatSec := 60.0 / bpm
-	targetMid := clampFloat(6.0, minSec, maxSec)
+	targetMid := clampFloat(DefaultLoopDurationSec, minSec, maxSec)
 	candidates := []int{8, 4, 16, 32}
 
 	bestBeats := 0

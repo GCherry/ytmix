@@ -97,11 +97,13 @@ func TestLoopEstimateEndpoint(t *testing.T) {
 	cases := []struct {
 		name     string
 		body     string
+		wantDur  float64
 		wantCost float64
 	}{
-		{name: "local is free", body: `{"providerId":"local","durationSec":6}`, wantCost: 0},
-		{name: "gemini 5s 1080p", body: `{"providerId":"gemini","durationSec":5,"resolution":"1080p"}`, wantCost: 0.52},
-		{name: "fal minimax 5s 1080p", body: `{"providerId":"fal","modelId":"fal-ai/minimax-h3-max","durationSec":5,"resolution":"1080p"}`, wantCost: 0.55},
+		{name: "local is free", body: `{"providerId":"local","durationSec":6}`, wantDur: 6, wantCost: 0},
+		{name: "gemini omitted duration defaults to 6s", body: `{"providerId":"gemini","resolution":"1080p"}`, wantDur: 6, wantCost: 0.62},
+		{name: "gemini 5s 1080p", body: `{"providerId":"gemini","durationSec":5,"resolution":"1080p"}`, wantDur: 5, wantCost: 0.52},
+		{name: "fal minimax 5s 1080p", body: `{"providerId":"fal","modelId":"fal-ai/minimax-h3-max","durationSec":5,"resolution":"1080p"}`, wantDur: 5, wantCost: 0.55},
 	}
 
 	for _, tc := range cases {
@@ -118,8 +120,8 @@ func TestLoopEstimateEndpoint(t *testing.T) {
 			if err := json.Unmarshal(rr.Body.Bytes(), &est); err != nil {
 				t.Fatalf("decode estimate: %v", err)
 			}
-			if est.EstimatedUSD != tc.wantCost {
-				t.Fatalf("EstimatedUSD = %.2f, want %.2f", est.EstimatedUSD, tc.wantCost)
+			if est.DurationSec != tc.wantDur || est.EstimatedUSD != tc.wantCost {
+				t.Fatalf("got DurationSec=%.2f EstimatedUSD=%.2f, want %.2f / %.2f", est.DurationSec, est.EstimatedUSD, tc.wantDur, tc.wantCost)
 			}
 		})
 	}
@@ -698,4 +700,123 @@ func TestHandleLoopJobEventsMultiLineErrorAndLifecycle(t *testing.T) {
 			t.Fatalf("unexpected live multi-line SSE output: %q", rec.String())
 		}
 	})
+}
+
+func TestLoopGenerateOversize413AndDefault6s(t *testing.T) {
+	tmp := t.TempDir()
+	trackPath := filepath.Join(tmp, "01_test.mp3")
+	if err := os.WriteFile(trackPath, []byte("mp3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var pipeArgs []string
+	srv, err := NewServer(Config{
+		Host:           "127.0.0.1",
+		WorkspaceDir:   tmp,
+		LoopCacheDir:   filepath.Join(tmp, "cache"),
+		MaxUploadBytes: 64,
+		LookPath:       func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		Executor: &render.FakeMediaExecutor{
+			PipeFramesFunc: func(_ context.Context, _ func(string), _ func(context.Context, io.Writer) error, _ string, args ...string) error {
+				pipeArgs = append([]string(nil), args...)
+				return os.WriteFile(args[len(args)-1], []byte("mock-6s-loop"), 0o600)
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	sessID := "sess_stream"
+	srv.store.addSession(&sessionState{
+		id:     sessID,
+		source: "upload",
+		tracks: map[string]mixer.Track{
+			"t1": {Path: trackPath, FileName: "01_test.mp3", DisplayTitle: "Test", Duration: 5.0},
+		},
+		trackMedia: map[string]sessionTrackMedia{"t1": {}},
+		order:      []string{"t1"},
+	})
+	tempDir, err := srv.store.ensureSessionTempDir(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Oversize multipart upload must return 413 and leave zero lsrc_* temp files.
+	var bigBody bytes.Buffer
+	bigMW := multipart.NewWriter(&bigBody)
+	_ = bigMW.WriteField("options", `{"providerId":"local"}`)
+	bigFW, err := bigMW.CreateFormFile("file", "big.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bigFW.Write(bytes.Repeat([]byte("A"), 128))
+	_ = bigMW.Close()
+
+	bigReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/backdrop/loop/generate", &bigBody)
+	bigReq.RemoteAddr = "127.0.0.1:44321"
+	bigReq.Header.Set("Content-Type", bigMW.FormDataContentType())
+	bigRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bigRR, bigReq)
+	if bigRR.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversize upload, got %d (%s)", bigRR.Code, bigRR.Body.String())
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "lsrc_") {
+			t.Fatalf("leaked temp upload file %q after 413 error", entry.Name())
+		}
+	}
+
+	// 2. Omitted durationSec with no BPM snap must default to 6.0s (180 frames at 30fps).
+	smallSidecar := filepath.Join(tmp, "small.png")
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(smallSidecar, pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.store.setSessionTrackMedia(sessID, "t1", sessionTrackMedia{
+		source:      "sidecar",
+		sidecarPath: smallSidecar,
+		sidecarName: "small.png",
+		sidecarKind: render.BackgroundKindImage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", strings.NewReader(`{"providerId":"local"}`))
+	req.RemoteAddr = "127.0.0.1:44321"
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for default 6s loop, got %d (%s)", rr.Code, rr.Body.String())
+	}
+	var resp loopGenerateResponseDTO
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DurationSec != mixer.DefaultLoopDurationSec {
+		t.Fatalf("DurationSec = %v, want %v", resp.DurationSec, mixer.DefaultLoopDurationSec)
+	}
+	if !strings.Contains(strings.Join(pipeArgs, " "), "-frames:v 180") {
+		t.Fatalf("expected 180 frames (6.0s @ 30fps), got: %v", pipeArgs)
+	}
+
+	// 3. Non-multipart loop/generate must enforce application/json (415 Unsupported Media Type).
+	badCTReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+sessID+"/tracks/t1/loop/generate", strings.NewReader(`{"providerId":"local"}`))
+	badCTReq.RemoteAddr = "127.0.0.1:44321"
+	badCTReq.Header.Set("Content-Type", "text/plain")
+	badCTRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badCTRR, badCTReq)
+	if badCTRR.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain Content-Type on loop/generate, got %d (%s)", badCTRR.Code, badCTRR.Body.String())
+	}
 }

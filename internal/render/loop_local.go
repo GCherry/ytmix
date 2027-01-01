@@ -736,7 +736,7 @@ func GenerateLocalBeatMotionLoop(ctx context.Context, opts LocalAnimateLoopOptio
 		if opts.FollowTrackBeat && opts.TrackBPM > 0 {
 			_, dur = SnapLoopDuration(opts.TrackBPM, MinLoopDurationSec, MaxLoopDurationSec)
 		} else {
-			dur = 6.0
+			dur = DefaultLoopDurationSec
 		}
 	}
 	dur = clampFloat(dur, MinLoopDurationSec, MaxLoopDurationSec)

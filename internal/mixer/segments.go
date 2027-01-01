@@ -597,33 +597,22 @@ func animateStaticVisualForConfig(
 	ex MediaExecutor,
 	legacyFallback bool,
 ) (LoopResult, error) {
-	absPath, err := filepath.Abs(imagePath)
-	if err != nil {
-		return LoopResult{}, err
-	}
-	root, err := os.OpenRoot(filepath.Dir(absPath))
-	if err != nil {
-		return LoopResult{}, err
-	}
-	defer func() { _ = root.Close() }()
-	imgBytes, err := root.ReadFile(filepath.Base(absPath))
-	if err != nil {
-		return LoopResult{}, err
-	}
 	followBeat := cfg.BeatReactive || trackBPM > 0
 	return GenerateLoop(ctx, LoopRequest{
-		ProviderID:      cfg.LoopProvider,
-		ModelID:         cfg.LoopModel,
-		Prompt:          cfg.LoopPrompt,
-		LayerMode:       layerMode,
-		MotionSubtlety:  cfg.MotionSubtlety,
-		DurationSec:     cfg.LoopDuration,
-		FollowTrackBeat: &followBeat,
-		TrackBPM:        trackBPM,
-		AudioPath:       audioPath,
-		SourceBytes:     imgBytes,
-		SourceName:      filepath.Base(absPath),
-		ConfirmCostUSD:  cfg.LoopMaxCostUSD,
+		LoopSpec: LoopSpec{
+			ProviderID:      cfg.LoopProvider,
+			ModelID:         cfg.LoopModel,
+			Prompt:          cfg.LoopPrompt,
+			LayerMode:       layerMode,
+			MotionSubtlety:  cfg.MotionSubtlety,
+			DurationSec:     cfg.LoopDuration,
+			FollowTrackBeat: &followBeat,
+			TrackBPM:        trackBPM,
+			ConfirmCostUSD:  cfg.LoopMaxCostUSD,
+		},
+		AudioPath:  audioPath,
+		SourcePath: imagePath,
+		SourceName: filepath.Base(imagePath),
 	}, LoopOptions{
 		WorkDir:              workDir,
 		CacheDir:             cfg.LoopCacheDir,
