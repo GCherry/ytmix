@@ -662,19 +662,19 @@ func (s *Server) launchAsyncLoopJob(w http.ResponseWriter, fn func(context.Conte
 		return false
 	}
 	jobCtx, jobCancel := context.WithCancel(s.baseCtx)
-	job := newRenderJob(jobID, "", "", "", "", "", "loop", jobCancel)
+	job := newLoopJob(jobID, jobCancel)
 	s.store.addLoopJob(job)
 
 	s.wg.Go(func() {
 		defer jobCancel()
 		respDTO, _, runErr := fn(jobCtx, func(ev loopgen.ProgressEvent) {
-			job.emitProgress(ev)
+			job.stream.EmitProgress(marshalSSEEvent("progress", ev))
 		})
 		if runErr != nil {
-			job.finish(jobFailed, runErr.Error(), "error", map[string]string{"error": runErr.Error()})
+			job.stream.Finish(marshalSSEEvent("error", map[string]string{"error": runErr.Error()}))
 			return
 		}
-		job.finish(jobComplete, "", "complete", respDTO)
+		job.stream.Finish(marshalSSEEvent("complete", respDTO))
 	})
 
 	writeJSON(w, http.StatusAccepted, loopJobStartResponse{
@@ -695,43 +695,9 @@ func (s *Server) handleLoopJobEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "loop job not found")
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "streaming unsupported")
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	history, ch, done := job.subscribe()
-	defer job.unsubscribe(ch)
-
-	for _, ev := range history {
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data); err != nil {
-			return
-		}
-	}
-	flusher.Flush()
-	if done {
-		return
-	}
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ev, open := <-ch:
-			if !open {
-				return
-			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
+	streamSSEEvents(w, r, job.stream, func(ev sseEvent) sseEvent {
+		return ev
+	})
 }
 
 func (s *Server) handleBackdropLoopGet(w http.ResponseWriter, r *http.Request) {

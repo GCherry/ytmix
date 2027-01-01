@@ -3,6 +3,8 @@ package mixjob
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +66,8 @@ func TestManagerConcurrentStartConflictAndRelease(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			job, err := mgr.Start(StartSpec{
-				Plan: mixer.MixPlan{Path: render.PathC, OutPath: "out.mp4", TimestampsPath: "timestamps.txt"},
+				SessionID: "sess_1",
+				Plan:      mixer.MixPlan{Path: render.PathC, OutPath: "out.mp4", TimestampsPath: "timestamps.txt"},
 			})
 			if err == nil {
 				succeeded.Add(1)
@@ -88,6 +91,9 @@ func TestManagerConcurrentStartConflictAndRelease(t *testing.T) {
 	if err := mgr.CheckCanAccept(); !errors.Is(err, ErrBusy) {
 		t.Fatalf("expected CheckCanAccept ErrBusy while running, got %v", err)
 	}
+	if got := mgr.ActiveSessionID(); got != "sess_1" {
+		t.Fatalf("ActiveSessionID() = %q, want sess_1", got)
+	}
 
 	<-started
 	close(gate)
@@ -96,59 +102,183 @@ func TestManagerConcurrentStartConflictAndRelease(t *testing.T) {
 	if err := mgr.CheckCanAccept(); err != nil {
 		t.Fatalf("expected CheckCanAccept nil after completion, got %v", err)
 	}
+	if got := mgr.ActiveSessionID(); got != "" {
+		t.Fatalf("expected empty ActiveSessionID after completion, got %q", got)
+	}
 	snap := winner.Snapshot()
 	if snap.Status != StatusComplete || snap.Progress != 100 || snap.FinishedAt == nil {
 		t.Fatalf("unexpected terminal snapshot: %+v", snap)
 	}
 }
 
-func TestManagerPrepareFailureRollsBackActiveSlot(t *testing.T) {
-	var evicted []string
+func TestManagerPreserveCollidingOutputsAndFailureRollback(t *testing.T) {
+	outDir := t.TempDir()
+	outPath := filepath.Join(outDir, "output.mp4")
+	tsPath := filepath.Join(outDir, "timestamps.txt")
+
+	ws1 := t.TempDir()
+	ws2 := t.TempDir()
+	wsBadParent := t.TempDir()
+	wsBadFile := filepath.Join(wsBadParent, "not-a-dir")
+	if err := os.WriteFile(wsBadFile, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu      sync.Mutex
+		mp4Body = "MP4_JOB_1"
+		tsBody  = "00:00 Alpha\n"
+		evicted []string
+	)
 	mgr := NewManager(ManagerConfig{
 		MaxJobs: 2,
-		OnEvict: func(id string) { evicted = append(evicted, id) },
-		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
-			return nil
+		OnEvict: func(id string) {
+			mu.Lock()
+			evicted = append(evicted, id)
+			mu.Unlock()
+		},
+		RunFn: func(_ context.Context, plan mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			mu.Lock()
+			m, ts := mp4Body, tsBody
+			mu.Unlock()
+			if err := os.WriteFile(plan.OutPath, []byte(m), 0o600); err != nil {
+				return err
+			}
+			return os.WriteFile(plan.TimestampsPath, []byte(ts), 0o600)
 		},
 	})
 	defer mgr.Close()
 
-	// Fill the ring to capacity first.
-	for range 2 {
-		j, err := mgr.Start(StartSpec{Plan: mixer.MixPlan{Path: render.PathA}})
-		if err != nil {
-			t.Fatalf("seed Start: %v", err)
-		}
-		<-j.Done()
+	j1, err := mgr.Start(StartSpec{
+		ID:                       "job_1",
+		SessionID:                "sess_1",
+		WorkspaceDir:             ws1,
+		OutName:                  "output.mp4",
+		TimestampsName:           "timestamps.txt",
+		PreserveCollidingOutputs: true,
+		Plan:                     mixer.MixPlan{Path: render.PathA, OutPath: outPath, TimestampsPath: tsPath},
+	})
+	if err != nil {
+		t.Fatalf("job_1 Start: %v", err)
+	}
+	<-j1.Done()
+
+	mu.Lock()
+	mp4Body = "MP4_JOB_2"
+	tsBody = "00:00 Beta\n"
+	mu.Unlock()
+
+	j2, err := mgr.Start(StartSpec{
+		ID:                       "job_2",
+		SessionID:                "sess_2",
+		WorkspaceDir:             ws2,
+		OutName:                  "output.mp4",
+		TimestampsName:           "timestamps.txt",
+		PreserveCollidingOutputs: true,
+		Plan:                     mixer.MixPlan{Path: render.PathA, OutPath: outPath, TimestampsPath: tsPath},
+	})
+	if err != nil {
+		t.Fatalf("job_2 Start: %v", err)
+	}
+	<-j2.Done()
+
+	// Job 1 snapshot must now point at independent copies inside ws1.
+	snap1 := j1.Snapshot()
+	if snap1.OutPath != filepath.Join(ws1, "mix.mp4") || snap1.TimestampsPath != filepath.Join(ws1, "timestamps.txt") {
+		t.Fatalf("expected job_1 paths snapshotted into %s, got out=%q ts=%q", ws1, snap1.OutPath, snap1.TimestampsPath)
+	}
+	gotMP41, err := os.ReadFile(snap1.OutPath)
+	if err != nil || string(gotMP41) != "MP4_JOB_1" {
+		t.Fatalf("snapshotted job_1 mp4 = (%q, %v), want MP4_JOB_1", string(gotMP41), err)
+	}
+	gotTS1, err := os.ReadFile(snap1.TimestampsPath)
+	if err != nil || string(gotTS1) != "00:00 Alpha\n" {
+		t.Fatalf("snapshotted job_1 timestamps = (%q, %v), want 00:00 Alpha\\n", string(gotTS1), err)
 	}
 
-	prepErr := errors.New("snapshot failed")
-	_, err := mgr.Start(StartSpec{
-		ID:   "job_fail_prep",
-		Plan: mixer.MixPlan{Path: render.PathA},
-		Prepare: func(*Job) error {
-			return prepErr
+	// Disk target holds Job 2.
+	diskMP4, err := os.ReadFile(outPath)
+	if err != nil || string(diskMP4) != "MP4_JOB_2" {
+		t.Fatalf("disk outPath = (%q, %v), want MP4_JOB_2", string(diskMP4), err)
+	}
+
+	// Seed a bad workspace colliding job (use a separate manager at capacity).
+	mgrBad := NewManager(ManagerConfig{
+		MaxJobs: 2,
+		OnEvict: func(id string) {
+			mu.Lock()
+			evicted = append(evicted, id)
+			mu.Unlock()
+		},
+		RunFn: func(context.Context, mixer.MixPlan, mixer.TelemetrySink, func(string) (string, error), mixer.MediaExecutor) error {
+			return nil
 		},
 	})
-	if !errors.Is(err, prepErr) {
-		t.Fatalf("expected prepErr, got %v", err)
+	defer mgrBad.Close()
+
+	badOut := filepath.Join(wsBadParent, "collide.mp4")
+	badTS := filepath.Join(wsBadParent, "collide.txt")
+	if err := os.WriteFile(badOut, []byte("OLD"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if len(evicted) != 0 {
-		t.Fatalf("expected no eviction when Prepare fails, got %v", evicted)
-	}
-	if mgr.ActiveJobID() != "" {
-		t.Fatalf("expected active slot released on Prepare failure, got %q", mgr.ActiveJobID())
-	}
-	if _, ok := mgr.Get("job_fail_prep"); ok {
-		t.Fatal("failed Prepare job should not be retained")
+	if err := os.WriteFile(badTS, []byte("00:00 Old\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// Next job should succeed immediately.
-	j3, err := mgr.Start(StartSpec{Plan: mixer.MixPlan{Path: render.PathA}})
+	seedBad, err := mgrBad.Start(StartSpec{
+		ID:           "job_seed_bad",
+		WorkspaceDir: wsBadFile,
+		Plan:         mixer.MixPlan{Path: render.PathA, OutPath: badOut, TimestampsPath: badTS},
+	})
 	if err != nil {
-		t.Fatalf("Start after failed Prepare: %v", err)
+		t.Fatalf("seedBad Start: %v", err)
 	}
-	<-j3.Done()
+	<-seedBad.Done()
+
+	seedOK, err := mgrBad.Start(StartSpec{
+		ID:   "job_seed_ok",
+		Plan: mixer.MixPlan{Path: render.PathA},
+	})
+	if err != nil {
+		t.Fatalf("seedOK Start: %v", err)
+	}
+	<-seedOK.Done()
+
+	mu.Lock()
+	evicted = nil
+	mu.Unlock()
+
+	_, err = mgrBad.Start(StartSpec{
+		ID:                       "job_fail_snap",
+		SessionID:                "sess_fail",
+		PreserveCollidingOutputs: true,
+		Plan:                     mixer.MixPlan{Path: render.PathA, OutPath: badOut, TimestampsPath: badTS},
+	})
+	if err == nil {
+		t.Fatal("expected Start to fail when prior colliding WorkspaceDir is not a directory")
+	}
+	if mgrBad.ActiveJobID() != "" || mgrBad.ActiveSessionID() != "" {
+		t.Fatalf("expected active slot/session released on snapshot error, got job=%q session=%q", mgrBad.ActiveJobID(), mgrBad.ActiveSessionID())
+	}
+	mu.Lock()
+	gotEvicted := append([]string(nil), evicted...)
+	mu.Unlock()
+	if len(gotEvicted) != 0 {
+		t.Fatalf("expected no eviction when snapshot fails, got %v", gotEvicted)
+	}
+	if _, ok := mgrBad.Get("job_fail_snap"); ok {
+		t.Fatal("failed Start job should not be retained")
+	}
+
+	// Next non-colliding Start succeeds immediately.
+	jNext, err := mgrBad.Start(StartSpec{
+		ID:   "job_next",
+		Plan: mixer.MixPlan{Path: render.PathA, OutPath: filepath.Join(wsBadParent, "other.mp4")},
+	})
+	if err != nil {
+		t.Fatalf("Start after failed snapshot: %v", err)
+	}
+	<-jNext.Done()
 }
 
 func TestManagerCancelRunningAndAlreadyFinished(t *testing.T) {
@@ -212,8 +342,14 @@ func TestManagerRingEvictionAndOnEvict(t *testing.T) {
 	defer mgr.Close()
 
 	ids := make([]string, 0, 4)
+	wsDirs := make([]string, 0, 4)
 	for range 4 {
-		j, err := mgr.Start(StartSpec{Plan: mixer.MixPlan{Path: render.PathB}})
+		ws := t.TempDir()
+		wsDirs = append(wsDirs, ws)
+		j, err := mgr.Start(StartSpec{
+			WorkspaceDir: ws,
+			Plan:         mixer.MixPlan{Path: render.PathB},
+		})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -231,17 +367,27 @@ func TestManagerRingEvictionAndOnEvict(t *testing.T) {
 	if _, ok := mgr.Get(ids[0]); ok {
 		t.Fatalf("expected %s to be evicted", ids[0])
 	}
+	if _, err := os.Stat(wsDirs[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected evicted WorkspaceDir %s removed, got err=%v", wsDirs[0], err)
+	}
+	if _, err := os.Stat(wsDirs[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected evicted WorkspaceDir %s removed, got err=%v", wsDirs[1], err)
+	}
 	if _, ok := mgr.Get(ids[2]); !ok {
 		t.Fatalf("expected %s to remain retained", ids[2])
 	}
 	if _, ok := mgr.Get(ids[3]); !ok {
 		t.Fatalf("expected %s to remain retained", ids[3])
 	}
+	if _, err := os.Stat(wsDirs[2]); err != nil {
+		t.Fatalf("expected retained WorkspaceDir %s present, got err=%v", wsDirs[2], err)
+	}
 }
 
 func TestManagerCloseDrainsAndRejectsNewJobs(t *testing.T) {
 	started := make(chan struct{})
 	var finished atomic.Bool
+	ws := t.TempDir()
 
 	mgr := NewManager(ManagerConfig{
 		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
@@ -253,7 +399,10 @@ func TestManagerCloseDrainsAndRejectsNewJobs(t *testing.T) {
 		},
 	})
 
-	job, err := mgr.Start(StartSpec{Plan: mixer.MixPlan{Path: render.PathA}})
+	job, err := mgr.Start(StartSpec{
+		WorkspaceDir: ws,
+		Plan:         mixer.MixPlan{Path: render.PathA},
+	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -265,6 +414,9 @@ func TestManagerCloseDrainsAndRejectsNewJobs(t *testing.T) {
 	}
 	if snap := job.Snapshot(); snap.Status != StatusCancelled {
 		t.Fatalf("expected StatusCancelled after Close(), got %q", snap.Status)
+	}
+	if _, err := os.Stat(ws); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected WorkspaceDir %s removed on Close(), got err=%v", ws, err)
 	}
 	if err := mgr.CheckCanAccept(); !errors.Is(err, ErrClosed) {
 		t.Fatalf("expected ErrClosed after Close(), got %v", err)
@@ -288,12 +440,11 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 		mu.Unlock()
 	}
 
-	var emittedProgressPcts []int
-	var finishedSnap Snapshot
-
+	ready := make(chan struct{})
 	mgr := NewManager(ManagerConfig{
 		Now: nowFn,
 		RunWithTracksFn: func(_ context.Context, _ mixer.MixPlan, _ []mixer.Track, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			<-ready
 			est := &render.MixEstimate{MixDurationSec: 120, PointSec: 40}
 			sink(mixer.TelemetryEvent{
 				Kind:              mixer.EventStep,
@@ -358,17 +509,30 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 		Plan:              mixer.MixPlan{Path: render.PathB, OutPath: "mix.mp4", TimestampsPath: "timestamps.txt"},
 		Tracks:            []mixer.Track{{Path: "a.mp3"}, {Path: "b.mp3"}},
 		UseExplicitTracks: true,
-		OnEvent: func(ev mixer.TelemetryEvent, _ Snapshot, emitProgress bool) {
-			if ev.Kind == mixer.EventProgress && emitProgress {
-				emittedProgressPcts = append(emittedProgressPcts, ev.Progress)
-			}
-		},
-		OnFinish: func(snap Snapshot, _ error) {
-			finishedSnap = snap
-		},
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+
+	_, ch, done, unsub := job.Subscribe()
+	defer unsub()
+	if done {
+		t.Fatal("expected running job not done before release")
+	}
+	close(ready)
+
+	var (
+		emittedProgressPcts []int
+		finishedEvent       *Event
+	)
+	for ev := range ch {
+		if ev.Kind == EventProgress {
+			emittedProgressPcts = append(emittedProgressPcts, ev.Progress)
+		}
+		if ev.Kind == EventComplete {
+			cp := ev
+			finishedEvent = &cp
+		}
 	}
 	<-job.Done()
 
@@ -382,6 +546,10 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 		}
 	}
 
+	if finishedEvent == nil {
+		t.Fatal("expected terminal EventComplete")
+	}
+	finishedSnap := finishedEvent.Snapshot
 	if finishedSnap.Status != StatusComplete || finishedSnap.Progress != 100 || finishedSnap.TrackCount != 2 {
 		t.Fatalf("unexpected finished snapshot: %+v", finishedSnap)
 	}
@@ -391,6 +559,106 @@ func TestTelemetrySnapshotReductionAndThrottle(t *testing.T) {
 	if finishedSnap.Estimate == nil || finishedSnap.Estimate.MixDurationSec != 120 {
 		t.Fatalf("expected Estimate preserved, got %+v", finishedSnap.Estimate)
 	}
+}
+
+func TestJobSubscribeReplayBackpressureAndUnsubscribeRace(t *testing.T) {
+	t.Run("latest progress overwrites history and clears on finish", func(t *testing.T) {
+		s := NewEventStream[Event]()
+		s.Emit(Event{Kind: EventStep, Step: 1, Message: "step 1"})
+		for i := range 50 {
+			s.EmitProgress(Event{Kind: EventProgress, Step: 5, Progress: i})
+		}
+
+		hist, ch, done, unsub := s.Subscribe()
+		if done || ch == nil {
+			t.Fatal("expected active stream subscription")
+		}
+		if s.SubscriberCount() != 1 {
+			t.Fatalf("SubscriberCount = %d, want 1", s.SubscriberCount())
+		}
+		if len(hist) != 2 || hist[0].Kind != EventStep || hist[1].Kind != EventProgress || hist[1].Progress != 49 {
+			t.Fatalf("expected [step 1, latest progress 49], got %+v", hist)
+		}
+		unsub()
+		unsub() // idempotent double unsubscribe
+		if s.SubscriberCount() != 0 {
+			t.Fatalf("SubscriberCount after unsub = %d, want 0", s.SubscriberCount())
+		}
+
+		s.Finish(Event{Kind: EventComplete, Progress: 100})
+		lateHist, lateCh, lateDone, lateUnsub := s.Subscribe()
+		defer lateUnsub()
+		if !lateDone || lateCh != nil {
+			t.Fatal("expected finished stream to return done=true, ch=nil")
+		}
+		if len(lateHist) != 2 || lateHist[0].Kind != EventStep || lateHist[1].Kind != EventComplete {
+			t.Fatalf("expected [step 1, complete] with no stale progress, got %+v", lateHist)
+		}
+	})
+
+	t.Run("slow subscriber never blocks and still receives terminal event", func(t *testing.T) {
+		s := NewEventStream[Event]()
+		_, slowCh, _, slowUnsub := s.Subscribe()
+		defer slowUnsub()
+		_, fastCh, _, fastUnsub := s.Subscribe()
+		defer fastUnsub()
+
+		var fastGot []Event
+		fastDone := make(chan struct{})
+		go func() {
+			defer close(fastDone)
+			for ev := range fastCh {
+				fastGot = append(fastGot, ev)
+			}
+		}()
+
+		for i := range subscriberBufferSize + 20 {
+			s.EmitProgress(Event{Kind: EventProgress, Step: 5, Progress: i})
+		}
+		s.Finish(Event{Kind: EventError, Error: "ffmpeg boom"})
+
+		select {
+		case <-fastDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("fast subscriber timed out")
+		}
+		if len(fastGot) == 0 || fastGot[len(fastGot)-1].Kind != EventError {
+			t.Fatalf("expected fast subscriber to end with EventError, got tail=%+v", fastGot)
+		}
+
+		var slowGot []Event
+		for ev := range slowCh {
+			slowGot = append(slowGot, ev)
+		}
+		if len(slowGot) == 0 || slowGot[len(slowGot)-1].Kind != EventError || slowGot[len(slowGot)-1].Error != "ffmpeg boom" {
+			t.Fatalf("expected slow subscriber to receive terminal EventError, got %+v", slowGot)
+		}
+	})
+
+	t.Run("concurrent subscribe unsubscribe finish and close", func(t *testing.T) {
+		for range 25 {
+			s := NewEventStream[Event]()
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					_, ch, done, unsub := s.Subscribe()
+					if !done && ch != nil {
+						<-time.After(time.Millisecond)
+					}
+					unsub()
+					unsub()
+				})
+			}
+			wg.Go(func() {
+				for i := range 20 {
+					s.EmitProgress(Event{Kind: EventProgress, Progress: i})
+				}
+				s.Finish(Event{Kind: EventComplete, Progress: 100})
+				s.Close()
+			})
+			wg.Wait()
+		}
+	})
 }
 
 func TestManagerFailedRenderTransitionsToFailed(t *testing.T) {
@@ -411,5 +679,11 @@ func TestManagerFailedRenderTransitionsToFailed(t *testing.T) {
 	snap := job.Snapshot()
 	if snap.Status != StatusFailed || snap.Error != boom.Error() || !strings.Contains(snap.Message, boom.Error()) {
 		t.Fatalf("unexpected failed snapshot: %+v", snap)
+	}
+
+	hist, ch, done, unsub := job.Subscribe()
+	defer unsub()
+	if !done || ch != nil || len(hist) != 1 || hist[0].Kind != EventError || hist[0].Error != boom.Error() {
+		t.Fatalf("expected late subscriber on failed job to receive EventError, got done=%v ch=%v hist=%+v", done, ch, hist)
 	}
 }

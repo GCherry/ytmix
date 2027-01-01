@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -190,6 +191,15 @@ func TestConsecutiveLocalRendersPreservePriorJobArtifacts(t *testing.T) {
 	if out2Rec.Code != http.StatusOK || out2Rec.Body.String() != "MP4_JOB_2" {
 		t.Fatalf("job2 output = (%d, %q), want (200, MP4_JOB_2)", out2Rec.Code, out2Rec.Body.String())
 	}
+
+	// Late SSE subscriber on Job 1 must still replay Job 1's snapshotted timestampsText (not Job 2's overwritten file).
+	lateReq := httptest.NewRequest(http.MethodGet, "/api/render/"+job1.JobID+"/events", nil)
+	lateRec := newSSERecorder()
+	srv.Handler().ServeHTTP(lateRec, lateReq)
+	lateRaw := lateRec.String()
+	if !strings.Contains(lateRaw, "event: complete") || !strings.Contains(lateRaw, `"timestampsText":"00:00 Alpha\n"`) {
+		t.Fatalf("expected late SSE replay for job1 to preserve \"00:00 Alpha\\n\", got:\n%s", lateRaw)
+	}
 }
 
 func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
@@ -204,16 +214,70 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 	}
 	defer srv.Close()
 
-	t.Run("stops replay immediately on write error", func(t *testing.T) {
-		job := newRenderJob("job_err", t.TempDir(), "out.mp4", "out.mp4", "ts.txt", "ts.txt", "Path C", func() {})
-		for i := range 10 {
-			job.emit("log", map[string]any{"index": i})
+	// Replace renderJobs with a channel-controlled manager so tests can drive exact telemetry and completion timing.
+	srv.renderJobs.Close()
+	release := make(chan struct{})
+	defer close(release)
+	var emitLogCount int
+	var completeImmediately bool
+	var mu sync.Mutex
+	srv.renderJobs = mixjob.NewManager(mixjob.ManagerConfig{
+		MaxJobs:  5,
+		LookPath: okLookPath,
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			mu.Lock()
+			n := emitLogCount
+			doneNow := completeImmediately
+			mu.Unlock()
+			for i := range n {
+				sink(mixer.TelemetryEvent{Kind: mixer.EventDone, Step: 5, TotalSteps: 5, Progress: 100, Message: "log-" + string(rune('0'+i))})
+			}
+			if doneNow {
+				return nil
+			}
+			select {
+			case <-release:
+				sink(mixer.TelemetryEvent{Kind: mixer.EventStep, Step: 1, TotalSteps: 5, Message: "live"})
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+
+	t.Run("rejects cross-origin request with 403", func(t *testing.T) {
+		mu.Lock()
+		emitLogCount = 1
+		completeImmediately = true
+		mu.Unlock()
+		job, err := srv.renderJobs.Start(mixjob.StartSpec{ID: "job_csrf", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		job.finish(jobComplete, "", "complete", map[string]any{"jobId": job.id})
-		srv.store.registerRenderJob(job, "")
+		<-job.Done()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.ID()+"/events", nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := newSSERecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.code != http.StatusForbidden {
+			t.Fatalf("expected 403 for cross-site render events request, got %d (%s)", rec.code, rec.String())
+		}
+	})
+
+	t.Run("stops replay immediately on write error", func(t *testing.T) {
+		mu.Lock()
+		emitLogCount = 10
+		completeImmediately = true
+		mu.Unlock()
+		job, err := srv.renderJobs.Start(mixjob.StartSpec{ID: "job_err", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-job.Done()
 
 		fw := &failingSSEWriter{failAt: 2, writeErr: errors.New("broken pipe")}
-		req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.id+"/events", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.ID()+"/events", nil)
 		srv.Handler().ServeHTTP(fw, req)
 
 		if fw.writes > 2 {
@@ -225,11 +289,14 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 	})
 
 	t.Run("stops history replay immediately when request context is already canceled", func(t *testing.T) {
-		job := newRenderJob("job_ctx", t.TempDir(), "out.mp4", "out.mp4", "ts.txt", "ts.txt", "Path C", func() {})
-		for i := range 5 {
-			job.emit("log", map[string]any{"index": i})
+		mu.Lock()
+		emitLogCount = 5
+		completeImmediately = false
+		mu.Unlock()
+		job, err := srv.renderJobs.Start(mixjob.StartSpec{ID: "job_ctx", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		srv.store.registerRenderJob(job, "")
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -238,7 +305,7 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 		doneCh := make(chan struct{})
 		go func() {
 			defer close(doneCh)
-			req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.id+"/events", nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.ID()+"/events", nil).WithContext(ctx)
 			srv.Handler().ServeHTTP(rec, req)
 		}()
 
@@ -251,42 +318,155 @@ func TestHandleRenderEventsStopsOnDisconnectAndWriteErrors(t *testing.T) {
 		if rec.String() != "" {
 			t.Fatalf("expected 0 replay writes for pre-canceled context, got:\n%s", rec.String())
 		}
+		job.Cancel()
+		<-job.Done()
 	})
 
 	t.Run("stops live stream immediately on write error", func(t *testing.T) {
-		job := newRenderJob("job_live_err", t.TempDir(), "out.mp4", "out.mp4", "ts.txt", "ts.txt", "Path C", func() {})
-		srv.store.registerRenderJob(job, "")
+		mu.Lock()
+		emitLogCount = 0
+		completeImmediately = false
+		mu.Unlock()
+		liveRelease := make(chan struct{})
+		var liveJob *mixjob.Job
+		srv.renderJobs.Close()
+		srv.renderJobs = mixjob.NewManager(mixjob.ManagerConfig{
+			MaxJobs:  5,
+			LookPath: okLookPath,
+			RunFn: func(ctx context.Context, _ mixer.MixPlan, sink mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+				<-liveRelease
+				sink(mixer.TelemetryEvent{Kind: mixer.EventStep, Step: 1, TotalSteps: 5, Message: "step1"})
+				return nil
+			},
+		})
+		liveJob, err = srv.renderJobs.Start(mixjob.StartSpec{ID: "job_live_err", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		fw := &failingSSEWriter{failAt: 1, writeErr: errors.New("client disconnected")}
 		doneCh := make(chan struct{})
 		go func() {
 			defer close(doneCh)
-			req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.id+"/events", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/render/"+liveJob.ID()+"/events", nil)
 			srv.Handler().ServeHTTP(fw, req)
 		}()
 
 		// Give handler time to subscribe before emitting live event.
 		deadline := time.Now().Add(time.Second)
 		for time.Now().Before(deadline) {
-			job.mu.Lock()
-			subs := len(job.subs)
-			job.mu.Unlock()
-			if subs > 0 {
+			if liveJob.SubscriberCount() > 0 {
 				break
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		job.emit("step", map[string]any{"step": 1, "total": 5})
+		close(liveRelease)
 
 		select {
 		case <-doneCh:
 		case <-time.After(2 * time.Second):
 			t.Fatal("handleRenderEvents did not exit on live stream write error")
 		}
+		<-liveJob.Done()
 		if fw.flushes != 1 {
 			t.Fatalf("expected only initial replay flush before live write error, got %d flushes", fw.flushes)
 		}
 	})
+}
+
+func TestWriteSSEEventMultiLineFraming(t *testing.T) {
+	var buf bytes.Buffer
+	err := writeSSEEvent(&buf, sseEvent{
+		name: "error\r\ninjected",
+		data: "line1\nline2\r\nline3\rline4",
+	})
+	if err != nil {
+		t.Fatalf("writeSSEEvent: %v", err)
+	}
+	want := "event: errorinjected\n" +
+		"data: line1\n" +
+		"data: line2\n" +
+		"data: line3\n" +
+		"data: line4\n\n"
+	if buf.String() != want {
+		t.Fatalf("writeSSEEvent output = %q, want %q", buf.String(), want)
+	}
+}
+
+func TestAddSessionProtectsActiveRenderSessionFromEviction(t *testing.T) {
+	st := newJobStore()
+	st.maxSessions = 2
+	activeID := "sess_1"
+	st.activeSessionFn = func() string { return activeID }
+
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	dir3 := t.TempDir()
+	st.addSession(&sessionState{id: "sess_1", tempDir: dir1})
+	st.addSession(&sessionState{id: "sess_2", tempDir: dir2})
+	st.addSession(&sessionState{id: "sess_3", tempDir: dir3})
+
+	st.mu.Lock()
+	_, has1 := st.sessions["sess_1"]
+	_, has2 := st.sessions["sess_2"]
+	_, has3 := st.sessions["sess_3"]
+	st.mu.Unlock()
+	if !has1 || !has2 || !has3 {
+		t.Fatalf("expected active oldest session sess_1 to halt ring eviction, got has1=%v has2=%v has3=%v", has1, has2, has3)
+	}
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatalf("expected active session tempDir preserved, got err=%v", err)
+	}
+
+	// Once the active render clears, adding another session evicts oldest sessions normally.
+	activeID = ""
+	st.addSession(&sessionState{id: "sess_4", tempDir: t.TempDir()})
+	st.mu.Lock()
+	_, has1After := st.sessions["sess_1"]
+	_, has2After := st.sessions["sess_2"]
+	st.mu.Unlock()
+	if has1After || has2After {
+		t.Fatalf("expected sess_1 and sess_2 evicted after active render cleared, got has1=%v has2=%v", has1After, has2After)
+	}
+}
+
+func TestServeJobArtifactRejectsCancelledJobWithConflict(t *testing.T) {
+	srv, err := NewServer(Config{
+		Host:         "127.0.0.1",
+		WorkspaceDir: t.TempDir(),
+		LookPath:     okLookPath,
+		Executor:     stubPipelineRunner(t, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	srv.renderJobs.Close()
+	started := make(chan struct{})
+	srv.renderJobs = mixjob.NewManager(mixjob.ManagerConfig{
+		MaxJobs:  5,
+		LookPath: okLookPath,
+		RunFn: func(ctx context.Context, _ mixer.MixPlan, _ mixer.TelemetrySink, _ func(string) (string, error), _ mixer.MediaExecutor) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	job, err := srv.renderJobs.Start(mixjob.StartSpec{ID: "job_cancel", WorkspaceDir: t.TempDir(), Plan: mixer.MixPlan{Path: render.PathC}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	job.Cancel()
+	<-job.Done()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/render/"+job.ID()+"/output", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for cancelled job artifact, got %d (%s)", rec.Code, rec.Body.String())
+	}
 }
 
 func TestCopyFileToDirViaOSRoot(t *testing.T) {

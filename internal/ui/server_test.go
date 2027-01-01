@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
+	"github.com/GCherry/ytmix/internal/mixjob"
 	"github.com/GCherry/ytmix/internal/render"
 )
 
@@ -525,16 +526,13 @@ func TestRenderUploadFlowSSEAndDownloads(t *testing.T) {
 		srv.Handler().ServeHTTP(evRec, evReq)
 	}()
 
-	renderJob, ok := srv.store.getJob(started.JobID)
+	mj, ok := srv.renderJobs.Get(started.JobID)
 	if !ok {
-		t.Fatalf("expected job %q in store", started.JobID)
+		t.Fatalf("expected job %q in manager", started.JobID)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		renderJob.mu.Lock()
-		subCount := len(renderJob.subs)
-		renderJob.mu.Unlock()
-		if subCount > 0 {
+		if mj.SubscriberCount() > 0 {
 			break
 		}
 		time.Sleep(1 * time.Millisecond)
@@ -572,15 +570,15 @@ func TestRenderUploadFlowSSEAndDownloads(t *testing.T) {
 		t.Errorf("expected SSE complete event with estimatedSec and actualSec:\n%s", rawEvents)
 	}
 
-	// Verify latestProgress reconnect snapshot does not bloat job.events history.
-	job := newRenderJob("job_snap", outDir, "out.mp4", "out.mp4", "ts.txt", "ts.txt", "Path C", func() {})
-	job.emit("step", map[string]any{"step": 5, "progress": 20})
-	job.emitProgress(map[string]any{"step": 5, "progress": 42, "speed": "2.0x"})
-	job.emitProgress(map[string]any{"step": 5, "progress": 77, "speed": "2.5x"})
-	hist, sub, done := job.subscribe()
-	job.unsubscribe(sub)
+	// Verify latestProgress reconnect snapshot does not bloat EventStream history.
+	stream := mixjob.NewEventStream[sseEvent]()
+	stream.Emit(marshalSSEEvent("step", map[string]any{"step": 5, "progress": 20}))
+	stream.EmitProgress(marshalSSEEvent("progress", map[string]any{"step": 5, "progress": 42, "speed": "2.0x"}))
+	stream.EmitProgress(marshalSSEEvent("progress", map[string]any{"step": 5, "progress": 77, "speed": "2.5x"}))
+	hist, _, done, unsub := stream.Subscribe()
+	unsub()
 	if done {
-		t.Fatal("expected running job not to be done")
+		t.Fatal("expected running stream not to be done")
 	}
 	if len(hist) != 2 || hist[0].name != "step" || hist[1].name != "progress" || !strings.Contains(hist[1].data, `"progress":77`) {
 		t.Fatalf("expected 1 step + 1 latest progress snapshot on reconnect, got: %+v", hist)
@@ -2247,16 +2245,13 @@ func TestRenderSSENormalizeProgressAndCompletionAccuracy(t *testing.T) {
 		srv.Handler().ServeHTTP(evRec, evReq)
 	}()
 
-	job, ok := srv.store.getJob(started.JobID)
+	mj, ok := srv.renderJobs.Get(started.JobID)
 	if !ok {
-		t.Fatalf("expected job %q in store", started.JobID)
+		t.Fatalf("expected job %q in manager", started.JobID)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		job.mu.Lock()
-		subCount := len(job.subs)
-		job.mu.Unlock()
-		if subCount > 0 {
+		if mj.SubscriberCount() > 0 {
 			break
 		}
 		time.Sleep(1 * time.Millisecond)

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/GCherry/ytmix/internal/mixer"
 	"github.com/GCherry/ytmix/internal/mixjob"
@@ -74,165 +72,25 @@ type sseEvent struct {
 	data string
 }
 
-type jobStatus = mixjob.Status
-
-const (
-	jobRunning  jobStatus = mixjob.StatusRunning
-	jobComplete jobStatus = mixjob.StatusComplete
-	jobFailed   jobStatus = mixjob.StatusFailed
-)
-
-type renderJob struct {
-	id            string
-	dir           string
-	outPath       string
-	outName       string
-	tsPath        string
-	tsName        string
-	renderingPath string
-	startedAt     time.Time
-	cancel        context.CancelFunc
-
-	mu             sync.Mutex
-	status         jobStatus
-	errMsg         string
-	events         []sseEvent
-	latestProgress *sseEvent
-	subs           map[chan sseEvent]struct{}
-	closed         bool
+type loopJob struct {
+	id     string
+	cancel context.CancelFunc
+	stream *mixjob.EventStream[sseEvent]
 }
 
-func newRenderJob(id, dir, outPath, outName, tsPath, tsName, renderingPath string, cancel context.CancelFunc) *renderJob {
-	return &renderJob{
-		id:            id,
-		dir:           dir,
-		outPath:       outPath,
-		outName:       outName,
-		tsPath:        tsPath,
-		tsName:        tsName,
-		renderingPath: renderingPath,
-		startedAt:     time.Now(),
-		cancel:        cancel,
-		status:        jobRunning,
-		subs:          make(map[chan sseEvent]struct{}),
+func newLoopJob(id string, cancel context.CancelFunc) *loopJob {
+	return &loopJob{
+		id:     id,
+		cancel: cancel,
+		stream: mixjob.NewEventStream[sseEvent](),
 	}
 }
 
-func (j *renderJob) emit(name string, payload any) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	ev := sseEvent{name: name, data: string(raw)}
-
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return
-	}
-	j.events = append(j.events, ev)
-	for ch := range j.subs {
-		select {
-		case ch <- ev:
-		default:
-			// Slow subscriber buffer full; drop incremental frame rather than blocking FFmpeg pipeline.
-		}
-	}
-}
-
-func (j *renderJob) emitProgress(payload any) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	ev := sseEvent{name: "progress", data: string(raw)}
-
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return
-	}
-	j.latestProgress = &ev
-	for ch := range j.subs {
-		select {
-		case ch <- ev:
-		default:
-			// Slow subscriber buffer full; drop incremental frame rather than blocking FFmpeg pipeline.
-		}
-	}
-}
-
-func (j *renderJob) finish(status jobStatus, errMsg string, finalEventName string, payload any) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		raw = []byte(`{}`)
-	}
-	ev := sseEvent{name: finalEventName, data: string(raw)}
-
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return
-	}
-	j.status = status
-	j.errMsg = errMsg
-	j.latestProgress = nil
-	j.events = append(j.events, ev)
-	for ch := range j.subs {
-		select {
-		case ch <- ev:
-		default:
-		}
-		close(ch)
-		delete(j.subs, ch)
-	}
-}
-
-func (j *renderJob) subscribe() (history []sseEvent, ch <-chan sseEvent, done bool) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	history = append([]sseEvent(nil), j.events...)
-	if j.status != jobRunning || j.closed {
-		return history, nil, true
-	}
-	if j.latestProgress != nil {
-		history = append(history, *j.latestProgress)
-	}
-	sub := make(chan sseEvent, 32)
-	j.subs[sub] = struct{}{}
-	return history, sub, false
-}
-
-func (j *renderJob) unsubscribe(sub <-chan sseEvent) {
-	if sub == nil {
-		return
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	for ch := range j.subs {
-		if ch == sub {
-			delete(j.subs, ch)
-			close(ch)
-			break
-		}
-	}
-}
-
-func (j *renderJob) closeAll() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return
-	}
-	j.closed = true
+func (j *loopJob) closeAll() {
 	if j.cancel != nil {
 		j.cancel()
 	}
-	for ch := range j.subs {
-		close(ch)
-		delete(j.subs, ch)
-	}
+	j.stream.Close()
 }
 
 type jobStore struct {
@@ -240,10 +98,9 @@ type jobStore struct {
 	maxSessions     int
 	sessions        map[string]*sessionState
 	sessionRing     []string
-	jobs            map[string]*renderJob
-	loopJobs        map[string]*renderJob
+	loopJobs        map[string]*loopJob
 	loopJobRing     []string
-	activeSessionID string
+	activeSessionFn func() string
 	mediaSeq        atomic.Int64
 }
 
@@ -251,19 +108,23 @@ func newJobStore() *jobStore {
 	return &jobStore{
 		maxSessions: defaultMaxSessions,
 		sessions:    make(map[string]*sessionState),
-		jobs:        make(map[string]*renderJob),
-		loopJobs:    make(map[string]*renderJob),
+		loopJobs:    make(map[string]*loopJob),
 	}
 }
 
 func (st *jobStore) addSession(sess *sessionState) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	// Lock order: jobStore.mu -> Manager.mu (acyclic; Manager.mu never nests jobStore.mu, Job.mu, or EventStream.mu).
+	var activeSessionID string
+	if st.activeSessionFn != nil {
+		activeSessionID = st.activeSessionFn()
+	}
 	st.sessions[sess.id] = sess
 	st.sessionRing = append(st.sessionRing, sess.id)
 	for len(st.sessionRing) > st.maxSessions {
 		oldID := st.sessionRing[0]
-		if oldID == st.activeSessionID {
+		if activeSessionID != "" && oldID == activeSessionID {
 			break
 		}
 		st.sessionRing = st.sessionRing[1:]
@@ -456,123 +317,10 @@ func (st *jobStore) resolveTracksWithMedia(sessionID string, trackIDs []string) 
 	return tracks, media, sess.source, sess.tempDir, nil
 }
 
-func (st *jobStore) registerRenderJob(job *renderJob, sessionID string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.jobs[job.id] = job
-	if sessionID != "" {
-		st.activeSessionID = sessionID
-	}
-}
-
-func (st *jobStore) clearActiveSession(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.activeSessionID == sessionID {
-		st.activeSessionID = ""
-	}
-}
-
-func (st *jobStore) evictRenderJob(jobID string) {
-	st.mu.Lock()
-	old, ok := st.jobs[jobID]
-	if ok {
-		delete(st.jobs, jobID)
-	}
-	st.mu.Unlock()
-
-	if ok {
-		old.closeAll()
-		if old.dir != "" {
-			os.RemoveAll(old.dir)
-		}
-	}
-}
-
-func (st *jobStore) preserveCollidingArtifacts(excludeJobID, outPath, tsPath string) error {
-	st.mu.Lock()
-	candidates := make([]*renderJob, 0, len(st.jobs))
-	for id, j := range st.jobs {
-		if id == excludeJobID {
-			continue
-		}
-		candidates = append(candidates, j)
-	}
-	st.mu.Unlock()
-
-	for _, job := range candidates {
-		job.mu.Lock()
-		status := job.status
-		jobDir := job.dir
-		jobOut := job.outPath
-		jobTS := job.tsPath
-		job.mu.Unlock()
-
-		if status != jobComplete || jobDir == "" {
-			continue
-		}
-
-		var snapOut, snapTS string
-		if sameCleanPath(jobOut, outPath) {
-			snap, err := snapshotArtifactToDir(jobOut, jobDir, "mix.mp4")
-			if err != nil {
-				return err
-			}
-			snapOut = snap
-		}
-		if sameCleanPath(jobTS, tsPath) {
-			snap, err := snapshotArtifactToDir(jobTS, jobDir, "timestamps.txt")
-			if err != nil {
-				return err
-			}
-			snapTS = snap
-		}
-
-		if snapOut != "" || snapTS != "" {
-			job.mu.Lock()
-			if snapOut != "" && sameCleanPath(job.outPath, outPath) {
-				job.outPath = snapOut
-			}
-			if snapTS != "" && sameCleanPath(job.tsPath, tsPath) {
-				job.tsPath = snapTS
-			}
-			job.mu.Unlock()
-		}
-	}
-	return nil
-}
-
-func sameCleanPath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
-}
-
-func snapshotArtifactToDir(srcPath, dstDir, dstName string) (string, error) {
-	dstPath := filepath.Join(dstDir, dstName)
-	if sameCleanPath(srcPath, dstPath) {
-		return dstPath, nil
-	}
-	// Copy to an independent file inside jobDir rather than hardlinking, because
-	// ffmpeg -y and os.WriteFile truncate the target path in-place (O_TRUNC),
-	// which would overwrite a shared inode.
-	if err := copyFileToDir(srcPath, dstDir, dstName); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		return "", err
-	}
-	return dstPath, nil
-}
-
 func copyFileToDir(srcPath, dstDir, dstName string) error {
 	srcDir := filepath.Dir(srcPath)
 	srcBase := filepath.Base(srcPath)
-	// #nosec G304 G703 -- srcDir/srcBase come from a validated prior renderJob artifact; confined via os.OpenRoot.
+	// #nosec G304 G703 -- srcDir/srcBase come from a server-owned session backdrop loop artifact; confined via os.OpenRoot.
 	srcRoot, err := os.OpenRoot(srcDir)
 	if err != nil {
 		return err
@@ -602,13 +350,6 @@ func copyFileToDir(srcPath, dstDir, dstName string) error {
 		return copyErr
 	}
 	return closeErr
-}
-
-func (st *jobStore) getJob(id string) (*renderJob, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	j, ok := st.jobs[id]
-	return j, ok
 }
 
 type backdropLoopMeta struct {
@@ -665,11 +406,11 @@ func (st *jobStore) getSessionBackdropLoopMeta(sessionID string) (backdropLoopMe
 	return meta, nil
 }
 
-func (st *jobStore) addLoopJob(job *renderJob) {
+func (st *jobStore) addLoopJob(job *loopJob) {
+	var evicted []*loopJob
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.loopJobs == nil {
-		st.loopJobs = make(map[string]*renderJob)
+		st.loopJobs = make(map[string]*loopJob)
 	}
 	st.loopJobs[job.id] = job
 	st.loopJobRing = append(st.loopJobRing, job.id)
@@ -678,13 +419,18 @@ func (st *jobStore) addLoopJob(job *renderJob) {
 		oldID := st.loopJobRing[0]
 		st.loopJobRing = st.loopJobRing[1:]
 		if old, ok := st.loopJobs[oldID]; ok {
-			old.closeAll()
 			delete(st.loopJobs, oldID)
+			evicted = append(evicted, old)
 		}
+	}
+	st.mu.Unlock()
+
+	for _, old := range evicted {
+		old.closeAll()
 	}
 }
 
-func (st *jobStore) getLoopJob(id string) (*renderJob, bool) {
+func (st *jobStore) getLoopJob(id string) (*loopJob, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	j, ok := st.loopJobs[id]
@@ -693,10 +439,7 @@ func (st *jobStore) getLoopJob(id string) (*renderJob, bool) {
 
 func (st *jobStore) closeAll() {
 	st.mu.Lock()
-	jobs := make([]*renderJob, 0, len(st.jobs)+len(st.loopJobs))
-	for _, j := range st.jobs {
-		jobs = append(jobs, j)
-	}
+	jobs := make([]*loopJob, 0, len(st.loopJobs))
 	for _, j := range st.loopJobs {
 		jobs = append(jobs, j)
 	}
@@ -704,19 +447,14 @@ func (st *jobStore) closeAll() {
 	for _, s := range st.sessions {
 		sessions = append(sessions, s)
 	}
-	st.jobs = make(map[string]*renderJob)
-	st.loopJobs = make(map[string]*renderJob)
+	st.loopJobs = make(map[string]*loopJob)
 	st.sessions = make(map[string]*sessionState)
 	st.loopJobRing = nil
 	st.sessionRing = nil
-	st.activeSessionID = ""
 	st.mu.Unlock()
 
 	for _, j := range jobs {
 		j.closeAll()
-		if j.dir != "" {
-			os.RemoveAll(j.dir)
-		}
 	}
 	for _, s := range sessions {
 		if s.tempDir != "" {
